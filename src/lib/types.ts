@@ -29,6 +29,11 @@ export interface Meta {
   expense_categories: string[];
   stock_tx_types: string[];
   ledger_entry_types: string[];
+  charge_kinds: string[];
+  customer_kinds: string[];
+  service_ports: string[];
+  olt_types: string[];
+  olt_ports: string[];
   salary_kinds: string[];
   followup_statuses: string[];
 }
@@ -47,14 +52,40 @@ export interface Row {
   [key: string]: unknown;
 }
 
+export interface MigrationRow {
+  id: string;
+  date: string;
+  customer_id: string;
+  package_from: string;
+  package_to: string;
+  amount_impact: number;
+  notes: string;
+}
+
+export interface PendingDueGroup {
+  due_date: string | null;
+  label: string;
+  total: number;
+  rows: OutstandingRow[];
+}
+
 export interface Dashboard {
   month: string;
   service_income: number;
   other_income: number;
+  received_mtd: number;
+  pending_total: number;
+  billed_mtd: number;
+  collected_mtd: number;
   operating_expenses: number;
   salaries_paid: number;
   monthly_pnl: number;
   customer_outstanding: number;
+  migration_impact: number;
+  migration_count: number;
+  migrations: MigrationRow[];
+  custom_sale_uplift: number;
+  pendings_by_due: PendingDueGroup[];
   stock_below_reorder: number;
   salary_outstanding: number;
 }
@@ -84,16 +115,22 @@ export interface OutstandingRow {
   customer_id: string;
   code: string;
   name: string;
+  phone?: string;
+  customer_kind?: string;
+  package_speed?: string;
+  agreed_bill_amount?: number;
   bills: number;
   payments: number;
   outstanding: number;
   due_date: string | null;
+  installation_date?: string | null;
   followup_status: string;
 }
 
 export interface OutstandingReport {
   rows: OutstandingRow[];
   total: number;
+  by_due?: PendingDueGroup[];
 }
 
 export interface StockRow {

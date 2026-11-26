@@ -55,6 +55,34 @@ async function main() {
       console.log('[migrate] app schema already present');
     }
 
+    // Idempotent column upgrades for existing deployments (schema.sql only runs on first boot).
+    const alters = [
+      `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS phone text NOT NULL DEFAULT ''`,
+      `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS address text NOT NULL DEFAULT ''`,
+      `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS package_speed text NOT NULL DEFAULT ''`,
+      `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS package_list_price text NOT NULL DEFAULT '0'`,
+      `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS agreed_bill_amount text NOT NULL DEFAULT '0'`,
+      `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS installation_date text`,
+      `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS agreed_billing_date text`,
+      `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS customer_kind text NOT NULL DEFAULT 'Existing'`,
+      `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS service_port text NOT NULL DEFAULT 'Unassigned'`,
+      `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS router_model text NOT NULL DEFAULT ''`,
+      `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS olt_type text NOT NULL DEFAULT 'Unassigned'`,
+      `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS olt_port text NOT NULL DEFAULT 'Unassigned'`,
+      `ALTER TABLE app.customer_ledger ADD COLUMN IF NOT EXISTS charge_kind text NOT NULL DEFAULT 'Monthly Billing'`,
+      `ALTER TABLE app.customer_ledger ADD COLUMN IF NOT EXISTS payment_method text NOT NULL DEFAULT 'Cash'`,
+      `ALTER TABLE app.customer_ledger ADD COLUMN IF NOT EXISTS received_by text NOT NULL DEFAULT ''`,
+      `ALTER TABLE app.customer_ledger ADD COLUMN IF NOT EXISTS package_from text NOT NULL DEFAULT ''`,
+      `ALTER TABLE app.customer_ledger ADD COLUMN IF NOT EXISTS package_to text NOT NULL DEFAULT ''`,
+      `ALTER TABLE app.customer_ledger ADD COLUMN IF NOT EXISTS amount_impact text NOT NULL DEFAULT '0'`,
+      `ALTER TABLE app.income ADD COLUMN IF NOT EXISTS ledger_entry_id uuid`,
+      `CREATE INDEX IF NOT EXISTS income_ledger_entry_idx ON app.income (ledger_entry_id)`,
+    ];
+    for (const sql of alters) {
+      await pool.query(sql);
+    }
+    console.log('[migrate] column upgrades applied');
+
     const db = createPostgresDb(pool);
     let actorId;
     const anyUser = await pool.query(`SELECT id FROM app.users ORDER BY (role = 'admin') DESC, created_at ASC LIMIT 1`);

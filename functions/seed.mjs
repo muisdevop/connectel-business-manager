@@ -27,15 +27,15 @@ const D = { nov1: '2026-11-01', nov2: '2026-11-02', nov4: '2026-11-04', nov5: '2
 // ---- Demo rows (synthetic; amounts mirror the source workbook's shape) ----
 export const SHEET_DATA = {
   customers: [
-    { code: '1001_alpha', name: 'Alpha Traders' },
-    { code: '1002_beta', name: 'Beta Electronics' },
-    { code: 'gamma-store', name: 'Gamma Store' },
-    { code: 'delta-collection', name: 'Delta Collection' },
-    { code: 'epsilon-textiles', name: 'Epsilon Textiles' },
-    { code: 'zeta-enterprises', name: 'Zeta Enterprises' },
-    { code: 'eta-mart', name: 'Eta Mart' },
-    { code: 'theta-co', name: 'Theta Co' },
-    { code: 'iota-mills', name: 'Iota Mills' },
+    { code: '1001_alpha', name: 'Alpha Traders', phone: '0300-1110001', address: 'Block A, Demo Colony', package_speed: '10 Mbps', package_list_price: 3000, agreed_bill_amount: 3000, customer_kind: 'Existing', service_port: 'Port 1', router_model: 'Huawei HG8145', olt_type: 'GPON', olt_port: 'Port 1', installation_date: '2025-06-01', agreed_billing_date: '2026-11-05', due_date: '2026-11-05' },
+    { code: '1002_beta', name: 'Beta Electronics', phone: '0300-1110002', address: 'Shop 12, Tech Market', package_speed: '10 Mbps', package_list_price: 3000, agreed_bill_amount: 4000, customer_kind: 'Existing', service_port: 'Port 2', router_model: 'TP-Link XC220', olt_type: 'GPON', olt_port: 'Port 2', installation_date: '2025-08-12', agreed_billing_date: '2026-11-07', due_date: '2026-11-07' },
+    { code: 'gamma-store', name: 'Gamma Store', phone: '0300-1110003', address: 'Main Bazaar', package_speed: '4 Mbps', package_list_price: 1500, agreed_bill_amount: 1500, customer_kind: 'Existing', service_port: 'Port 3', router_model: 'ZTE F660', olt_type: 'EPON', olt_port: 'Port 1', installation_date: '2024-11-20', agreed_billing_date: '2026-11-10', due_date: '2026-11-10' },
+    { code: 'delta-collection', name: 'Delta Collection', phone: '0300-1110004', address: 'Street 4', package_speed: '8 Mbps', package_list_price: 2500, agreed_bill_amount: 2500, customer_kind: 'Existing', service_port: 'Port 1', router_model: 'Nokia G-140W', olt_type: 'GPON', olt_port: 'Port 3', installation_date: '2025-01-15', agreed_billing_date: '2026-11-08', due_date: '2026-11-08' },
+    { code: 'epsilon-textiles', name: 'Epsilon Textiles', phone: '0300-1110005', address: 'Industrial Area', package_speed: '20 Mbps', package_list_price: 5000, agreed_bill_amount: 5500, customer_kind: 'Existing', service_port: 'Port 4', router_model: 'Huawei EG8145V5', olt_type: 'GPON', olt_port: 'Port 1', installation_date: '2025-03-01', agreed_billing_date: '2026-11-12', due_date: '2026-11-12' },
+    { code: 'zeta-enterprises', name: 'Zeta Enterprises', phone: '0300-1110006', address: 'Phase 2', package_speed: '10 Mbps', package_list_price: 3000, agreed_bill_amount: 3000, customer_kind: 'Shifted', service_port: 'Port 2', router_model: 'FiberHome AN5506', olt_type: 'EPON', olt_port: 'Port 2', installation_date: '2026-10-01', agreed_billing_date: '2026-11-15', due_date: '2026-11-15' },
+    { code: 'eta-mart', name: 'Eta Mart', phone: '0300-1110007', address: 'New Town', package_speed: '4 Mbps', package_list_price: 1500, agreed_bill_amount: 1500, customer_kind: 'New', service_port: 'Port 1', router_model: 'Huawei HG8145', olt_type: 'GPON', olt_port: 'Port 2', installation_date: '2026-11-04', agreed_billing_date: '2026-12-04', due_date: '2026-12-04' },
+    { code: 'theta-co', name: 'Theta Co', phone: '0300-1110008', address: 'Canal Road', package_speed: '8 Mbps', package_list_price: 2500, agreed_bill_amount: 2500, customer_kind: 'Existing', service_port: 'Port 3', router_model: 'TP-Link XC220', olt_type: 'GPON', olt_port: 'Port 1', installation_date: '2025-09-09', agreed_billing_date: '2026-11-06', due_date: '2026-11-06' },
+    { code: 'iota-mills', name: 'Iota Mills', phone: '0300-1110009', address: 'Mill Road', package_speed: '10 Mbps', package_list_price: 3000, agreed_bill_amount: 3000, customer_kind: 'Existing', service_port: 'Port 2', router_model: 'ZTE F660', olt_type: 'EPON', olt_port: 'Port 3', installation_date: '2025-05-18', agreed_billing_date: '2026-11-09', due_date: '2026-11-09' },
   ],
   items: [{ code: 'cable-6mm', name: 'Cable 6mm', unit: '', reorder_level: 0 }],
   employees: [{ code: 'staff-001', name: 'Demo Employee' }],
@@ -117,6 +117,24 @@ export async function seedBusinessData(db, actorId, now = new Date().toISOString
   for (const c of SHEET_DATA.customers) customerId[c.name] = await detId(`customer:${c.code}`);
   const itemId = await detId(`item:${SHEET_DATA.items[0].code}`);
   const employeeId = await detId(`employee:${SHEET_DATA.employees[0].code}`);
+
+  // Sample ledger: monthly bills, new-install charges, a shift, a package migration, and collections.
+  const ledgerSeed = [
+    { date: D.nov1, customer_id: customerId['Alpha Traders'], entry_type: 'Invoice', charge_kind: 'Monthly Billing', bill_amount: 3000, payment_amount: 0, due_date: '2026-11-05', invoice_ref: 'INV-A-11' },
+    { date: D.nov1, customer_id: customerId['Beta Electronics'], entry_type: 'Invoice', charge_kind: 'Monthly Billing', bill_amount: 4000, payment_amount: 0, due_date: '2026-11-07', invoice_ref: 'INV-B-11' },
+    { date: D.nov1, customer_id: customerId['Gamma Store'], entry_type: 'Invoice', charge_kind: 'Package Migration', bill_amount: 1500, payment_amount: 0, package_from: '4 Mbps', package_to: '10 Mbps', amount_impact: 1500, due_date: '2026-11-10', invoice_ref: 'MIG-G-11', notes: 'Upgrade 4→10 Mbps (+1500 monthly)' },
+    { date: D.nov4, customer_id: customerId['Eta Mart'], entry_type: 'Invoice', charge_kind: 'Installation', bill_amount: 5500, payment_amount: 0, due_date: '2026-12-04', invoice_ref: 'INST-ETA', notes: 'Wire + router installation' },
+    { date: D.nov4, customer_id: customerId['Eta Mart'], entry_type: 'Invoice', charge_kind: 'Monthly Billing', bill_amount: 1500, payment_amount: 0, due_date: '2026-12-04', invoice_ref: 'INV-ETA-11' },
+    { date: D.nov1, customer_id: customerId['Zeta Enterprises'], entry_type: 'Invoice', charge_kind: 'Shifting Charge', bill_amount: 2000, payment_amount: 0, due_date: '2026-11-15', invoice_ref: 'SHIFT-Z', notes: 'Shift + new wire' },
+    { date: D.nov2, customer_id: customerId['Alpha Traders'], entry_type: 'Payment', charge_kind: 'Monthly Billing', bill_amount: 0, payment_amount: 1500, payment_method: 'Cash', received_by: 'Office', invoice_ref: 'RCV-A-1' },
+    { date: D.nov2, customer_id: customerId['Beta Electronics'], entry_type: 'Payment', charge_kind: 'Monthly Billing', bill_amount: 0, payment_amount: 1800, payment_method: 'Bank Transfer', received_by: 'Office', invoice_ref: 'RCV-B-1' },
+  ];
+  for (const [i, r] of ledgerSeed.entries()) {
+    await add('ledger', {
+      invoice_ref: '', due_date: null, payment_method: 'Cash', received_by: '',
+      package_from: '', package_to: '', amount_impact: 0, notes: '', ...r,
+    }, `ledger:${i}`);
+  }
 
   for (const [i, r] of SHEET_DATA.income.entries()) {
     await add('income', { ...r, customer_id: customerId[r.customer_name] ?? null, received_by: 'Office' }, `income:${i}`);

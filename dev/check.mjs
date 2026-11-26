@@ -80,11 +80,45 @@ test('reports: dashboard KPIs reproduce the workbook (Nov 2026)', async () => {
   assert.equal(r.status, 200);
   assert.equal(r.body.service_income, 17600);
   assert.equal(r.body.other_income, 5500);
+  assert.equal(r.body.received_mtd, 23100);
   assert.equal(r.body.operating_expenses, 1450);
   assert.equal(r.body.salaries_paid, 5000);
-  assert.equal(r.body.customer_outstanding, 0);
+  // Seeded ledger invoices − payments leave open dues; pendings feed the dashboard.
+  assert.equal(r.body.customer_outstanding, 14200);
+  assert.equal(r.body.pending_total, 14200);
+  assert.equal(r.body.migration_impact, 1500);
+  assert.equal(r.body.custom_sale_uplift, 1500);
   assert.equal(r.body.stock_below_reorder, 0);
   assert.equal(r.body.salary_outstanding, -8000);
+  assert.ok(Array.isArray(r.body.pendings_by_due));
+  assert.ok(Array.isArray(r.body.migrations));
+});
+
+test('ledger: payment auto-posts to income and voids with the ledger row', async () => {
+  const { handle, db } = await fixture();
+  const cookie = await authed(handle, 'admin');
+  const customers = await call(handle, ctx('/api/customers', { cookie }));
+  const customerId = customers.body[0].id;
+  const before = db.dump('income').filter((r) => !r.voided).length;
+  const created = await call(handle, ctx('/api/ledger', {
+    method: 'POST', cookie, headers: { 'idempotency-key': uuid() },
+    body: {
+      date: '2026-11-20', customer_id: customerId, entry_type: 'Payment',
+      charge_kind: 'Monthly Billing', payment_amount: 750, payment_method: 'Cash',
+      received_by: 'Cashier Ali', bill_amount: 0,
+    },
+  }));
+  assert.equal(created.status, 201);
+  const linked = db.dump('income').filter((r) => r.ledger_entry_id === created.body.id && !r.voided);
+  assert.equal(linked.length, 1);
+  assert.equal(Number(linked[0].service_amount), 750);
+  assert.equal(linked[0].payment_method, 'Cash');
+  assert.equal(linked[0].received_by, 'Cashier Ali');
+  assert.equal(db.dump('income').filter((r) => !r.voided).length, before + 1);
+  const voided = await call(handle, ctx(`/api/ledger/${created.body.id}`, { method: 'DELETE', cookie }));
+  assert.equal(voided.status, 200);
+  const afterVoid = db.dump('income').find((r) => r.ledger_entry_id === created.body.id);
+  assert.equal(afterVoid.voided, true);
 });
 
 test('reports: reconciliation Nov2 matches the sheet (zero differences)', async () => {

@@ -17,10 +17,53 @@ export function customerBalances(ledgerRows, customers) {
     const payments = sum(rows, 'payment_amount');
     return {
       customer_id: c.id, code: c.code, name: c.name,
+      phone: c.phone ?? '', customer_kind: c.customer_kind ?? 'Existing',
+      package_speed: c.package_speed ?? '',
+      agreed_bill_amount: num(c.agreed_bill_amount),
       bills, payments, outstanding: round2(bills - payments),
-      due_date: c.due_date ?? null, followup_status: c.followup_status ?? '',
+      due_date: c.due_date ?? c.agreed_billing_date ?? null,
+      installation_date: c.installation_date ?? null,
+      followup_status: c.followup_status ?? '',
     };
   });
+}
+
+// Outstanding balances grouped by due date for the pendings board.
+export function pendingsByDueDate(ledgerRows, customers) {
+  const rows = customerBalances(ledgerRows, customers)
+    .filter((r) => r.outstanding > 0)
+    .sort((a, b) => String(a.due_date ?? '9999').localeCompare(String(b.due_date ?? '9999'))
+      || b.outstanding - a.outstanding);
+  const groups = new Map();
+  for (const row of rows) {
+    const key = row.due_date || 'No due date';
+    if (!groups.has(key)) groups.set(key, { due_date: row.due_date, label: key, rows: [], total: 0 });
+    const g = groups.get(key);
+    g.rows.push(row);
+    g.total = round2(g.total + row.outstanding);
+  }
+  return { rows, by_due: [...groups.values()], total: round2(rows.reduce((a, r) => a + r.outstanding, 0)) };
+}
+
+export function customSaleUplift(customers) {
+  return round2(active(customers).reduce((acc, c) => {
+    const uplift = num(c.agreed_bill_amount) - num(c.package_list_price);
+    return acc + (uplift > 0 ? uplift : 0);
+  }, 0));
+}
+
+export function migrationImpact(ledgerRows, from, to) {
+  const rows = active(ledgerRows).filter((r) =>
+    r.charge_kind === 'Package Migration' && inRange(r.date, from, to));
+  return {
+    count: rows.length,
+    impact: sum(rows, 'amount_impact'),
+    rows: rows.map((r) => ({
+      id: r.id, date: r.date, customer_id: r.customer_id,
+      package_from: r.package_from ?? '', package_to: r.package_to ?? '',
+      amount_impact: num(r.amount_impact), notes: r.notes ?? '',
+    })),
+  };
 }
 
 export function totalOutstanding(ledgerRows, customers) {
@@ -109,15 +152,29 @@ export function dashboard(data, month) {
   const income = active(data.income).filter((r) => inRange(r.date, from, to));
   const expenses = active(data.expenses).filter((r) => inRange(r.date, from, to));
   const salaries = active(data.salaries).filter((r) => inRange(r.payment_date, from, to));
+  const ledgerMonth = active(data.ledger).filter((r) => inRange(r.date, from, to));
   const stock = stockBalances(data.stock, data.items);
+  const pendings = pendingsByDueDate(data.ledger, data.customers);
+  const migrations = migrationImpact(data.ledger, from, to);
+  const received = round2(
+    sum(income, 'service_amount') + sum(income, 'other_amount'));
   return {
     month,
     service_income: sum(income, 'service_amount'),
     other_income: sum(income, 'other_amount'),
+    received_mtd: received,
+    pending_total: pendings.total,
+    billed_mtd: sum(ledgerMonth.filter((r) => r.entry_type === 'Invoice'), 'bill_amount'),
+    collected_mtd: sum(ledgerMonth.filter((r) => r.entry_type === 'Payment'), 'payment_amount'),
     operating_expenses: sum(expenses, 'amount'),
     salaries_paid: sum(salaries, 'amount_paid'),
     monthly_pnl: pnlForRange(data, from, to).profit,
-    customer_outstanding: totalOutstanding(data.ledger, data.customers),
+    customer_outstanding: pendings.total,
+    migration_impact: migrations.impact,
+    migration_count: migrations.count,
+    migrations: migrations.rows,
+    custom_sale_uplift: customSaleUplift(data.customers),
+    pendings_by_due: pendings.by_due.slice(0, 12),
     stock_below_reorder: stock.filter((s) => s.alert !== 'OK').length,
     salary_outstanding: totalSalaryOutstanding(data.liabilities),
   };

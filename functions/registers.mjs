@@ -3,7 +3,9 @@
 // No delete (soft-void via update), no transactions. Date filtering/sorting in JS.
 // RBAC is enforced here on every operation; ownership/version are write predicates.
 import { AppError, errorJson, json, readJson, rows } from './http.mjs';
-import { RESOURCES, validateFields, serializeFields, deserializeFields } from './domain.mjs';
+import {
+  RESOURCES, validateFields, serializeFields, deserializeFields, incomeTypeForCharge,
+} from './domain.mjs';
 import { can, canEditRow } from './rbac.mjs';
 import { inRange } from './calc.mjs';
 import { sha256Hex } from './sessions.mjs';
@@ -32,6 +34,67 @@ async function fetchAll(db, table) {
 async function loadRow(db, table, id) {
   const found = rows(await db.from(table).select('*').eq('id', id).limit(1));
   return found.length === 1 ? found[0] : null;
+}
+
+async function findIncomeByLedger(db, ledgerId) {
+  const all = rows(await db.from('income').select('*').limit(FETCH_LIMIT));
+  return all.find((r) => r.ledger_entry_id === ledgerId) ?? null;
+}
+
+// When a ledger Payment is saved, mirror it into Income so collections/pendings stay in sync.
+async function syncIncomeFromLedger(db, user, ledgerRow) {
+  if (!ledgerRow || ledgerRow.entry_type !== 'Payment') return;
+  const amount = Number(ledgerRow.payment_amount) || 0;
+  const existing = await findIncomeByLedger(db, ledgerRow.id);
+  const now = new Date().toISOString();
+
+  if (ledgerRow.voided || amount <= 0) {
+    if (existing && !existing.voided) {
+      await db.from('income').update({
+        voided: true, voided_by: user.id, voided_at: now,
+        version: existing.version + 1, updated_by: user.id, updated_at: now,
+      }).eq('id', existing.id).eq('version', existing.version).select('id');
+    }
+    return;
+  }
+
+  let customerName = '';
+  if (ledgerRow.customer_id) {
+    const customer = await loadRow(db, 'customers', ledgerRow.customer_id);
+    customerName = customer?.name ?? '';
+  }
+
+  const cleaned = {
+    date: ledgerRow.date,
+    receipt_ref: ledgerRow.invoice_ref || '',
+    customer_id: ledgerRow.customer_id || null,
+    customer_name: customerName,
+    income_type: incomeTypeForCharge(ledgerRow.charge_kind || 'Monthly Billing'),
+    payment_method: ledgerRow.payment_method || 'Cash',
+    service_amount: amount,
+    other_amount: 0,
+    ledger_entry_id: ledgerRow.id,
+    notes: ledgerRow.notes ? `Ledger: ${ledgerRow.notes}` : 'Auto from customer ledger payment',
+  };
+  const fingerprint = await sha256Hex(JSON.stringify(cleaned));
+  const serialized = serializeFields('income', cleaned);
+  const receivedBy = (ledgerRow.received_by || user.display_name || user.username || '').slice(0, 160);
+
+  if (existing) {
+    await db.from('income').update({
+      ...serialized, received_by: receivedBy, fingerprint,
+      voided: false, voided_by: null, voided_at: null,
+      version: existing.version + 1, updated_by: user.id, updated_at: now,
+    }).eq('id', existing.id).eq('version', existing.version).select('id');
+    return;
+  }
+
+  const id = crypto.randomUUID();
+  await db.from('income').insertIfAbsent({
+    id, ...serialized, received_by: receivedBy,
+    created_by: user.id, updated_by: user.id, created_at: now, updated_at: now,
+    version: 1, voided: false, voided_by: null, voided_at: null, fingerprint,
+  }, { onConflict: 'id' }).select('id');
 }
 
 function requireAction(user, spec, action) {
@@ -94,7 +157,10 @@ async function create(ctx, resource) {
   if (spec.byField) row[spec.byField] = user.display_name || user.username;
 
   const inserted = rows(await db.from(spec.table).insertIfAbsent(row, { onConflict: conflictCol }).select('*'));
-  if (inserted.length === 1) return json(present(inserted[0]), 201);
+  if (inserted.length === 1) {
+    if (resource === 'ledger') await syncIncomeFromLedger(db, user, inserted[0]);
+    return json(present(inserted[0]), 201);
+  }
 
   const existing = rows(await db.from(spec.table).select('*').eq(conflictCol, row[conflictCol]).limit(1));
   if (existing.length !== 1) return errorJson('create_unconfirmed', 503);
@@ -124,6 +190,7 @@ async function update(ctx, resource, id) {
     .update({ ...serializeFields(resource, cleaned), version: version + 1, updated_by: user.id, updated_at: now, fingerprint })
     .eq('id', id).eq('version', version).select('*'));
   if (updated.length !== 1) return errorJson('write_conflict', 409);
+  if (resource === 'ledger') await syncIncomeFromLedger(db, user, updated[0]);
   return json(present(updated[0]));
 }
 
@@ -140,6 +207,7 @@ async function voidRow(ctx, resource, id) {
     .update({ voided: true, voided_by: user.id, voided_at: now, version: current.version + 1, updated_by: user.id, updated_at: now })
     .eq('id', id).eq('version', current.version).select('*'));
   if (updated.length !== 1) return errorJson('write_conflict', 409);
+  if (resource === 'ledger') await syncIncomeFromLedger(db, user, updated[0]);
   return json(present(updated[0]));
 }
 

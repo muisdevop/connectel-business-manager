@@ -40,7 +40,19 @@ CREATE TABLE app.customers (
   id uuid PRIMARY KEY,
   code text NOT NULL UNIQUE,
   name text NOT NULL,
+  phone text NOT NULL,
+  address text NOT NULL,
+  package_speed text NOT NULL,
+  package_list_price text NOT NULL,
+  agreed_bill_amount text NOT NULL,
+  installation_date text,
+  agreed_billing_date text,
   due_date text,
+  customer_kind text NOT NULL,
+  service_port text NOT NULL,
+  router_model text NOT NULL,
+  olt_type text NOT NULL,
+  olt_port text NOT NULL,
   followup_status text NOT NULL,
   notes text NOT NULL,
   created_by uuid NOT NULL,
@@ -99,6 +111,7 @@ CREATE TABLE app.income (
   payment_method text NOT NULL,
   service_amount text NOT NULL,
   other_amount text NOT NULL,
+  ledger_entry_id uuid,
   notes text NOT NULL,
   received_by text NOT NULL,
   created_by uuid NOT NULL,
@@ -112,6 +125,7 @@ CREATE TABLE app.income (
   fingerprint text NOT NULL
 );
 CREATE INDEX income_date_idx ON app.income (date);
+CREATE INDEX income_ledger_entry_idx ON app.income (ledger_entry_id);
 
 CREATE TABLE app.expenses (
   id uuid PRIMARY KEY,
@@ -162,10 +176,16 @@ CREATE TABLE app.customer_ledger (
   date text NOT NULL,
   customer_id uuid NOT NULL,
   entry_type text NOT NULL,
+  charge_kind text NOT NULL,
   invoice_ref text NOT NULL,
   due_date text,
   bill_amount text NOT NULL,
   payment_amount text NOT NULL,
+  payment_method text NOT NULL,
+  received_by text NOT NULL,
+  package_from text NOT NULL,
+  package_to text NOT NULL,
+  amount_impact text NOT NULL,
   notes text NOT NULL,
   created_by uuid NOT NULL,
   updated_by uuid NOT NULL,

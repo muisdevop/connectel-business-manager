@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  Banknote, Boxes, ChevronLeft, ChevronRight, Coins, HandCoins, Receipt, Scale, TrendingDown, TrendingUp,
+  ArrowUpRight, Banknote, Boxes, ChevronLeft, ChevronRight, Coins, HandCoins,
+  Receipt, Scale, TrendingDown, TrendingUp, Wallet,
 } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import { useAuth } from "@/auth/AuthContext";
 import { api, messageFor } from "@/lib/api";
-import { currentMonth, formatMonth, money, monthEnd, monthStart, shiftMonth } from "@/lib/format";
+import { currentMonth, formatDate, formatMonth, money, monthEnd, monthStart, shiftMonth } from "@/lib/format";
 import type { Dashboard as DashboardData, OutstandingReport, PnlReport, StockReport } from "@/lib/types";
 import { PageHeader } from "@/components/PageHeader";
 import { KpiCard } from "@/components/KpiCard";
@@ -62,6 +63,9 @@ export function Dashboard() {
     .slice(0, 5);
   const stockAlerts = (stock?.rows ?? []).filter((r) => r.alert !== "OK");
   const profitTone = (data?.monthly_pnl ?? 0) >= 0 ? "positive" : "negative";
+  const migrationTone = (data?.migration_impact ?? 0) >= 0 ? "positive" : "negative";
+  const pendingsByDue = data?.pendings_by_due ?? outstanding?.by_due ?? [];
+  const migrations = data?.migrations ?? [];
 
   return (
     <div className="space-y-5">
@@ -87,14 +91,18 @@ export function Dashboard() {
       ) : (
         <>
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <KpiCard label="Service income" value={money(data?.service_income)} icon={TrendingUp} tone="positive" loading={loading} />
-            <KpiCard label="Other income" value={money(data?.other_income)} icon={Coins} tone="positive" loading={loading} />
+            <KpiCard label="Received (MTD)" value={money(data?.received_mtd ?? data?.service_income)} icon={Wallet} tone="positive" loading={loading} hint="Income collections this month" />
+            <KpiCard label="Pending total" value={money(data?.pending_total ?? data?.customer_outstanding)} icon={Receipt} tone="warning" loading={loading} hint="Customer ledger outstanding" />
+            <KpiCard label="Billed (ledger)" value={money(data?.billed_mtd)} icon={TrendingUp} loading={loading} />
+            <KpiCard label="Collected (ledger)" value={money(data?.collected_mtd)} icon={Coins} tone="positive" loading={loading} />
+            <KpiCard label="Migration impact" value={money(data?.migration_impact)} icon={ArrowUpRight} tone={migrationTone} loading={loading} hint={`${data?.migration_count ?? 0} package change(s) this month`} />
+            <KpiCard label="Custom sale uplift" value={money(data?.custom_sale_uplift)} icon={TrendingUp} tone="positive" loading={loading} hint="Agreed bill − package list price" />
+            <KpiCard label="Monthly P&L" value={money(data?.monthly_pnl)} icon={Scale} tone={profitTone} loading={loading} hint="Billed + other − opex − salary accrual" />
             <KpiCard label="Operating expenses" value={money(data?.operating_expenses)} icon={TrendingDown} tone="negative" loading={loading} />
             <KpiCard label="Salaries paid" value={money(data?.salaries_paid)} icon={Banknote} loading={loading} />
-            <KpiCard label="Monthly P&L" value={money(data?.monthly_pnl)} icon={Scale} tone={profitTone} loading={loading} hint="Billed + other − opex − salary accrual" />
-            <KpiCard label="Customer outstanding" value={money(data?.customer_outstanding)} icon={Receipt} tone="warning" loading={loading} />
-            <KpiCard label="Stock below reorder" value={String(data?.stock_below_reorder ?? 0)} icon={Boxes} tone={(data?.stock_below_reorder ?? 0) > 0 ? "warning" : "default"} loading={loading} hint="Items needing attention" />
             <KpiCard label="Salary outstanding" value={money(data?.salary_outstanding)} icon={HandCoins} tone={(data?.salary_outstanding ?? 0) > 0 ? "warning" : "default"} loading={loading} />
+            <KpiCard label="Stock below reorder" value={String(data?.stock_below_reorder ?? 0)} icon={Boxes} tone={(data?.stock_below_reorder ?? 0) > 0 ? "warning" : "default"} loading={loading} hint="Items needing attention" />
+            <KpiCard label="Other income" value={money(data?.other_income)} icon={Coins} tone="positive" loading={loading} />
           </div>
 
           <div className="grid gap-4 lg:grid-cols-3">
@@ -171,6 +179,67 @@ export function Dashboard() {
                 </CardContent>
               </Card>
             </div>
+          </div>
+
+          <div className="grid gap-4 lg:grid-cols-2">
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Pendings by due date</CardTitle>
+                <CardDescription>
+                  Customers with payable balance, grouped by agreed due date.{" "}
+                  {can("ledger", "view") ? <Link to="/ledger" className="underline-offset-4 hover:underline">Open ledger</Link> : null}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {loading ? <Loading className="py-6" /> : pendingsByDue.length === 0 ? (
+                  <p className="py-4 text-center text-sm text-muted-foreground">No pending dues.</p>
+                ) : pendingsByDue.slice(0, 8).map((group) => (
+                  <div key={group.label} className="rounded-md border px-3 py-2">
+                    <div className="mb-1.5 flex items-center justify-between gap-2 text-sm">
+                      <span className="font-medium">{group.due_date ? formatDate(group.due_date) : group.label}</span>
+                      <span className="tabular-nums text-amber-600 dark:text-amber-400">{money(group.total)}</span>
+                    </div>
+                    <div className="space-y-1">
+                      {group.rows.slice(0, 4).map((row) => (
+                        <div key={row.customer_id} className="flex justify-between gap-2 text-xs text-muted-foreground">
+                          <span className="truncate">{row.name}{row.package_speed ? ` · ${row.package_speed}` : ""}</span>
+                          <span className="shrink-0 tabular-nums">{money(row.outstanding)}</span>
+                        </div>
+                      ))}
+                      {group.rows.length > 4 ? (
+                        <p className="text-xs text-muted-foreground">+{group.rows.length - 4} more</p>
+                      ) : null}
+                    </div>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Package migrations — {formatMonth(month)}</CardTitle>
+                <CardDescription>
+                  Recovery change from upgrades/downgrades this month. Custom dedicated pricing shows under Custom sale uplift.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2">
+                {loading ? <Loading className="py-6" /> : migrations.length === 0 ? (
+                  <p className="py-4 text-center text-sm text-muted-foreground">No package migrations recorded this month.</p>
+                ) : migrations.map((row) => (
+                  <div key={row.id} className="flex items-start justify-between gap-2 border-b py-2 text-sm last:border-0">
+                    <div className="min-w-0">
+                      <p className="truncate font-medium">
+                        {row.package_from || "?"} → {row.package_to || "?"}
+                      </p>
+                      <p className="text-xs text-muted-foreground">{formatDate(row.date)}{row.notes ? ` · ${row.notes}` : ""}</p>
+                    </div>
+                    <span className={`shrink-0 tabular-nums font-medium ${(row.amount_impact ?? 0) < 0 ? "text-destructive" : "text-emerald-600 dark:text-emerald-400"}`}>
+                      {(row.amount_impact ?? 0) > 0 ? "+" : ""}{money(row.amount_impact)}
+                    </span>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
           </div>
         </>
       )}

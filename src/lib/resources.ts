@@ -26,6 +26,8 @@ export interface FieldConfig {
   placeholder?: string;
   help?: string;
   textarea?: boolean;
+  /** Show this field only when another field matches one of these values. */
+  showWhen?: { field: string; values: string[] };
 }
 
 export interface ColumnConfig {
@@ -51,6 +53,9 @@ export interface ResourceConfig {
   searchKeys: string[];
   byField?: string;
   byLabel?: string;
+  /** Optional segment tabs (e.g. Existing / New / Shifted). */
+  segmentField?: string;
+  segmentOptions?: keyof Meta | string[];
 }
 
 const notes = (max = 500): FieldConfig => ({ name: "notes", label: "Notes", type: "text", max, textarea: true });
@@ -133,27 +138,39 @@ export const RESOURCES: Record<string, ResourceConfig> = {
   },
   ledger: {
     key: "ledger", label: "Customer Ledger", singular: "ledger entry", module: "ledger", kind: "register",
-    dateField: "date", icon: BookOpen, description: "Invoices billed and payments collected per customer.",
+    dateField: "date", icon: BookOpen,
+    description: "Monthly bills, new installs, shifts, migrations — billed and collected per customer. Payments auto-post to Income.",
+    segmentField: "charge_kind", segmentOptions: "charge_kinds",
     columns: [
       { key: "date", label: "Date", type: "date" },
       { key: "customer_id", label: "Customer", type: "ref", refResource: "customers" },
       { key: "entry_type", label: "Type", type: "badge" },
+      { key: "charge_kind", label: "Charge", type: "badge", hideOnMobile: true },
       { key: "bill_amount", label: "Bill (Rs)", type: "money", align: "right" },
-      { key: "payment_amount", label: "Payment (Rs)", type: "money", align: "right" },
+      { key: "payment_amount", label: "Received (Rs)", type: "money", align: "right" },
+      { key: "payment_method", label: "Method", type: "text", hideOnMobile: true },
+      { key: "received_by", label: "Received by", type: "text", hideOnMobile: true },
       { key: "due_date", label: "Due", type: "date", hideOnMobile: true },
-      { key: "invoice_ref", label: "Invoice", type: "text", hideOnMobile: true },
+      { key: "amount_impact", label: "Impact (Rs)", type: "signed", hideOnMobile: true },
+      { key: "invoice_ref", label: "Ref", type: "text", hideOnMobile: true },
     ],
     fields: [
       { name: "date", label: "Date", type: "date", required: true },
       { name: "customer_id", label: "Customer", type: "ref", refResource: "customers", required: true },
       { name: "entry_type", label: "Entry type", type: "enum", required: true, options: "ledger_entry_types" },
-      { name: "bill_amount", label: "Bill amount (Rs)", type: "money", help: "For an Invoice." },
-      { name: "payment_amount", label: "Payment amount (Rs)", type: "money", help: "For a Payment." },
-      { name: "due_date", label: "Due date", type: "date" },
-      { name: "invoice_ref", label: "Invoice ref", type: "text", max: 120 },
+      { name: "charge_kind", label: "Charge kind", type: "enum", options: "charge_kinds", help: "Monthly / Installation / Wire / Router / Shifting / Package Migration." },
+      { name: "bill_amount", label: "Bill amount (Rs)", type: "money", help: "For an Invoice (amount due)." },
+      { name: "payment_amount", label: "Payment received (Rs)", type: "money", help: "For a Payment — auto-posts to Income." },
+      { name: "payment_method", label: "Payment method", type: "enum", options: "payment_methods", showWhen: { field: "entry_type", values: ["Payment"] } },
+      { name: "received_by", label: "Received by", type: "text", max: 160, showWhen: { field: "entry_type", values: ["Payment"] }, help: "Who collected cash/bank." },
+      { name: "due_date", label: "Due / agreed billing date", type: "date" },
+      { name: "package_from", label: "Package from", type: "text", max: 80, showWhen: { field: "charge_kind", values: ["Package Migration"] }, placeholder: "e.g. 4 Mbps" },
+      { name: "package_to", label: "Package to", type: "text", max: 80, showWhen: { field: "charge_kind", values: ["Package Migration"] }, placeholder: "e.g. 10 Mbps" },
+      { name: "amount_impact", label: "Monthly recovery impact (Rs)", type: "signed", showWhen: { field: "charge_kind", values: ["Package Migration"] }, help: "Positive = uplift, negative = drop vs previous package." },
+      { name: "invoice_ref", label: "Invoice / receipt ref", type: "text", max: 120 },
       notes(),
     ],
-    searchKeys: ["invoice_ref", "notes"],
+    searchKeys: ["invoice_ref", "notes", "charge_kind", "received_by", "package_from", "package_to"],
   },
   salaries: {
     key: "salaries", label: "Salaries", singular: "salary payment", module: "salaries", kind: "register",
@@ -211,21 +228,41 @@ export const RESOURCES: Record<string, ResourceConfig> = {
   },
   customers: {
     key: "customers", label: "Customers", singular: "customer", module: "customers", kind: "master",
-    icon: Contact, description: "Customer directory and follow-up status.",
+    icon: Contact, description: "All customers — ID, contact, package, install/billing dates, and OLT/port details.",
+    segmentField: "customer_kind", segmentOptions: "customer_kinds",
     columns: [
-      { key: "code", label: "Code", type: "text" },
-      { key: "name", label: "Name", type: "text" },
+      { key: "code", label: "Customer ID", type: "text" },
+      { key: "name", label: "Client name", type: "text" },
+      { key: "phone", label: "Phone", type: "text", hideOnMobile: true },
+      { key: "package_speed", label: "Package", type: "text" },
+      { key: "agreed_bill_amount", label: "Bill (Rs)", type: "money", align: "right" },
+      { key: "customer_kind", label: "Kind", type: "badge", hideOnMobile: true },
+      { key: "installation_date", label: "Installed", type: "date", hideOnMobile: true },
       { key: "due_date", label: "Due date", type: "date", hideOnMobile: true },
+      { key: "olt_type", label: "OLT", type: "badge", hideOnMobile: true },
+      { key: "service_port", label: "Svc port", type: "text", hideOnMobile: true },
       { key: "followup_status", label: "Follow-up", type: "badge" },
     ],
     fields: [
-      { name: "code", label: "Code", type: "text", max: 80, required: true, placeholder: "e.g. C-001" },
-      { name: "name", label: "Name", type: "text", max: 160, required: true },
+      { name: "code", label: "Customer ID", type: "text", max: 80, required: true, placeholder: "e.g. C-001" },
+      { name: "name", label: "Client name", type: "text", max: 160, required: true },
+      { name: "phone", label: "Client phone", type: "text", max: 40, placeholder: "03xx-xxxxxxx" },
+      { name: "address", label: "Client address", type: "text", max: 300, textarea: true },
+      { name: "customer_kind", label: "Customer section", type: "enum", options: "customer_kinds", help: "Existing monthly / New install / Shifted." },
+      { name: "package_speed", label: "Bandwidth / package", type: "text", max: 80, placeholder: "e.g. 10 Mbps" },
+      { name: "package_list_price", label: "Package list price (Rs)", type: "money", help: "Standard package rate (e.g. 10 Mbps = 3000)." },
+      { name: "agreed_bill_amount", label: "Agreed bill amount (Rs)", type: "money", help: "Actual sold price — dedicated/custom rates go here." },
+      { name: "installation_date", label: "Date of installation", type: "date" },
+      { name: "agreed_billing_date", label: "Agreed billing date", type: "date" },
       { name: "due_date", label: "Due date", type: "date" },
+      { name: "service_port", label: "Service port", type: "enum", options: "service_ports", help: "Which client service port (1–4)." },
+      { name: "router_model", label: "Router at client", type: "text", max: 120, placeholder: "e.g. Huawei HG8145" },
+      { name: "olt_type", label: "Service on", type: "enum", options: "olt_types", help: "GPON or EPON." },
+      { name: "olt_port", label: "OLT port", type: "enum", options: "olt_ports", help: "OLT port 1 / 2 / 3." },
       { name: "followup_status", label: "Follow-up status", type: "enum", options: "followup_statuses" },
       notes(),
     ],
-    searchKeys: ["code", "name", "notes"],
+    searchKeys: ["code", "name", "phone", "address", "package_speed", "router_model", "notes"],
   },
   items: {
     key: "items", label: "Items", singular: "item", module: "items", kind: "master",

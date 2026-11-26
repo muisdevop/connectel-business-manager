@@ -8,6 +8,14 @@ export const INCOME_TYPES = ['Monthly Bill', 'New Connection', 'Reconnection', '
 export const EXPENSE_CATEGORIES = ['Fuel', 'Food', 'Utilities', 'Rent', 'Maintenance', 'Supplies', 'Transport', 'Other'];
 export const STOCK_TX_TYPES = ['Purchase', 'Issued', 'Returned'];
 export const LEDGER_ENTRY_TYPES = ['Invoice', 'Payment'];
+export const CHARGE_KINDS = [
+  'Monthly Billing', 'Installation', 'Wire Charge', 'Router Charge',
+  'Shifting Charge', 'Package Migration', 'Other',
+];
+export const CUSTOMER_KINDS = ['Existing', 'New', 'Shifted'];
+export const SERVICE_PORTS = ['Unassigned', 'Port 1', 'Port 2', 'Port 3', 'Port 4'];
+export const OLT_TYPES = ['Unassigned', 'GPON', 'EPON'];
+export const OLT_PORTS = ['Unassigned', 'Port 1', 'Port 2', 'Port 3'];
 export const SALARY_KINDS = ['Monthly Salary', 'Advance'];
 export const FOLLOWUP_STATUSES = ['Pending', 'Contacted', 'Promised', 'Cleared'];
 
@@ -93,7 +101,8 @@ export const RESOURCES = {
       date: { type: 'date', required: true }, receipt_ref: T(120), customer_id: { type: 'ref' },
       customer_name: T(160), income_type: { type: 'enum', values: INCOME_TYPES, required: true },
       payment_method: { type: 'enum', values: PAYMENT_METHODS, required: true },
-      service_amount: { type: 'money', required: true }, other_amount: { type: 'money' }, notes: T(500),
+      service_amount: { type: 'money', required: true }, other_amount: { type: 'money' },
+      ledger_entry_id: { type: 'ref' }, notes: T(500),
     },
   },
   expenses: {
@@ -116,8 +125,14 @@ export const RESOURCES = {
     table: 'customer_ledger', module: 'ledger', byField: null,
     fields: {
       date: { type: 'date', required: true }, customer_id: { type: 'ref', required: true },
-      entry_type: { type: 'enum', values: LEDGER_ENTRY_TYPES, required: true }, invoice_ref: T(120),
-      due_date: { type: 'date' }, bill_amount: { type: 'money' }, payment_amount: { type: 'money' }, notes: T(500),
+      entry_type: { type: 'enum', values: LEDGER_ENTRY_TYPES, required: true },
+      charge_kind: { type: 'enum', values: CHARGE_KINDS },
+      invoice_ref: T(120), due_date: { type: 'date' },
+      bill_amount: { type: 'money' }, payment_amount: { type: 'money' },
+      payment_method: { type: 'enum', values: PAYMENT_METHODS },
+      received_by: T(160),
+      package_from: T(80), package_to: T(80), amount_impact: { type: 'signed' },
+      notes: T(500),
     },
   },
   salaries: {
@@ -142,7 +157,15 @@ export const RESOURCES = {
     table: 'customers', module: 'customers', byField: null, uniqueField: 'code',
     fields: {
       code: { ...T(80), required: true }, name: { ...T(160), required: true },
-      due_date: { type: 'date' }, followup_status: { type: 'enum', values: FOLLOWUP_STATUSES }, notes: T(500),
+      phone: T(40), address: T(300),
+      package_speed: T(80), package_list_price: { type: 'money' }, agreed_bill_amount: { type: 'money' },
+      installation_date: { type: 'date' }, agreed_billing_date: { type: 'date' }, due_date: { type: 'date' },
+      customer_kind: { type: 'enum', values: CUSTOMER_KINDS },
+      service_port: { type: 'enum', values: SERVICE_PORTS },
+      router_model: T(120),
+      olt_type: { type: 'enum', values: OLT_TYPES },
+      olt_port: { type: 'enum', values: OLT_PORTS },
+      followup_status: { type: 'enum', values: FOLLOWUP_STATUSES }, notes: T(500),
     },
   },
   items: {
@@ -182,6 +205,19 @@ export const RESOURCES = {
 
 export const RESOURCE_NAMES = Object.keys(RESOURCES);
 
+// Map ledger charge kinds onto income types when auto-posting collections.
+export function incomeTypeForCharge(chargeKind) {
+  switch (chargeKind) {
+    case 'Monthly Billing': return 'Monthly Bill';
+    case 'Installation':
+    case 'Wire Charge':
+    case 'Router Charge': return 'Installation';
+    case 'Shifting Charge': return 'Reconnection';
+    case 'Package Migration': return 'Other';
+    default: return 'Other';
+  }
+}
+
 // DB-ready row: money/qty are stored as text (numeric is unsupported by the platform).
 // The Function validates + rounds numbers; calc.mjs parses them back with Number().
 export function serializeFields(resource, cleaned) {
@@ -212,7 +248,8 @@ export function deserializeFields(resource, row) {
 export function meta() {
   return {
     payment_methods: PAYMENT_METHODS, income_types: INCOME_TYPES, expense_categories: EXPENSE_CATEGORIES,
-    stock_tx_types: STOCK_TX_TYPES, ledger_entry_types: LEDGER_ENTRY_TYPES, salary_kinds: SALARY_KINDS,
-    followup_statuses: FOLLOWUP_STATUSES,
+    stock_tx_types: STOCK_TX_TYPES, ledger_entry_types: LEDGER_ENTRY_TYPES, charge_kinds: CHARGE_KINDS,
+    customer_kinds: CUSTOMER_KINDS, service_ports: SERVICE_PORTS, olt_types: OLT_TYPES, olt_ports: OLT_PORTS,
+    salary_kinds: SALARY_KINDS, followup_statuses: FOLLOWUP_STATUSES,
   };
 }

@@ -3,7 +3,7 @@
 import { AppError, json, rows } from './http.mjs';
 import { can } from './rbac.mjs';
 import {
-  dashboard, pnlForRange, groupedPnl, customerBalances, totalOutstanding,
+  dashboard, pnlForRange, groupedPnl, customerBalances, totalOutstanding, pendingsByDueDate,
   stockBalances, salaryLiabilityComputed, totalSalaryOutstanding, reconciliationRange, monthEnd,
 } from './calc.mjs';
 
@@ -61,7 +61,12 @@ export async function outstandingReport(ctx) {
   const { db, user } = ctx;
   gate(user, 'customers');
   const data = await loadData(db);
-  return json({ rows: customerBalances(data.ledger, data.customers), total: totalOutstanding(data.ledger, data.customers) });
+  const pendings = pendingsByDueDate(data.ledger, data.customers);
+  return json({
+    rows: customerBalances(data.ledger, data.customers),
+    total: totalOutstanding(data.ledger, data.customers),
+    by_due: pendings.by_due,
+  });
 }
 
 export async function stockReport(ctx) {

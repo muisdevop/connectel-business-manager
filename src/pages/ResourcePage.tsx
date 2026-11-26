@@ -37,7 +37,7 @@ function rowEditable(user: User | null, row: Row, canEdit: boolean): boolean {
 
 export function ResourcePage({ resource }: { resource: string }) {
   const config = RESOURCES[resource];
-  const { user, can } = useAuth();
+  const { user, can, meta } = useAuth();
   const canView = can(config.module, "view");
   const canCreate = can(config.module, "create");
   const canEdit = can(config.module, "edit");
@@ -51,6 +51,7 @@ export function ResourcePage({ resource }: { resource: string }) {
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [includeVoided, setIncludeVoided] = useState(false);
+  const [segment, setSegment] = useState("all");
 
   const [formOpen, setFormOpen] = useState(false);
   const [formMode, setFormMode] = useState<"create" | "edit">("create");
@@ -82,11 +83,22 @@ export function ResourcePage({ resource }: { resource: string }) {
   }, [resource, from, to, includeVoided, canView, config]);
 
   useEffect(() => { void load(); }, [load]);
+  useEffect(() => { setSegment("all"); }, [resource]);
+
+  const segmentChoices = useMemo(() => {
+    if (!config.segmentField || !config.segmentOptions) return [] as string[];
+    if (Array.isArray(config.segmentOptions)) return config.segmentOptions;
+    return (meta?.[config.segmentOptions] as string[] | undefined) ?? [];
+  }, [config, meta]);
 
   const visible = useMemo(() => {
+    let filtered = rows;
+    if (config.segmentField && segment !== "all") {
+      filtered = filtered.filter((row) => String(row[config.segmentField!] ?? "") === segment);
+    }
     const q = search.trim().toLowerCase();
-    if (!q) return rows;
-    return rows.filter((row) => {
+    if (!q) return filtered;
+    return filtered.filter((row) => {
       const text = config.searchKeys.map((key) => String(row[key] ?? "")).join(" ");
       const refs = config.columns
         .filter((c) => c.type === "ref" && c.refResource)
@@ -94,7 +106,7 @@ export function ResourcePage({ resource }: { resource: string }) {
         .join(" ");
       return `${text} ${refs}`.toLowerCase().includes(q);
     });
-  }, [rows, search, config, refMaps]);
+  }, [rows, search, config, refMaps, segment]);
 
   const totals = useMemo(() => {
     const fields = SUMMARY[resource];
@@ -141,6 +153,23 @@ export function ResourcePage({ resource }: { resource: string }) {
           </>
         }
       />
+
+      {segmentChoices.length > 0 ? (
+        <div className="flex flex-wrap gap-1.5">
+          <Button size="sm" variant={segment === "all" ? "secondary" : "outline"} className="h-8" onClick={() => setSegment("all")}>
+            All
+          </Button>
+          {segmentChoices.map((option) => (
+            <Button
+              key={option} size="sm" className="h-8"
+              variant={segment === option ? "secondary" : "outline"}
+              onClick={() => setSegment(option)}
+            >
+              {option}
+            </Button>
+          ))}
+        </div>
+      ) : null}
 
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div className="relative w-full lg:max-w-xs">
@@ -221,6 +250,11 @@ export function ResourcePage({ resource }: { resource: string }) {
           row={editRow}
           onSaved={() => void load()}
           onStale={() => void load()}
+          createDefaults={
+            resource === "ledger" && user
+              ? { received_by: user.display_name || user.username }
+              : undefined
+          }
         />
       ) : null}
 

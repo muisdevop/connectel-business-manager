@@ -239,17 +239,23 @@ export function ResourceFormDialog({
           className="grid gap-4 sm:grid-cols-2"
           onSubmit={(event) => { event.preventDefault(); void handleSubmit(); }}
         >
-          {config.fields.map((field) => (
-            <FieldControl
-              key={field.name}
-              field={field}
-              value={values[field.name] ?? ""}
-              error={errors[field.name]}
-              metaOptions={metaOptions}
-              refRows={refData[field.refResource ?? ""] ?? []}
-              onChange={(value) => (field.type === "ref" ? onRefChange(field, value) : setValue(field.name, value))}
-            />
-          ))}
+          {config.fields.map((field) => {
+            if (field.showWhen) {
+              const current = values[field.showWhen.field] ?? "";
+              if (!field.showWhen.values.includes(current)) return null;
+            }
+            return (
+              <FieldControl
+                key={field.name}
+                field={field}
+                value={values[field.name] ?? ""}
+                error={errors[field.name]}
+                metaOptions={metaOptions}
+                refRows={refData[field.refResource ?? ""] ?? []}
+                onChange={(value) => (field.type === "ref" ? onRefChange(field, value) : setValue(field.name, value))}
+              />
+            );
+          })}
           <DialogFooter className="sm:col-span-2">
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={pending}>Cancel</Button>
             <Button type="submit" disabled={pending}>
