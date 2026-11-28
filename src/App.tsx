@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { AuthProvider, useAuth } from "@/auth/AuthContext";
+import { ThemeProvider } from "@/theme/ThemeContext";
 import { useRoute } from "@/lib/router";
 import { COMING_SOON_BY_PATH, firstAccessibleRoute } from "@/lib/resources";
 import { AppShell } from "@/components/AppShell";
@@ -46,9 +47,11 @@ function Router() {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <Router />
-      <Toaster richColors position="top-right" closeButton />
-    </AuthProvider>
+    <ThemeProvider>
+      <AuthProvider>
+        <Router />
+        <Toaster richColors position="top-right" closeButton />
+      </AuthProvider>
+    </ThemeProvider>
   );
 }

@@ -106,7 +106,7 @@ export function Users() {
         }
       />
 
-      <Card className="gap-0 overflow-hidden py-0">
+      <Card className="gap-0 overflow-hidden py-0 shadow-xs">
         {loading ? (
           <Loading />
         ) : error ? (
@@ -115,7 +115,7 @@ export function Users() {
           <p className="py-12 text-center text-sm text-muted-foreground">No users yet.</p>
         ) : (
           <Table>
-            <TableHeader>
+            <TableHeader className="bg-muted/40">
               <TableRow className="hover:bg-transparent">
                 <TableHead>User</TableHead>
                 <TableHead>Role</TableHead>

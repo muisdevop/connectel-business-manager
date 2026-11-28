@@ -5,16 +5,25 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/auth/AuthContext";
 import { api, messageFor } from "@/lib/api";
-import { currentMonth, formatDate, formatMonth, money, shiftMonth } from "@/lib/format";
+import { currentMonth, formatDate, formatMonth, money, shiftMonth, todayISO } from "@/lib/format";
 import type { Dashboard as DashboardData } from "@/lib/types";
 import { PageHeader } from "@/components/PageHeader";
 import { KpiCard } from "@/components/KpiCard";
+import { StatusBadge } from "@/components/StatusBadge";
 import { ErrorState, Forbidden, Loading } from "@/components/states";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Link } from "@/lib/router";
+
+function dueBadge(dueDate: string | null) {
+  if (!dueDate) return null;
+  const today = todayISO();
+  if (dueDate < today) return <StatusBadge value="Overdue" className="text-[10px]" />;
+  if (dueDate === today) return <StatusBadge value="Due today" className="text-[10px]" />;
+  return null;
+}
 
 export function Dashboard() {
   const { can } = useAuth();
@@ -50,21 +59,34 @@ export function Dashboard() {
   const counts = data?.customer_counts;
   const ports = data?.port_summary;
 
+  const cashAmt = data?.cash_received_mtd ?? 0;
+  const bankAmt = data?.bank_received_mtd ?? 0;
+  const receivedTotal = cashAmt + bankAmt;
+  const cashPct = receivedTotal > 0 ? Math.round((cashAmt / receivedTotal) * 100) : 0;
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       <PageHeader
         title="Dashboard"
-        description={`ConnecTEL ISP billing, receivings & recovery overview for ${formatMonth(month)}.`}
+        badge={formatMonth(month)}
+        description="ConnecTEL ISP billing, receivings, date-by-date pendings & monthly recovery overview."
         actions={
-          <div className="flex items-center gap-1">
-            <Button variant="outline" size="icon-sm" onClick={() => setMonth((m) => shiftMonth(m, -1))} aria-label="Previous month">
+          <div className="flex items-center gap-1.5 rounded-lg border bg-card p-1 shadow-2xs">
+            <Button variant="ghost" size="icon-sm" onClick={() => setMonth((m) => shiftMonth(m, -1))} aria-label="Previous month">
               <ChevronLeft />
             </Button>
-            <Input type="month" value={month} onChange={(e) => e.target.value && setMonth(e.target.value)} className="h-8 w-[10.5rem] text-sm" aria-label="Reporting month" />
-            <Button variant="outline" size="icon-sm" onClick={() => setMonth((m) => shiftMonth(m, 1))} aria-label="Next month">
+            <Input
+              type="month" value={month}
+              onChange={(e) => e.target.value && setMonth(e.target.value)}
+              className="h-7 w-[9.5rem] border-0 bg-transparent px-1 text-sm shadow-none focus-visible:ring-0"
+              aria-label="Reporting month"
+            />
+            <Button variant="ghost" size="icon-sm" onClick={() => setMonth((m) => shiftMonth(m, 1))} aria-label="Next month">
               <ChevronRight />
             </Button>
-            <Button variant="ghost" size="sm" className="h-8" onClick={() => setMonth(currentMonth())}>Today</Button>
+            <Button variant="secondary" size="sm" className="h-7 px-2.5 text-xs" onClick={() => setMonth(currentMonth())}>
+              Today
+            </Button>
           </div>
         }
       />
@@ -73,7 +95,7 @@ export function Dashboard() {
         <Card><ErrorState message={error} onRetry={() => void load()} /></Card>
       ) : (
         <>
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
             <KpiCard
               label="Total Received (MTD)"
               value={money(data?.received_mtd)}
@@ -91,25 +113,10 @@ export function Dashboard() {
               hint={`${counts?.pending_customers ?? 0} customer(s) with balance`}
             />
             <KpiCard
-              label="Cash Received (MTD)"
-              value={money(data?.cash_received_mtd)}
-              icon={Banknote}
-              tone="positive"
-              loading={loading}
-              hint="Cash collections"
-            />
-            <KpiCard
-              label="Account / Bank (MTD)"
-              value={money(data?.bank_received_mtd)}
-              icon={Coins}
-              tone="positive"
-              loading={loading}
-              hint="Bank / account transfers"
-            />
-            <KpiCard
               label="Billed (Ledger MTD)"
               value={money(data?.billed_mtd)}
               icon={TrendingUp}
+              tone="info"
               loading={loading}
               hint={`Ledger collected: ${money(data?.collected_mtd)}`}
             />
@@ -119,6 +126,22 @@ export function Dashboard() {
               icon={Contact}
               loading={loading}
               hint={`Existing ${counts?.existing ?? 0} · New ${counts?.new ?? 0} · Shifted ${counts?.shifted ?? 0}`}
+            />
+            <KpiCard
+              label="Cash Received (MTD)"
+              value={money(cashAmt)}
+              icon={Banknote}
+              tone="positive"
+              loading={loading}
+              hint={receivedTotal > 0 ? `${cashPct}% of collections` : "Cash collections"}
+            />
+            <KpiCard
+              label="Account / Bank (MTD)"
+              value={money(bankAmt)}
+              icon={Coins}
+              tone="info"
+              loading={loading}
+              hint={receivedTotal > 0 ? `${100 - cashPct}% via account / bank` : "Bank / account transfers"}
             />
             <KpiCard
               label="Migration Impact"
@@ -138,40 +161,42 @@ export function Dashboard() {
             />
           </div>
 
-          <div className="grid gap-4 lg:grid-cols-2">
-            <Card>
-              <CardHeader>
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <CardTitle className="text-base">Pendings (Date by Date)</CardTitle>
-                    <CardDescription>
-                      Customers with payable / remaining bills grouped by agreed due date.
-                    </CardDescription>
-                  </div>
-                  <div className="flex gap-2 text-xs">
-                    {can("income", "view") ? <Link to="/income" className="text-primary underline-offset-4 hover:underline">Income</Link> : null}
-                    {can("ledger", "view") ? <Link to="/ledger" className="text-primary underline-offset-4 hover:underline">Ledger</Link> : null}
-                  </div>
+          {/* Primary Operational Panels */}
+          <div className="grid gap-5 lg:grid-cols-12">
+            <Card className="gap-0 overflow-hidden py-0 lg:col-span-7">
+              <CardHeader className="flex flex-row items-start justify-between gap-2 border-b bg-muted/35 py-3.5">
+                <div>
+                  <CardTitle className="text-base">Pendings (Date by Date)</CardTitle>
+                  <CardDescription>
+                    Customers with payable / remaining bills grouped by agreed due date.
+                  </CardDescription>
+                </div>
+                <div className="flex shrink-0 gap-2 text-xs font-medium">
+                  {can("income", "view") ? <Link to="/income" className="text-primary underline-offset-4 hover:underline">Income</Link> : null}
+                  {can("ledger", "view") ? <Link to="/ledger" className="text-primary underline-offset-4 hover:underline">Ledger</Link> : null}
                 </div>
               </CardHeader>
-              <CardContent className="space-y-3">
+              <CardContent className="space-y-2.5 p-4">
                 {loading ? <Loading className="py-6" /> : pendingsByDue.length === 0 ? (
-                  <p className="py-4 text-center text-sm text-muted-foreground">No pending dues across customers.</p>
+                  <p className="py-6 text-center text-sm text-muted-foreground">No pending dues across customers.</p>
                 ) : pendingsByDue.slice(0, 10).map((group) => (
-                  <div key={group.label} className="rounded-md border px-3 py-2.5">
-                    <div className="mb-1.5 flex items-center justify-between gap-2 text-sm">
-                      <span className="font-medium">{group.due_date ? formatDate(group.due_date) : group.label}</span>
+                  <div key={group.label} className="rounded-lg border border-border/80 bg-muted/20 p-3">
+                    <div className="mb-2 flex items-center justify-between gap-2 text-sm">
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold">{group.due_date ? formatDate(group.due_date) : group.label}</span>
+                        {dueBadge(group.due_date)}
+                      </div>
                       <span className="font-semibold tabular-nums text-amber-600 dark:text-amber-400">{money(group.total)}</span>
                     </div>
-                    <div className="space-y-1">
+                    <div className="space-y-1.5 border-t border-border/60 pt-2">
                       {group.rows.slice(0, 5).map((row) => (
-                        <div key={row.customer_id} className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                          <span className="min-w-0 truncate">
+                        <div key={row.customer_id} className="flex items-center justify-between gap-2 text-xs">
+                          <span className="min-w-0 truncate text-muted-foreground">
                             <span className="font-medium text-foreground">{row.name}</span>
                             {row.package_speed ? ` · ${row.package_speed}` : ""}
                             {row.customer_kind && row.customer_kind !== "Existing" ? ` (${row.customer_kind})` : ""}
                           </span>
-                          <span className="shrink-0 font-medium tabular-nums text-foreground">{money(row.outstanding)}</span>
+                          <span className="shrink-0 font-semibold tabular-nums text-foreground">{money(row.outstanding)}</span>
                         </div>
                       ))}
                       {group.rows.length > 5 ? (
@@ -183,46 +208,51 @@ export function Dashboard() {
               </CardContent>
             </Card>
 
-            <Card>
-              <CardHeader>
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <CardTitle className="text-base">Package Migrations — {formatMonth(month)}</CardTitle>
-                    <CardDescription>
-                      Monthly recovery increase or decrease from customer package upgrades &amp; downgrades.
-                    </CardDescription>
-                  </div>
-                  <Badge variant="outline" className={migrationImpact < 0 ? "text-destructive border-destructive/30" : "text-emerald-600 border-emerald-500/30"}>
-                    {migrationImpact >= 0 ? "Net Increase" : "Net Decrease"}
-                  </Badge>
+            <Card className="gap-0 overflow-hidden py-0 lg:col-span-5">
+              <CardHeader className="flex flex-row items-start justify-between gap-2 border-b bg-muted/35 py-3.5">
+                <div>
+                  <CardTitle className="text-base">Package Migrations — {formatMonth(month)}</CardTitle>
+                  <CardDescription>
+                    Monthly recovery change from upgrades &amp; downgrades.
+                  </CardDescription>
                 </div>
+                <Badge
+                  variant="outline"
+                  className={migrationImpact < 0
+                    ? "border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-400"
+                    : "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"}
+                >
+                  {migrationImpact >= 0 ? "Net Increase" : "Net Decrease"}
+                </Badge>
               </CardHeader>
-              <CardContent className="space-y-2">
+              <CardContent className="space-y-2 p-4">
                 {loading ? <Loading className="py-6" /> : migrations.length === 0 ? (
-                  <p className="py-4 text-center text-sm text-muted-foreground">No package migrations recorded in {formatMonth(month)}.</p>
+                  <p className="py-6 text-center text-sm text-muted-foreground">No package migrations recorded in {formatMonth(month)}.</p>
                 ) : (
                   <>
-                    {migrations.map((row) => (
-                      <div key={row.id} className="flex items-start justify-between gap-2 border-b py-2 text-sm last:border-0">
-                        <div className="min-w-0">
-                          <p className="truncate font-medium">
-                            {row.customer_name || row.customer_code || "Customer"}{" "}
-                            <span className="font-normal text-muted-foreground">
-                              ({row.package_from || "?"} → {row.package_to || "?"})
-                            </span>
-                          </p>
-                          <p className="text-xs text-muted-foreground">
-                            {formatDate(row.date)}{row.notes ? ` · ${row.notes}` : ""}
-                          </p>
+                    <div className="divide-y divide-border/70">
+                      {migrations.map((row) => (
+                        <div key={row.id} className="flex items-start justify-between gap-2 py-2.5 text-sm first:pt-0">
+                          <div className="min-w-0">
+                            <p className="truncate font-medium">
+                              {row.customer_name || row.customer_code || "Customer"}{" "}
+                              <span className="font-normal text-muted-foreground">
+                                ({row.package_from || "?"} → {row.package_to || "?"})
+                              </span>
+                            </p>
+                            <p className="text-xs text-muted-foreground">
+                              {formatDate(row.date)}{row.notes ? ` · ${row.notes}` : ""}
+                            </p>
+                          </div>
+                          <span className={`shrink-0 font-semibold tabular-nums ${(row.amount_impact ?? 0) < 0 ? "text-rose-600 dark:text-rose-400" : "text-emerald-600 dark:text-emerald-400"}`}>
+                            {(row.amount_impact ?? 0) > 0 ? "+" : ""}{money(row.amount_impact)}
+                          </span>
                         </div>
-                        <span className={`shrink-0 font-medium tabular-nums ${(row.amount_impact ?? 0) < 0 ? "text-destructive" : "text-emerald-600 dark:text-emerald-400"}`}>
-                          {(row.amount_impact ?? 0) > 0 ? "+" : ""}{money(row.amount_impact)}
-                        </span>
-                      </div>
-                    ))}
-                    <div className="flex items-center justify-between border-t pt-2.5 text-sm font-medium">
+                      ))}
+                    </div>
+                    <div className="flex items-center justify-between rounded-lg bg-muted/40 px-3 py-2 text-sm font-medium">
                       <span className="text-muted-foreground">Net Monthly Recovery Change</span>
-                      <span className={migrationImpact < 0 ? "text-destructive tabular-nums" : "text-emerald-600 dark:text-emerald-400 tabular-nums"}>
+                      <span className={migrationImpact < 0 ? "text-rose-600 dark:text-rose-400 tabular-nums" : "text-emerald-600 dark:text-emerald-400 tabular-nums"}>
                         {migrationImpact > 0 ? "+" : ""}{money(migrationImpact)}
                       </span>
                     </div>
@@ -232,42 +262,43 @@ export function Dashboard() {
             </Card>
           </div>
 
-          <div className="grid gap-4 lg:grid-cols-2">
-            <Card>
-              <CardHeader>
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <CardTitle className="text-base">Dedicated / Random Sales (Above Package Rate)</CardTitle>
-                    <CardDescription>
-                      Customers sold above standard package price — extra monthly revenue gained.
-                    </CardDescription>
-                  </div>
-                  {can("customers", "view") ? (
-                    <Link to="/customers" className="text-xs text-primary underline-offset-4 hover:underline">Customers</Link>
-                  ) : null}
+          {/* Secondary Analytics Row */}
+          <div className="grid gap-5 lg:grid-cols-2">
+            <Card className="gap-0 overflow-hidden py-0">
+              <CardHeader className="flex flex-row items-start justify-between gap-2 border-b bg-muted/35 py-3.5">
+                <div>
+                  <CardTitle className="text-base">Dedicated / Random Sales (Above Package Rate)</CardTitle>
+                  <CardDescription>
+                    Customers sold above standard package price — extra monthly revenue gained.
+                  </CardDescription>
                 </div>
+                {can("customers", "view") ? (
+                  <Link to="/customers" className="text-xs font-medium text-primary underline-offset-4 hover:underline">Customers</Link>
+                ) : null}
               </CardHeader>
-              <CardContent className="space-y-2">
+              <CardContent className="space-y-2 p-4">
                 {loading ? <Loading className="py-6" /> : customSales.length === 0 ? (
-                  <p className="py-4 text-center text-sm text-muted-foreground">No dedicated / custom above-package rates configured yet.</p>
+                  <p className="py-6 text-center text-sm text-muted-foreground">No dedicated / custom above-package rates configured yet.</p>
                 ) : (
                   <>
-                    {customSales.map((row) => (
-                      <div key={row.customer_id} className="flex items-center justify-between gap-2 border-b py-2 text-sm last:border-0">
-                        <div className="min-w-0">
-                          <p className="truncate font-medium">
-                            {row.name} <span className="text-xs font-normal text-muted-foreground">({row.code})</span>
-                          </p>
-                          <p className="text-xs text-muted-foreground">
-                            {row.package_speed || "Custom"} · List {money(row.package_list_price)} → Sold {money(row.agreed_bill_amount)}
-                          </p>
+                    <div className="divide-y divide-border/70">
+                      {customSales.map((row) => (
+                        <div key={row.customer_id} className="flex items-center justify-between gap-2 py-2.5 text-sm first:pt-0">
+                          <div className="min-w-0">
+                            <p className="truncate font-medium">
+                              {row.name} <span className="text-xs font-normal text-muted-foreground">({row.code})</span>
+                            </p>
+                            <p className="text-xs text-muted-foreground">
+                              {row.package_speed || "Custom"} · List {money(row.package_list_price)} → Sold {money(row.agreed_bill_amount)}
+                            </p>
+                          </div>
+                          <span className="shrink-0 font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+                            +{money(row.uplift)}
+                          </span>
                         </div>
-                        <span className="shrink-0 font-medium tabular-nums text-emerald-600 dark:text-emerald-400">
-                          +{money(row.uplift)}
-                        </span>
-                      </div>
-                    ))}
-                    <div className="flex items-center justify-between border-t pt-2.5 text-sm font-medium">
+                      ))}
+                    </div>
+                    <div className="flex items-center justify-between rounded-lg bg-muted/40 px-3 py-2 text-sm font-medium">
                       <span className="text-muted-foreground">Total Random / Dedicated Uplift</span>
                       <span className="tabular-nums text-emerald-600 dark:text-emerald-400">+{money(data?.custom_sale_uplift)}</span>
                     </div>
@@ -276,24 +307,37 @@ export function Dashboard() {
               </CardContent>
             </Card>
 
-            <Card>
-              <CardHeader>
+            <Card className="gap-0 overflow-hidden py-0">
+              <CardHeader className="border-b bg-muted/35 py-3.5">
                 <CardTitle className="text-base">Collections by Receiver &amp; Network Ports</CardTitle>
                 <CardDescription>
-                  Who collected payments in {formatMonth(month)} (Cash vs Account) &amp; active port distribution.
+                  Cash vs Account breakdown in {formatMonth(month)} &amp; active OLT/service port split.
                 </CardDescription>
               </CardHeader>
-              <CardContent className="space-y-4">
+              <CardContent className="space-y-4 p-4">
                 {loading ? <Loading className="py-6" /> : (
                   <>
+                    {receivedTotal > 0 ? (
+                      <div className="space-y-1.5 rounded-lg border border-border/70 bg-muted/20 p-3">
+                        <div className="flex justify-between text-xs font-medium">
+                          <span className="text-emerald-600 dark:text-emerald-400">Cash {cashPct}% ({money(cashAmt)})</span>
+                          <span className="text-sky-600 dark:text-sky-400">Account {100 - cashPct}% ({money(bankAmt)})</span>
+                        </div>
+                        <div className="flex h-2 overflow-hidden rounded-full bg-muted">
+                          <div className="bg-emerald-500 transition-all" style={{ width: `${cashPct}%` }} />
+                          <div className="bg-sky-500 transition-all" style={{ width: `${100 - cashPct}%` }} />
+                        </div>
+                      </div>
+                    ) : null}
+
                     <div className="space-y-2">
-                      <p className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                      <p className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
                         <Users className="size-3.5" /> Received By ({formatMonth(month)})
                       </p>
                       {collectors.length === 0 ? (
                         <p className="text-sm text-muted-foreground">No receipts recorded in {formatMonth(month)}.</p>
                       ) : collectors.map((c) => (
-                        <div key={c.name} className="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm">
+                        <div key={c.name} className="flex items-center justify-between gap-2 rounded-lg border border-border/80 bg-muted/15 px-3 py-2 text-sm">
                           <div className="min-w-0">
                             <p className="truncate font-medium">{c.name}</p>
                             <p className="text-xs text-muted-foreground">
@@ -305,24 +349,24 @@ export function Dashboard() {
                       ))}
                     </div>
 
-                    <div className="space-y-2 border-t pt-3">
+                    <div className="space-y-2 border-t border-border/70 pt-3">
                       <div className="flex items-center justify-between">
-                        <p className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                        <p className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
                           <Network className="size-3.5" /> Service Ports &amp; OLT
                         </p>
                         {can("customers", "view") ? (
-                          <Link to="/customers" className="text-xs text-primary underline-offset-4 hover:underline">Ports &amp; Router tab</Link>
+                          <Link to="/customers" className="text-xs font-medium text-primary underline-offset-4 hover:underline">Ports &amp; Router tab</Link>
                         ) : null}
                       </div>
                       <div className="flex flex-wrap gap-1.5">
                         {Object.entries(ports?.service_ports ?? {}).map(([port, count]) => (
                           <Badge key={port} variant="outline" className="font-normal">
-                            {port}: <span className="ml-1 font-semibold">{count}</span>
+                            {port}: <span className="ml-1 font-semibold tabular-nums">{count}</span>
                           </Badge>
                         ))}
                         {Object.entries(ports?.olt_types ?? {}).map(([olt, count]) => (
                           <Badge key={`olt-${olt}`} variant="secondary" className="font-normal">
-                            {olt}: <span className="ml-1 font-semibold">{count}</span>
+                            {olt}: <span className="ml-1 font-semibold tabular-nums">{count}</span>
                           </Badge>
                         ))}
                       </div>

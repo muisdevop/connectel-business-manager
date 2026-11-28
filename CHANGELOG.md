@@ -2,6 +2,11 @@
 
 All notable changes to ConnecTEL Business Manager are documented in this file.
 
+## [0.1.0] - 2026-11-29
+
+- Created the ConnecTEL Design System (`DESIGN_SYSTEM.md`) with full **Light** and **Dark** theme support (`ThemeProvider`, `ThemeToggle` Light/Dark/System switcher, pre-paint theme initialization, and semantic fiber-teal/slate palette tokens).
+- Redesigned and relaid out the entire UI across `Login`, `AppShell` (collapsible `Coming Soon` section, breadcrumb topbar, live version badge), `Dashboard` (collection split progress bar, date-by-date pendings timeline, migrations, custom sales), `Customers`, `Customer Ledger`, `Income`, `Users`, and `ComingSoon`.
+
 ## [0.0.2] - 2026-11-29
 
 - Added temporary Admin-only **Clean / Fresh Database** reset tool (`POST /api/admin/clear` and **Users** page card with typed `CLEAR` confirmation) to wipe all business/demo records while keeping user accounts and sessions intact.

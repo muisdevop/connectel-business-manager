@@ -222,6 +222,7 @@ export function CustomerLedger() {
     <div className="space-y-5">
       <PageHeader
         title="Customer Ledger"
+        badge={`${ledgerRows.filter((r) => !r.voided).length} entries`}
         description="Old continuous monthly billing, new customer wire/router installations, shifted details, cash/account receipts & pendings."
         actions={
           <>
@@ -242,8 +243,8 @@ export function CustomerLedger() {
         }
       />
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <KpiCard label="Total Billed" value={money(summary?.total_billed)} icon={BookOpen} loading={loading} />
+      <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
+        <KpiCard label="Total Billed" value={money(summary?.total_billed)} icon={BookOpen} tone="info" loading={loading} />
         <KpiCard
           label="Total Received"
           value={money(summary?.total_received)}
@@ -570,7 +571,7 @@ function CustomerSectionTable({
   onReceive: (b: OutstandingRow) => void;
 }) {
   return (
-    <Card className="gap-0 overflow-hidden py-0">
+    <Card className="gap-0 overflow-hidden py-0 shadow-xs">
       {loading ? (
         <Loading />
       ) : error ? (
@@ -583,7 +584,7 @@ function CustomerSectionTable({
       ) : (
         <div className="overflow-x-auto">
           <Table>
-            <TableHeader>
+            <TableHeader className="bg-muted/40">
               <TableRow className="hover:bg-transparent">
                 <TableHead>Customer</TableHead>
                 <TableHead className="hidden md:table-cell">Package</TableHead>
@@ -719,8 +720,8 @@ function LedgerTransactionCard({
   onVoid: (r: Row) => void;
 }) {
   return (
-    <Card className="gap-0 overflow-hidden py-0">
-      <CardHeader className="border-b py-3">
+    <Card className="gap-0 overflow-hidden py-0 shadow-xs">
+      <CardHeader className="border-b bg-muted/35 py-3">
         <CardTitle className="text-sm font-semibold">{title} ({rows.length})</CardTitle>
         {description ? <CardDescription className="text-xs">{description}</CardDescription> : null}
       </CardHeader>
@@ -730,7 +731,7 @@ function LedgerTransactionCard({
         ) : (
           <div className="overflow-x-auto">
             <Table>
-              <TableHeader>
+              <TableHeader className="bg-muted/25">
                 <TableRow className="hover:bg-transparent">
                   <TableHead>Date</TableHead>
                   <TableHead>Customer</TableHead>

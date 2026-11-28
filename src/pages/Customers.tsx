@@ -169,6 +169,7 @@ export function Customers() {
     <div className="space-y-5">
       <PageHeader
         title="Customers"
+        badge={`${stats.total} active`}
         description="Collective customer directory, billing dates, package rates, and OLT / service port assignments."
         actions={
           <>
@@ -180,7 +181,7 @@ export function Customers() {
         }
       />
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
         <KpiCard
           label="Active Customers"
           value={String(stats.total)}
@@ -200,6 +201,7 @@ export function Customers() {
           label="GPON / EPON Split"
           value={`${stats.byOlt.GPON ?? 0} GPON · ${stats.byOlt.EPON ?? 0} EPON`}
           icon={Network}
+          tone="info"
           loading={loading}
           hint={`${stats.byOlt.Unassigned ?? 0} unassigned OLT`}
         />
@@ -207,6 +209,7 @@ export function Customers() {
           label="Service Ports (1–4)"
           value={`${stats.total - (stats.byServicePort.Unassigned ?? 0)} Assigned`}
           icon={Router}
+          tone="info"
           loading={loading}
           hint={`P1:${stats.byServicePort["Port 1"] ?? 0} · P2:${stats.byServicePort["Port 2"] ?? 0} · P3:${stats.byServicePort["Port 3"] ?? 0} · P4:${stats.byServicePort["Port 4"] ?? 0}`}
         />
@@ -257,7 +260,7 @@ export function Customers() {
             ) : null}
           </div>
 
-          <Card className="gap-0 overflow-hidden py-0">
+          <Card className="gap-0 overflow-hidden py-0 shadow-xs">
             {loading ? (
               <Loading />
             ) : error ? (
@@ -271,7 +274,7 @@ export function Customers() {
             ) : (
               <div className="overflow-x-auto">
                 <Table>
-                  <TableHeader>
+                  <TableHeader className="bg-muted/40">
                     <TableRow className="hover:bg-transparent">
                       <TableHead>Customer ID</TableHead>
                       <TableHead>Client Name &amp; Phone</TableHead>
@@ -428,7 +431,7 @@ export function Customers() {
             ) : null}
           </div>
 
-          <Card className="gap-0 overflow-hidden py-0">
+          <Card className="gap-0 overflow-hidden py-0 shadow-xs">
             {loading ? (
               <Loading />
             ) : visiblePorts.length === 0 ? (
@@ -436,7 +439,7 @@ export function Customers() {
             ) : (
               <div className="overflow-x-auto">
                 <Table>
-                  <TableHeader>
+                  <TableHeader className="bg-muted/40">
                     <TableRow className="hover:bg-transparent">
                       <TableHead>Customer ID</TableHead>
                       <TableHead>Client Name &amp; Phone</TableHead>

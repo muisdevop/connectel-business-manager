@@ -189,6 +189,7 @@ export function Income() {
     <div className="space-y-5">
       <PageHeader
         title="Income &amp; Pendings"
+        badge="Auto-synced"
         description="Auto-synced collections from Customer Ledger alongside all-across customer pendings date by date."
         actions={
           <>
@@ -209,7 +210,7 @@ export function Income() {
         }
       />
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
         <KpiCard
           label="Total Received"
           value={money(receivingStats.total)}
@@ -230,7 +231,7 @@ export function Income() {
           label="Via Account / Bank"
           value={money(receivingStats.bank)}
           icon={Coins}
-          tone="positive"
+          tone="info"
           loading={loading}
           hint="Bank / account transfers"
         />
@@ -296,7 +297,7 @@ export function Income() {
             </div>
           </div>
 
-          <Card className="gap-0 overflow-hidden py-0">
+          <Card className="gap-0 overflow-hidden py-0 shadow-xs">
             {loading ? (
               <Loading />
             ) : error ? (
@@ -310,7 +311,7 @@ export function Income() {
             ) : (
               <div className="overflow-x-auto">
                 <Table>
-                  <TableHeader>
+                  <TableHeader className="bg-muted/40">
                     <TableRow className="hover:bg-transparent">
                       <TableHead>Date</TableHead>
                       <TableHead>Customer</TableHead>
