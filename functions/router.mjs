@@ -11,6 +11,7 @@ import { resourceRoute } from './registers.mjs';
 import { dashboardReport, pnlReport, outstandingReport, stockReport, salaryLiabilitiesReport, reconciliationReport, auditReport } from './reports.mjs';
 import { listUsers, createUser, updateUser, deactivateUser } from './users.mjs';
 import { seedAll } from './seed.mjs';
+import { APP_VERSION } from './version.mjs';
 
 const SESSION_TTL_SECONDS = Math.floor(SESSION_TTL_MS / 1000);
 const encoder = new TextEncoder();
@@ -118,7 +119,7 @@ async function route(db, request, origin, enforceOrigin) {
   const url = new URL(request.url);
 
   if (path === '/api/health') {
-    if (method === 'GET') return json({ ok: true });
+    if (method === 'GET') return json({ ok: true, version: APP_VERSION });
     throw new AppError('method_not_allowed', 405);
   }
   if (path === '/api/login') {

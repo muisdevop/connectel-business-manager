@@ -24,6 +24,7 @@ export interface PublicUser extends User {
 }
 
 export interface Meta {
+  app_version?: string;
   payment_methods: string[];
   income_types: string[];
   expense_categories: string[];

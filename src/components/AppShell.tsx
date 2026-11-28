@@ -5,6 +5,7 @@ import { Link, navigate, useRoute } from "@/lib/router";
 import { NAV, firstAccessibleRoute } from "@/lib/resources";
 import { initials } from "@/lib/format";
 import { roleLabel } from "@/lib/roles";
+import { APP_VERSION } from "@/lib/version";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
@@ -22,7 +23,7 @@ function Brand({ compact }: { compact?: boolean }) {
       </span>
       <span className="leading-tight">
         <span className="block text-sm font-semibold tracking-tight">ConnecTEL</span>
-        {!compact ? <span className="block text-[11px] text-muted-foreground">Business Manager</span> : null}
+        {!compact ? <span className="block text-[11px] text-muted-foreground">Business Manager · v{APP_VERSION}</span> : null}
       </span>
     </div>
   );
@@ -126,6 +127,10 @@ function UserMenu() {
         <DropdownMenuItem variant="destructive" onClick={() => void logout()}>
           <LogOut /> Sign out
         </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <div className="px-2 py-1 text-[11px] text-muted-foreground">
+          ConnecTEL v{APP_VERSION}
+        </div>
       </DropdownMenuContent>
     </DropdownMenu>
   );

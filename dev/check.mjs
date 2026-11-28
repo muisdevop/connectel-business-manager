@@ -4,7 +4,9 @@
 //   node --test dev/check.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createApplication } from '../functions/router.mjs';
+import { APP_VERSION } from '../functions/version.mjs';
 import { seedAll, SHEET_DATA } from '../functions/seed.mjs';
 import { createFakeDb } from './fake-db.mjs';
 import { LIMITS } from '../functions/limiter.mjs';
@@ -453,7 +455,16 @@ test('users: admin creates/updates/deactivates; self-guards hold', async () => {
 test('routing: logical path, unknown path, wrong method', async () => {
   const { handle } = await fixture();
   const cookie = await authed(handle, 'admin');
-  assert.equal((await call(handle, ctx('/api/health', { logical: true }))).status, 200);
+  const health = await call(handle, ctx('/api/health', { logical: true }));
+  assert.equal(health.status, 200);
+  assert.equal(health.body.ok, true);
+  assert.equal(health.body.version, APP_VERSION);
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.match(APP_VERSION, /^\d+\.\d+\.\d+$/);
+  assert.equal(APP_VERSION, pkg.version);
+  const meta = await call(handle, ctx('/api/meta', { cookie }));
+  assert.equal(meta.status, 200);
+  assert.equal(meta.body.app_version, APP_VERSION);
   assert.equal((await call(handle, ctx('/api/unknown', { cookie }))).status, 404);
   assert.equal((await call(handle, ctx('/api/income', { method: 'DELETE', cookie }))).status, 405);
   assert.equal((await call(handle, ctx('/api/dashboard', { method: 'POST', cookie, body: {} }))).status, 405);

@@ -81,7 +81,7 @@ function qs(params: Record<string, string | number | boolean | undefined | null>
 }
 
 export const api = {
-  health: () => request<{ ok: boolean }>("/api/health"),
+  health: () => request<{ ok: boolean; version?: string }>("/api/health"),
   login: (username: string, password: string) =>
     request<{ user: User }>("/api/login", { method: "POST", body: { username, password } }),
   logout: () => request<{ ok: boolean }>("/api/logout", { method: "POST" }),

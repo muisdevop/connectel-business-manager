@@ -1,6 +1,6 @@
 {
   "name": "qoder-site-react-starter",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "private": true,
   "engines": {
     "node": "^22.13.0 || >=24.0.0"
@@ -16,7 +16,8 @@
     "check:function": "deno check functions/index.ts",
     "migrate": "node server/migrate.mjs",
     "start": "node server/server.mjs",
-    "serve": "node server/migrate.mjs && node server/server.mjs"
+    "serve": "node server/migrate.mjs && node server/server.mjs",
+    "version:bump": "node scripts/bump-version.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",

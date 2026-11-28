@@ -1,0 +1,12 @@
+# Changelog
+
+All notable changes to ConnecTEL Business Manager are documented in this file.
+
+## [0.0.1] - 2026-11-29
+
+- Initial ConnecTEL ISP operations release:
+  - Collective Customers list (`All Customers`) and `Ports & OLT / Router` tab (Service Port 1–4, Client Router, GPON/EPON, OLT Port 1–3).
+  - Customer Ledger sections for Old continuous monthly billing, New customer wire/router installation charges, Shifted customer work details (`New Wire` / `Router` / `Only Shifting`), Cash vs Account/Bank tracking, collector attribution (`received_by`), and Date-by-Date Pendings.
+  - Auto-sync from Customer Ledger payments into Income (`Receivings` + `Pendings Date by Date`).
+  - Dashboard KPIs for package migration recovery impact and dedicated/random custom sale uplift.
+  - Coming Soon gating for future modules and semantic versioning starting at `0.0.1`.

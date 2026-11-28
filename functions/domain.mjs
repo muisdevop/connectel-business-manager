@@ -2,6 +2,7 @@
 // Editable fields are whitelisted here; audit/ownership/version fields are server-set only.
 import { AppError } from './http.mjs';
 import { round2 } from './calc.mjs';
+import { APP_VERSION } from './version.mjs';
 
 export const PAYMENT_METHODS = ['Cash', 'Bank Transfer', 'Card', 'Other'];
 export const INCOME_TYPES = ['Monthly Bill', 'New Connection', 'Reconnection', 'Installation', 'Other'];
@@ -256,6 +257,7 @@ export function deserializeFields(resource, row) {
 
 export function meta() {
   return {
+    app_version: APP_VERSION,
     payment_methods: PAYMENT_METHODS, income_types: INCOME_TYPES, expense_categories: EXPENSE_CATEGORIES,
     stock_tx_types: STOCK_TX_TYPES, ledger_entry_types: LEDGER_ENTRY_TYPES, charge_kinds: CHARGE_KINDS,
     customer_kinds: CUSTOMER_KINDS, service_ports: SERVICE_PORTS, olt_types: OLT_TYPES, olt_ports: OLT_PORTS,

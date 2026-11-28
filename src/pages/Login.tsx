@@ -5,6 +5,7 @@ import { useAuth } from "@/auth/AuthContext";
 import { messageFor } from "@/lib/api";
 import { navigate } from "@/lib/router";
 import { firstAccessibleRoute } from "@/lib/resources";
+import { APP_VERSION } from "@/lib/version";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -97,7 +98,7 @@ export function Login() {
           </CardContent>
         </Card>
         <p className="text-center text-xs text-muted-foreground">
-          Accounts are managed by your administrator. There is no self-service sign-up.
+          Accounts are managed by your administrator. There is no self-service sign-up. · v{APP_VERSION}
         </p>
       </div>
     </main>

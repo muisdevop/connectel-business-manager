@@ -12,6 +12,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { createApplication } from '../functions/router.mjs';
+import { APP_VERSION } from '../functions/version.mjs';
 import { createPool, createPostgresDb } from './db-postgres.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -125,7 +126,7 @@ const server = createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`[server] listening on http://${HOST}:${PORT} (origin=${APP_ORIGIN || 'unset'}, enforceOrigin=${ENFORCE_ORIGIN})`);
+  console.log(`[server] ConnecTEL v${APP_VERSION} listening on http://${HOST}:${PORT} (origin=${APP_ORIGIN || 'unset'}, enforceOrigin=${ENFORCE_ORIGIN})`);
 });
 
 let closing = false;
