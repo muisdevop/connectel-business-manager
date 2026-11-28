@@ -470,3 +470,35 @@ test('routing: logical path, unknown path, wrong method', async () => {
   assert.equal((await call(handle, ctx('/api/dashboard', { method: 'POST', cookie, body: {} }))).status, 405);
   assert.equal((await call(handle, ctx('/api/login', { method: 'POST' }))).status, 400);
 });
+
+test('admin: temporary clear endpoint wipes business tables and keeps users/session', async () => {
+  const { handle, db } = await fixture();
+  const admin = await authed(handle, 'admin');
+  const acct = await authed(handle, 'accountant');
+  const cashier = await authed(handle, 'cashier');
+
+  assert.equal((await call(handle, ctx('/api/admin/clear', { method: 'POST', cookie: acct, body: { confirm: 'CLEAR_ALL_DATA' } }))).status, 403);
+  assert.equal((await call(handle, ctx('/api/admin/clear', { method: 'POST', cookie: cashier, body: { confirm: 'CLEAR_ALL_DATA' } }))).status, 403);
+  assert.equal((await call(handle, ctx('/api/admin/clear', { method: 'POST', cookie: admin, body: { confirm: 'WRONG' } }))).status, 400);
+
+  const cleared = await call(handle, ctx('/api/admin/clear', { method: 'POST', cookie: admin, body: { confirm: 'CLEAR_ALL_DATA' } }));
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.body.ok, true);
+  assert.equal(db.dump('customers').length, 0);
+  assert.equal(db.dump('customer_ledger').length, 0);
+  assert.equal(db.dump('income').length, 0);
+  assert.equal(db.dump('users').length, 4, 'user accounts preserved');
+
+  const me = await call(handle, ctx('/api/me', { cookie: admin }));
+  assert.equal(me.status, 200, 'active admin session preserved');
+
+  const dash = await call(handle, ctx('/api/dashboard?month=2026-11', { cookie: admin }));
+  assert.equal(dash.status, 200);
+  assert.equal(dash.body.received_mtd, 0);
+  assert.equal(dash.body.pending_total, 0);
+  assert.equal(dash.body.customer_counts.total, 0);
+
+  // Also ensure cleared customer codes can be reused cleanly.
+  const recreated = await call(handle, ctx('/api/customers', { method: 'POST', cookie: admin, body: { code: '1001_alpha', name: 'Fresh Customer' } }));
+  assert.equal(recreated.status, 201);
+});

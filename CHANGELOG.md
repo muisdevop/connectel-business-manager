@@ -2,6 +2,11 @@
 
 All notable changes to ConnecTEL Business Manager are documented in this file.
 
+## [0.0.2] - 2026-11-29
+
+- Added temporary Admin-only **Clean / Fresh Database** reset tool (`POST /api/admin/clear` and **Users** page card with typed `CLEAR` confirmation) to wipe all business/demo records while keeping user accounts and sessions intact.
+- Updated startup migration (`server/migrate.mjs`) so demo seed data only runs on an empty uninitialized database and never re-populates after a clean reset.
+
 ## [0.0.1] - 2026-11-29
 
 - Initial ConnecTEL ISP operations release:

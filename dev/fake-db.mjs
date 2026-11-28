@@ -46,12 +46,32 @@ export function createFakeDb(control = { mode: 'ok', dropTable: null, rejectTabl
         if (unique.length && list.some((row) => unique.every((key) => row[key] === values.row[key]))) {
           return { data: [], error: null };
         }
+        if (mode === 'delete') {
         const writeMode = takeMode(table);
+        if (writeMode === 'reject') return { data: null, error: { code: 'write_failed', status: 409 } };
+        const matched = list.filter(match);
+        const kept = list.filter((row) => !match(row));
+        list.splice(0, list.length, ...kept);
+        if (writeMode === 'drop') throw new Error('simulated response loss');
+        return { data: matched.map((row) => pick(row, columns)), error: null };
+      }
+
+      const writeMode = takeMode(table);
         if (writeMode === 'reject') return { data: null, error: { code: 'write_failed', status: 409 } };
         // 'drop'：数据已提交，只是响应没回来。
         list.push({ ...values.row });
         if (writeMode === 'drop') throw new Error('simulated response loss');
         return { data: [pick(values.row, columns)], error: null };
+      }
+
+      if (mode === 'delete') {
+        const writeMode = takeMode(table);
+        if (writeMode === 'reject') return { data: null, error: { code: 'write_failed', status: 409 } };
+        const matched = list.filter(match);
+        const kept = list.filter((row) => !match(row));
+        list.splice(0, list.length, ...kept);
+        if (writeMode === 'drop') throw new Error('simulated response loss');
+        return { data: matched.map((row) => pick(row, columns)), error: null };
       }
 
       const writeMode = takeMode(table);
@@ -78,6 +98,7 @@ export function createFakeDb(control = { mode: 'ok', dropTable: null, rejectTabl
         select: (columns) => builder(table, 'read', null).select(columns),
         insertIfAbsent: (row, options) => builder(table, 'insert', { row, onConflict: options?.onConflict }),
         update: (row) => builder(table, 'update', { row }),
+        deleteAll: () => builder(table, 'delete', null),
       };
     },
     // 仅测试使用：读取原始行，用于断言存储内容（例如不含明文口令）。

@@ -72,6 +72,12 @@ export function createPostgresDb(pool, { schema = 'app' } = {}) {
           return { data: res.rows, error: null };
         }
 
+        if (op === 'delete') {
+          const text = `DELETE FROM ${table(name)}${whereText} RETURNING id`;
+          const res = await pool.query(text, whereParams);
+          return { data: res.rows, error: null };
+        }
+
         // update
         const patch = payload.row ?? {};
         const keys = Object.keys(patch);
@@ -105,6 +111,7 @@ export function createPostgresDb(pool, { schema = 'app' } = {}) {
         select: (columns) => builder(name, 'read', null).select(columns),
         insertIfAbsent: (row, options) => builder(name, 'insert', { row, onConflict: options?.onConflict }),
         update: (row) => builder(name, 'update', { row }),
+        deleteAll: () => builder(name, 'delete', null),
       };
     },
   };

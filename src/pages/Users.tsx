@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Loader2, MoreHorizontal, Pencil, Plus, RefreshCw, Shield, UserCheck, UserX } from "lucide-react";
+import { Loader2, MoreHorizontal, Pencil, Plus, RefreshCw, Shield, Trash2, TriangleAlert, UserCheck, UserX } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/auth/AuthContext";
 import { api, ApiError, messageFor } from "@/lib/api";
@@ -12,7 +12,7 @@ import { RoleBadge } from "@/components/StatusBadge";
 import { ErrorState, Forbidden, Loading } from "@/components/states";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -44,6 +44,7 @@ export function Users() {
   const [dialogMode, setDialogMode] = useState<"create" | "edit">("create");
   const [target, setTarget] = useState<PublicUser | null>(null);
   const [deactivateTarget, setDeactivateTarget] = useState<PublicUser | null>(null);
+  const [clearOpen, setClearOpen] = useState(false);
 
   const load = useCallback(async () => {
     if (!allowed) return;
@@ -201,7 +202,101 @@ export function Users() {
         destructive
         onConfirm={confirmDeactivate}
       />
+
+      {current?.role === "admin" ? (
+        <Card className="border-destructive/30">
+          <CardHeader className="pb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-1">
+                <CardTitle className="flex items-center gap-2 text-base text-destructive">
+                  <TriangleAlert className="size-4" />
+                  Clean / Fresh Database
+                  <Badge variant="outline" className="border-amber-500/30 bg-amber-500/10 text-xs font-normal text-amber-700 dark:text-amber-400">
+                    Temp feature
+                  </Badge>
+                </CardTitle>
+                <CardDescription>
+                  Permanently clears all customers, ledger entries, income, and demo/test records so you can start with a fresh database. User accounts are kept.
+                </CardDescription>
+              </div>
+              <Button variant="destructive" onClick={() => setClearOpen(true)}>
+                <Trash2 /> Clear All Data
+              </Button>
+            </div>
+          </CardHeader>
+        </Card>
+      ) : null}
+
+      {current?.role === "admin" ? (
+        <ClearDatabaseDialog open={clearOpen} onOpenChange={setClearOpen} />
+      ) : null}
     </div>
+  );
+}
+
+function ClearDatabaseDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  const [phrase, setPhrase] = useState("");
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setPhrase("");
+    setError(null);
+  }, [open]);
+
+  async function handleConfirm(e: FormEvent) {
+    e.preventDefault();
+    if (phrase.trim() !== "CLEAR") {
+      setError('Type "CLEAR" in all caps to confirm.');
+      return;
+    }
+    setPending(true);
+    setError(null);
+    try {
+      const res = await api.clearAllData();
+      const totalRemoved = Object.values(res.cleared ?? {}).reduce((a, n) => a + n, 0);
+      toast.success(`Database cleared (${totalRemoved} records removed). User accounts preserved.`);
+      onOpenChange(false);
+    } catch (err) {
+      setError(messageFor(err));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => { if (!pending) onOpenChange(next); }}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2 text-destructive">
+            <TriangleAlert className="size-5" /> Clear Everything (Fresh Database)
+          </DialogTitle>
+          <DialogDescription>
+            This permanently deletes every customer, ledger entry, income record, and register row. User accounts and passwords stay intact.
+          </DialogDescription>
+        </DialogHeader>
+
+        {error ? <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert> : null}
+
+        <form className="space-y-4" onSubmit={(e) => void handleConfirm(e)}>
+          <div className="space-y-1.5">
+            <Label htmlFor="clear-phrase">Type <span className="font-mono font-semibold">CLEAR</span> to confirm</Label>
+            <Input
+              id="clear-phrase" value={phrase} autoComplete="off" placeholder="CLEAR"
+              onChange={(e) => setPhrase(e.target.value)} disabled={pending}
+            />
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={pending}>Cancel</Button>
+            <Button type="submit" variant="destructive" disabled={pending || phrase.trim() !== "CLEAR"}>
+              {pending ? <Loader2 className="animate-spin" /> : null}
+              Permanently Clear Data
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }
 

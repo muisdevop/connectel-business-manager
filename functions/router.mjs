@@ -102,6 +102,25 @@ async function seedRoute(db, request) {
   return json(result, result.bootstrapped ? 201 : 200);
 }
 
+const BUSINESS_TABLES = [
+  'income', 'customer_ledger', 'expenses', 'cashbook', 'salary_payments', 'stock_transactions',
+  'salary_liabilities', 'daily_salary_accrual', 'daily_reconciliation', 'customers', 'items', 'employees',
+];
+
+async function clearBusinessDataRoute(ctx) {
+  const { db, user, request } = ctx;
+  if (user.role !== 'admin' || !can(user.role, 'users', 'delete')) throw new AppError('forbidden', 403);
+  const body = await readJson(request);
+  if (body?.confirm !== 'CLEAR_ALL_DATA') throw new AppError('invalid_input', 400);
+  const cleared = {};
+  for (const table of BUSINESS_TABLES) {
+    const res = await db.from(table).deleteAll();
+    if (res.error) throw new AppError('database_unavailable', 503);
+    cleared[table] = Array.isArray(res.data) ? res.data.length : 0;
+  }
+  return json({ ok: true, cleared });
+}
+
 const REPORTS = {
   '/api/dashboard': dashboardReport,
   '/api/pnl': pnlReport,
@@ -142,6 +161,10 @@ async function route(db, request, origin, enforceOrigin) {
 
   if (path === '/api/me') {
     if (method === 'GET') return json({ user, permissions: permissionsFor(user.role) });
+    throw new AppError('method_not_allowed', 405);
+  }
+  if (path === '/api/admin/clear') {
+    if (method === 'POST') return clearBusinessDataRoute(ctx);
     throw new AppError('method_not_allowed', 405);
   }
   if (path === '/api/meta') {

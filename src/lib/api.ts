@@ -90,6 +90,11 @@ export const api = {
   seed: (accounts?: unknown) =>
     request<{ bootstrapped: boolean; credentials: { username: string; password: string; role: string }[] | null; counts: Record<string, number> }>(
       "/api/admin/seed", { method: "POST", body: accounts ? { accounts } : {} }),
+  clearAllData: () =>
+    request<{ ok: boolean; cleared: Record<string, number> }>("/api/admin/clear", {
+      method: "POST",
+      body: { confirm: "CLEAR_ALL_DATA" },
+    }),
 
   list: (resource: string, params: { from?: string; to?: string; include_voided?: boolean } = {}) =>
     request<Row[]>(`/api/${resource}${qs(params)}`),

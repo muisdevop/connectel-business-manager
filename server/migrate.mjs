@@ -91,18 +91,17 @@ async function main() {
     console.log('[migrate] column upgrades applied');
 
     const db = createPostgresDb(pool);
-    let actorId;
-    const anyUser = await pool.query(`SELECT id FROM app.users ORDER BY (role = 'admin') DESC, created_at ASC LIMIT 1`);
-    if (anyUser.rowCount > 0) actorId = anyUser.rows[0].id;
-
-    const result = await seedAll(db, { accounts: accountsFromEnv(), actorId });
-    if (result.bootstrapped) {
-      console.log('[migrate] bootstrapped accounts (record these now; not shown again):');
-      for (const cred of result.credentials) console.log(`  ${cred.username}  ${cred.password}  (${cred.role})`);
+    const anyUser = await pool.query(`SELECT id FROM app.users LIMIT 1`);
+    if (anyUser.rowCount === 0) {
+      const result = await seedAll(db, { accounts: accountsFromEnv() });
+      if (result.bootstrapped) {
+        console.log('[migrate] bootstrapped accounts (record these now; not shown again):');
+        for (const cred of result.credentials) console.log(`  ${cred.username}  ${cred.password}  (${cred.role})`);
+      }
+      console.log('[migrate] business rows inserted:', JSON.stringify(result.counts));
     } else {
-      console.log('[migrate] database already seeded; no new accounts created');
+      console.log('[migrate] database already initialized; skipping demo seed');
     }
-    console.log('[migrate] business rows inserted:', JSON.stringify(result.counts));
   } finally {
     await pool.end();
   }
