@@ -275,10 +275,10 @@ export function Customers() {
                     <TableRow className="hover:bg-transparent">
                       <TableHead>Customer ID</TableHead>
                       <TableHead>Client Name &amp; Phone</TableHead>
-                      <TableHead className="hidden lg:table-cell">Address</TableHead>
+                      <TableHead className="hidden md:table-cell">Address</TableHead>
                       <TableHead>Package</TableHead>
                       <TableHead className="hidden md:table-cell">Installed</TableHead>
-                      <TableHead className="hidden xl:table-cell">Agreed Billing</TableHead>
+                      <TableHead className="hidden md:table-cell">Agreed Billing</TableHead>
                       <TableHead className="hidden sm:table-cell">Due Date</TableHead>
                       <TableHead className="text-right">Agreed Bill</TableHead>
                       <TableHead className="text-right">Pending</TableHead>
@@ -302,9 +302,9 @@ export function Customers() {
                           <TableCell className="align-top">
                             <span className="block font-medium">{String(r.name ?? "")}</span>
                             <span className="block text-xs text-muted-foreground">{String(r.phone || "—")}</span>
-                            <span className="mt-0.5 block text-xs text-muted-foreground lg:hidden">{String(r.address || "")}</span>
+                            <span className="mt-0.5 block text-xs text-muted-foreground md:hidden">{String(r.address || "")}</span>
                           </TableCell>
-                          <TableCell className="hidden max-w-[24ch] truncate align-top text-sm text-muted-foreground lg:table-cell" title={String(r.address ?? "")}>
+                          <TableCell className="hidden max-w-[24ch] truncate align-top text-sm text-muted-foreground md:table-cell" title={String(r.address ?? "")}>
                             {String(r.address || "—")}
                           </TableCell>
                           <TableCell className="align-top">
@@ -320,7 +320,7 @@ export function Customers() {
                           <TableCell className="hidden whitespace-nowrap align-top text-sm md:table-cell">
                             {formatDate(r.installation_date)}
                           </TableCell>
-                          <TableCell className="hidden whitespace-nowrap align-top text-sm xl:table-cell">
+                          <TableCell className="hidden whitespace-nowrap align-top text-sm md:table-cell">
                             {formatDate(r.agreed_billing_date)}
                           </TableCell>
                           <TableCell className="hidden whitespace-nowrap align-top text-sm sm:table-cell">

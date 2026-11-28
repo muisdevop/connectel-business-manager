@@ -421,7 +421,7 @@ export function Income() {
                           <TableRow className="hover:bg-transparent">
                             <TableHead>Customer</TableHead>
                             <TableHead className="hidden md:table-cell">Section &amp; Package</TableHead>
-                            <TableHead className="hidden lg:table-cell">Installed</TableHead>
+                            <TableHead className="hidden md:table-cell">Installed</TableHead>
                             <TableHead className="text-right">Billed</TableHead>
                             <TableHead className="text-right">Received</TableHead>
                             <TableHead className="text-right">Pending (Baqi)</TableHead>
@@ -440,11 +440,13 @@ export function Income() {
                                 <span className="block text-sm">{b.package_speed || "—"}</span>
                                 <StatusBadge value={b.customer_kind || "Existing"} className="mt-0.5 text-[11px]" />
                               </TableCell>
-                              <TableCell className="hidden whitespace-nowrap text-sm lg:table-cell">{formatDate(b.installation_date)}</TableCell>
+                              <TableCell className="hidden whitespace-nowrap text-sm md:table-cell">{formatDate(b.installation_date)}</TableCell>
                               <TableCell className="text-right tabular-nums">{money(b.bills)}</TableCell>
                               <TableCell className="text-right tabular-nums text-emerald-600 dark:text-emerald-400">{money(b.payments)}</TableCell>
                               <TableCell className="text-right font-semibold tabular-nums text-amber-600 dark:text-amber-400">{money(b.outstanding)}</TableCell>
-                              <TableCell className="hidden sm:table-cell"><StatusBadge value={b.followup_status || "Pending"} /></TableCell>
+                              <TableCell className="hidden sm:table-cell">
+                                <StatusBadge value={b.followup_status && b.followup_status !== "Cleared" ? b.followup_status : "Pending"} />
+                              </TableCell>
                               {canLedgerCreate ? (
                                 <TableCell className="text-right">
                                   <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => openReceivePayment(b.customer_id)}>

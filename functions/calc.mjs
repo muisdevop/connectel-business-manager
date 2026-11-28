@@ -106,7 +106,7 @@ export function customSaleUplift(customers) {
 }
 
 export function migrationImpact(ledgerRows, from, to, customers = []) {
-  const byCustomer = new Map(active(customers).map((c) => [c.id, c]));
+  const byCustomer = new Map((customers ?? []).map((c) => [c.id, c]));
   const rows = active(ledgerRows)
     .filter((r) => r.charge_kind === 'Package Migration' && inRange(r.date, from, to))
     .sort((a, b) => String(b.date ?? '').localeCompare(String(a.date ?? '')));

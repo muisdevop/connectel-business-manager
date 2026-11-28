@@ -82,7 +82,7 @@ export function CustomerLedger() {
     try {
       const [led, custs, out] = await Promise.all([
         api.list("ledger", { from: from || undefined, to: to || undefined, include_voided: includeVoided ? true : undefined }),
-        api.list("customers"),
+        api.list("customers", canDelete ? { include_voided: true } : {}),
         api.outstanding(),
       ]);
       setLedgerRows(led);
@@ -93,7 +93,7 @@ export function CustomerLedger() {
     } finally {
       setLoading(false);
     }
-  }, [canView, from, to, includeVoided]);
+  }, [canView, canDelete, from, to, includeVoided]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -419,7 +419,7 @@ export function CustomerLedger() {
                           <TableRow className="hover:bg-transparent">
                             <TableHead>Customer</TableHead>
                             <TableHead className="hidden md:table-cell">Package &amp; Section</TableHead>
-                            <TableHead className="hidden lg:table-cell">Installed</TableHead>
+                            <TableHead className="hidden md:table-cell">Installed</TableHead>
                             <TableHead className="text-right">Billed</TableHead>
                             <TableHead className="text-right">Received</TableHead>
                             <TableHead className="text-right">Pending</TableHead>
@@ -438,11 +438,13 @@ export function CustomerLedger() {
                                 <span className="block text-sm">{b.package_speed || "—"}</span>
                                 <StatusBadge value={b.customer_kind || "Existing"} className="mt-0.5 text-[11px]" />
                               </TableCell>
-                              <TableCell className="hidden whitespace-nowrap text-sm lg:table-cell">{formatDate(b.installation_date)}</TableCell>
+                              <TableCell className="hidden whitespace-nowrap text-sm md:table-cell">{formatDate(b.installation_date)}</TableCell>
                               <TableCell className="text-right tabular-nums">{money(b.bills)}</TableCell>
                               <TableCell className="text-right tabular-nums text-emerald-600 dark:text-emerald-400">{money(b.payments)}</TableCell>
                               <TableCell className="text-right font-semibold tabular-nums text-amber-600 dark:text-amber-400">{money(b.outstanding)}</TableCell>
-                              <TableCell className="hidden sm:table-cell"><StatusBadge value={b.followup_status || "Pending"} /></TableCell>
+                              <TableCell className="hidden sm:table-cell">
+                                <StatusBadge value={b.followup_status && b.followup_status !== "Cleared" ? b.followup_status : "Pending"} />
+                              </TableCell>
                               {canCreate ? (
                                 <TableCell className="text-right">
                                   <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => openReceivePayment(b.customer_id)}>
@@ -524,7 +526,7 @@ export function CustomerLedger() {
             row={editRow}
             preset={entryPreset}
             preselectedCustomerId={entryCustId}
-            customers={customers}
+            customers={customers.filter((c) => !c.voided)}
             balances={balances}
             onSaved={() => void load()}
           />
@@ -585,13 +587,13 @@ function CustomerSectionTable({
               <TableRow className="hover:bg-transparent">
                 <TableHead>Customer</TableHead>
                 <TableHead className="hidden md:table-cell">Package</TableHead>
-                <TableHead className="hidden lg:table-cell">Installed / Due</TableHead>
+                <TableHead className="hidden md:table-cell">Installed / Due</TableHead>
                 {mode === "new" ? <TableHead>Wire / Router</TableHead> : null}
                 {mode === "shifted" ? <TableHead>Shift Work Details</TableHead> : null}
                 {mode === "old" ? <TableHead className="text-right">Agreed Bill</TableHead> : null}
                 <TableHead className="text-right">Billed</TableHead>
                 <TableHead className="text-right">Received</TableHead>
-                <TableHead className="hidden xl:table-cell">Via &amp; By</TableHead>
+                <TableHead className="hidden md:table-cell">Via &amp; By</TableHead>
                 <TableHead className="text-right">Pending</TableHead>
                 {canCreate ? <TableHead className="w-px text-right"><span className="sr-only">Actions</span></TableHead> : null}
               </TableRow>
@@ -606,7 +608,7 @@ function CustomerSectionTable({
                   <TableCell className="hidden align-top md:table-cell">
                     <span>{b.package_speed || "—"}</span>
                   </TableCell>
-                  <TableCell className="hidden whitespace-nowrap align-top text-xs lg:table-cell">
+                  <TableCell className="hidden whitespace-nowrap align-top text-xs md:table-cell">
                     <span className="block">Inst: {formatDate(b.installation_date)}</span>
                     <span className="block text-muted-foreground">Due: {formatDate(b.due_date)}</span>
                   </TableCell>
@@ -643,7 +645,7 @@ function CustomerSectionTable({
                       </span>
                     ) : null}
                   </TableCell>
-                  <TableCell className="hidden align-top text-xs xl:table-cell">
+                  <TableCell className="hidden align-top text-xs md:table-cell">
                     {b.payments > 0 ? (
                       <>
                         <span className="block font-medium">{b.last_received_by || "Office"}</span>
@@ -733,7 +735,7 @@ function LedgerTransactionCard({
                   <TableHead>Date</TableHead>
                   <TableHead>Customer</TableHead>
                   <TableHead>Type / Charge</TableHead>
-                  <TableHead className="hidden lg:table-cell">Details</TableHead>
+                  <TableHead className="hidden md:table-cell">Details</TableHead>
                   <TableHead className="text-right">Bill (Rs)</TableHead>
                   <TableHead className="text-right">Received (Rs)</TableHead>
                   <TableHead className="hidden md:table-cell">Method &amp; By</TableHead>
@@ -754,7 +756,9 @@ function LedgerTransactionCard({
                     <TableRow key={r.id} className={cn(Boolean(r.voided) && "opacity-55")}>
                       <TableCell className="whitespace-nowrap align-top text-sm">{formatDate(r.date)}</TableCell>
                       <TableCell className="align-top">
-                        <span className="block font-medium">{String(cust?.name ?? "Customer")}</span>
+                        <span className="block font-medium">
+                          {cust ? `${String(cust.name)}${cust.voided ? " (Voided)" : ""}` : "Customer"}
+                        </span>
                         <span className="block text-xs text-muted-foreground">{String(cust?.code ?? "")}</span>
                       </TableCell>
                       <TableCell className="align-top">
@@ -763,7 +767,7 @@ function LedgerTransactionCard({
                           <StatusBadge value={String(r.charge_kind ?? "")} />
                         </div>
                       </TableCell>
-                      <TableCell className="hidden max-w-[30ch] align-top text-xs text-muted-foreground lg:table-cell">
+                      <TableCell className="hidden max-w-[30ch] align-top text-xs text-muted-foreground md:table-cell">
                         <div className="space-y-0.5">
                           {r.wire_installed ? <span className="mr-1.5 inline-block text-foreground">New Wire{wc > 0 ? `: ${money(wc)}` : ""}</span> : null}
                           {r.router_installed ? <span className="mr-1.5 inline-block text-foreground">Router{rc > 0 ? `: ${money(rc)}` : ""}</span> : null}
