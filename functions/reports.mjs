@@ -61,11 +61,20 @@ export async function outstandingReport(ctx) {
   const { db, user } = ctx;
   gate(user, 'customers');
   const data = await loadData(db);
+  const rows = customerBalances(data.ledger, data.customers);
   const pendings = pendingsByDueDate(data.ledger, data.customers);
+  const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
   return json({
-    rows: customerBalances(data.ledger, data.customers),
+    rows,
     total: totalOutstanding(data.ledger, data.customers),
     by_due: pendings.by_due,
+    summary: {
+      total_billed: round2(rows.reduce((a, r) => a + r.bills, 0)),
+      total_received: round2(rows.reduce((a, r) => a + r.payments, 0)),
+      total_cash: round2(rows.reduce((a, r) => a + r.cash_received, 0)),
+      total_bank: round2(rows.reduce((a, r) => a + r.bank_received, 0)),
+      pending_count: pendings.rows.length,
+    },
   });
 }
 

@@ -1,0 +1,818 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  ArrowRightLeft, BookOpen, CheckCircle2, Coins, Eye, MoreHorizontal, Pencil, Plus,
+  Receipt, RefreshCw, Search, Trash2, UserPlus, Wallet,
+} from "lucide-react";
+import { toast } from "sonner";
+import { useAuth } from "@/auth/AuthContext";
+import { api, messageFor, newIdempotencyKey } from "@/lib/api";
+import { formatDate, money, num, todayISO } from "@/lib/format";
+import type { OutstandingReport, OutstandingRow, PendingDueGroup, Row, User } from "@/lib/types";
+import { PageHeader } from "@/components/PageHeader";
+import { KpiCard } from "@/components/KpiCard";
+import { DateRangeFilter } from "@/components/DateRangeFilter";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { LedgerEntryDialog, QuickPaymentDialog, paymentMethodLabel, type ChargePreset } from "@/components/LedgerDialogs";
+import { StatusBadge } from "@/components/StatusBadge";
+import { EmptyState, ErrorState, Forbidden, Loading } from "@/components/states";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { cn } from "@/lib/utils";
+
+const ALL = "__all__";
+
+function rowEditable(user: User | null, row: Row, canEdit: boolean): boolean {
+  if (!canEdit || !user || row.voided) return false;
+  if (user.role === "admin" || user.role === "accountant") return true;
+  if (user.role === "cashier") return row.created_by === user.id;
+  return false;
+}
+
+function dueBadge(dueDate: string | null) {
+  if (!dueDate) return null;
+  const today = todayISO();
+  if (dueDate < today) return <StatusBadge value="Overdue" className="text-[11px]" />;
+  if (dueDate === today) return <StatusBadge value="Due today" className="text-[11px]" />;
+  return null;
+}
+
+export function CustomerLedger() {
+  const { user, can, meta } = useAuth();
+  const canView = can("ledger", "view");
+  const canCreate = can("ledger", "create");
+  const canEdit = can("ledger", "edit");
+  const canDelete = can("ledger", "delete");
+
+  const [ledgerRows, setLedgerRows] = useState<Row[]>([]);
+  const [customers, setCustomers] = useState<Row[]>([]);
+  const [outstanding, setOutstanding] = useState<OutstandingReport | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const [tab, setTab] = useState("old");
+  const [search, setSearch] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [includeVoided, setIncludeVoided] = useState(false);
+  const [chargeFilter, setChargeFilter] = useState(ALL);
+  const [methodFilter, setMethodFilter] = useState(ALL);
+
+  const [payOpen, setPayOpen] = useState(false);
+  const [payCustId, setPayCustId] = useState<string | undefined>(undefined);
+  const [entryOpen, setEntryOpen] = useState(false);
+  const [entryMode, setEntryMode] = useState<"create" | "edit">("create");
+  const [entryPreset, setEntryPreset] = useState<ChargePreset>("monthly");
+  const [entryCustId, setEntryCustId] = useState<string | undefined>(undefined);
+  const [editRow, setEditRow] = useState<Row | null>(null);
+  const [voidTarget, setVoidTarget] = useState<Row | null>(null);
+  const [quickBillingId, setQuickBillingId] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    if (!canView) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const [led, custs, out] = await Promise.all([
+        api.list("ledger", { from: from || undefined, to: to || undefined, include_voided: includeVoided ? true : undefined }),
+        api.list("customers"),
+        api.outstanding(),
+      ]);
+      setLedgerRows(led);
+      setCustomers(custs);
+      setOutstanding(out);
+    } catch (err) {
+      setError(messageFor(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [canView, from, to, includeVoided]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const customerMap = useMemo(() => new Map(customers.map((c) => [c.id, c])), [customers]);
+  const balances = outstanding?.rows ?? [];
+  const summary = outstanding?.summary;
+
+  const matchesSearch = useCallback((b: OutstandingRow) => {
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    return [b.code, b.name, b.phone, b.package_speed, b.last_received_by].join(" ").toLowerCase().includes(q);
+  }, [search]);
+
+  const oldBalances = useMemo(
+    () => balances.filter((b) => (b.customer_kind || "Existing") === "Existing" && matchesSearch(b)),
+    [balances, matchesSearch],
+  );
+  const newBalances = useMemo(
+    () => balances.filter((b) => b.customer_kind === "New" && matchesSearch(b)),
+    [balances, matchesSearch],
+  );
+  const shiftedBalances = useMemo(
+    () => balances.filter((b) => b.customer_kind === "Shifted" && matchesSearch(b)),
+    [balances, matchesSearch],
+  );
+
+  const filteredByDue: PendingDueGroup[] = useMemo(() => {
+    const groups = outstanding?.by_due ?? [];
+    const q = search.trim().toLowerCase();
+    if (!q) return groups;
+    return groups
+      .map((g) => {
+        const rows = g.rows.filter(matchesSearch);
+        return { ...g, rows, total: rows.reduce((a, r) => a + r.outstanding, 0) };
+      })
+      .filter((g) => g.rows.length > 0);
+  }, [outstanding, search, matchesSearch]);
+
+  const filteredTransactions = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return ledgerRows.filter((r) => {
+      if (chargeFilter !== ALL && String(r.charge_kind ?? "") !== chargeFilter) return false;
+      if (methodFilter !== ALL && String(r.payment_method ?? "") !== methodFilter) return false;
+      if (!q) return true;
+      const c = customerMap.get(String(r.customer_id ?? ""));
+      const text = [
+        c?.code, c?.name, c?.phone, r.charge_kind, r.entry_type, r.received_by, r.payment_method, r.invoice_ref, r.notes,
+      ].map((v) => String(v ?? "")).join(" ").toLowerCase();
+      return text.includes(q);
+    });
+  }, [ledgerRows, chargeFilter, methodFilter, search, customerMap]);
+
+  const newEntries = useMemo(
+    () => filteredTransactions.filter((r) => {
+      const c = customerMap.get(String(r.customer_id ?? ""));
+      return c?.customer_kind === "New" || ["Installation", "Wire Charge", "Router Charge"].includes(String(r.charge_kind ?? ""));
+    }),
+    [filteredTransactions, customerMap],
+  );
+  const shiftedEntries = useMemo(
+    () => filteredTransactions.filter((r) => {
+      const c = customerMap.get(String(r.customer_id ?? ""));
+      return c?.customer_kind === "Shifted" || String(r.charge_kind ?? "") === "Shifting Charge";
+    }),
+    [filteredTransactions, customerMap],
+  );
+
+  if (!canView) return <Forbidden section="Customer Ledger" />;
+
+  function openCreateEntry(preset: ChargePreset, custId?: string) {
+    setEditRow(null);
+    setEntryMode("create");
+    setEntryPreset(preset);
+    setEntryCustId(custId);
+    setEntryOpen(true);
+  }
+  function openEditEntry(row: Row) {
+    setEditRow(row);
+    setEntryMode("edit");
+    setEntryOpen(true);
+  }
+  function openReceivePayment(custId?: string) {
+    setPayCustId(custId);
+    setPayOpen(true);
+  }
+  async function billMonthlyNow(b: OutstandingRow) {
+    if (!canCreate) return;
+    if (b.agreed_bill_amount == null || b.agreed_bill_amount <= 0) {
+      openCreateEntry("monthly", b.customer_id);
+      return;
+    }
+    setQuickBillingId(b.customer_id);
+    try {
+      await api.create("ledger", {
+        date: todayISO(),
+        customer_id: b.customer_id,
+        entry_type: "Invoice",
+        charge_kind: "Monthly Billing",
+        due_date: b.due_date ?? b.agreed_billing_date ?? todayISO(),
+        bill_amount: b.agreed_bill_amount,
+        payment_amount: 0,
+        payment_method: "Cash",
+        received_by: "",
+        notes: `Monthly bill (${b.package_speed || "package"})`,
+      }, newIdempotencyKey());
+      toast.success(`Billed ${b.name} (${money(b.agreed_bill_amount)}).`);
+      await load();
+    } catch (err) {
+      toast.error(messageFor(err));
+    } finally {
+      setQuickBillingId(null);
+    }
+  }
+  async function confirmVoid() {
+    if (!voidTarget) return;
+    await api.voidRow("ledger", voidTarget.id);
+    toast.success("Ledger entry voided.");
+    setVoidTarget(null);
+    await load();
+  }
+
+  const chargeKinds = meta?.charge_kinds ?? [];
+  const paymentMethods = meta?.payment_methods ?? [];
+
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        title="Customer Ledger"
+        description="Old continuous monthly billing, new customer wire/router installations, shifted details, cash/account receipts & pendings."
+        actions={
+          <>
+            <Button variant="outline" size="icon" onClick={() => void load()} aria-label="Refresh" title="Refresh">
+              <RefreshCw />
+            </Button>
+            {canCreate ? (
+              <>
+                <Button variant="outline" onClick={() => openCreateEntry("monthly")}>
+                  <Plus /> Add charge
+                </Button>
+                <Button onClick={() => openReceivePayment()}>
+                  <Wallet /> Receive payment
+                </Button>
+              </>
+            ) : null}
+          </>
+        }
+      />
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <KpiCard label="Total Billed" value={money(summary?.total_billed)} icon={BookOpen} loading={loading} />
+        <KpiCard
+          label="Total Received"
+          value={money(summary?.total_received)}
+          icon={Coins}
+          tone="positive"
+          loading={loading}
+          hint={`Cash ${money(summary?.total_cash)} · Account ${money(summary?.total_bank)}`}
+        />
+        <KpiCard
+          label="Total Pending (Baqi)"
+          value={money(outstanding?.total)}
+          icon={Receipt}
+          tone={(outstanding?.total ?? 0) > 0 ? "warning" : "positive"}
+          loading={loading}
+          hint={`${summary?.pending_count ?? 0} customer(s) with payable balance`}
+        />
+        <KpiCard
+          label="Ledger Transactions"
+          value={String(ledgerRows.filter((r) => !r.voided).length)}
+          icon={Wallet}
+          loading={loading}
+          hint={`Old ${oldBalances.length} · New ${newBalances.length} · Shifted ${shiftedBalances.length}`}
+        />
+      </div>
+
+      <Tabs value={tab} onValueChange={setTab} className="space-y-4">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <TabsList className="flex-wrap h-auto">
+            <TabsTrigger value="old">Old Customers (Monthly)</TabsTrigger>
+            <TabsTrigger value="new">New Customers ({newBalances.length})</TabsTrigger>
+            <TabsTrigger value="shifted">Shifted Customers ({shiftedBalances.length})</TabsTrigger>
+            <TabsTrigger value="pending">Pending ({summary?.pending_count ?? 0})</TabsTrigger>
+            <TabsTrigger value="entries">All Entries</TabsTrigger>
+          </TabsList>
+
+          <div className="relative w-full lg:max-w-xs">
+            <Search className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={search} onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search customer, package, collector…" className="pl-9" aria-label="Search ledger"
+            />
+          </div>
+        </div>
+
+        {/* 1. OLD CUSTOMERS CONTINUOUS MONTHLY BILLING */}
+        <TabsContent value="old" className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm text-muted-foreground">
+              Continuous monthly billing for existing customers — bill agreed rate or record Cash / Account collections.
+            </p>
+            {canCreate ? (
+              <Button size="sm" variant="outline" onClick={() => openCreateEntry("monthly")}>
+                <Plus /> Add monthly bill / charge
+              </Button>
+            ) : null}
+          </div>
+          <CustomerSectionTable
+            rows={oldBalances}
+            loading={loading}
+            error={error}
+            onRetry={() => void load()}
+            mode="old"
+            canCreate={canCreate}
+            quickBillingId={quickBillingId}
+            onBillMonthly={(b) => void billMonthlyNow(b)}
+            onAddCharge={(b) => openCreateEntry("monthly", b.customer_id)}
+            onReceive={(b) => openReceivePayment(b.customer_id)}
+          />
+        </TabsContent>
+
+        {/* 2. NEW CUSTOMERS SEPARATE SECTION */}
+        <TabsContent value="new" className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm text-muted-foreground">
+              New customers with installation date, agreed billing/due date, and wire / router installation charges.
+            </p>
+            {canCreate ? (
+              <Button size="sm" onClick={() => openCreateEntry("new_install")}>
+                <UserPlus /> Add New Customer Charge
+              </Button>
+            ) : null}
+          </div>
+          <CustomerSectionTable
+            rows={newBalances}
+            loading={loading}
+            error={error}
+            onRetry={() => void load()}
+            mode="new"
+            canCreate={canCreate}
+            quickBillingId={quickBillingId}
+            onBillMonthly={(b) => void billMonthlyNow(b)}
+            onAddCharge={(b) => openCreateEntry("new_install", b.customer_id)}
+            onReceive={(b) => openReceivePayment(b.customer_id)}
+          />
+          <LedgerTransactionCard
+            title="New Customer & Installation Entries"
+            rows={newEntries}
+            customerMap={customerMap}
+            user={user}
+            canEdit={canEdit}
+            canDelete={canDelete}
+            onEdit={openEditEntry}
+            onVoid={setVoidTarget}
+          />
+        </TabsContent>
+
+        {/* 3. SHIFTED CUSTOMERS SECTION */}
+        <TabsContent value="shifted" className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm text-muted-foreground">
+              Shifted customers — track whether new wire was laid, router was installed, or only shifting fee applied.
+            </p>
+            {canCreate ? (
+              <Button size="sm" onClick={() => openCreateEntry("shifted")}>
+                <ArrowRightLeft /> Add Shifted Customer Entry
+              </Button>
+            ) : null}
+          </div>
+          <CustomerSectionTable
+            rows={shiftedBalances}
+            loading={loading}
+            error={error}
+            onRetry={() => void load()}
+            mode="shifted"
+            canCreate={canCreate}
+            quickBillingId={quickBillingId}
+            onBillMonthly={(b) => void billMonthlyNow(b)}
+            onAddCharge={(b) => openCreateEntry("shifted", b.customer_id)}
+            onReceive={(b) => openReceivePayment(b.customer_id)}
+          />
+          <LedgerTransactionCard
+            title="Shifted Customer Entries"
+            rows={shiftedEntries}
+            customerMap={customerMap}
+            user={user}
+            canEdit={canEdit}
+            canDelete={canDelete}
+            onEdit={openEditEntry}
+            onVoid={setVoidTarget}
+          />
+        </TabsContent>
+
+        {/* 4. PENDING SECTION DATE BY DATE */}
+        <TabsContent value="pending" className="space-y-4">
+          {loading ? (
+            <Card><Loading /></Card>
+          ) : filteredByDue.length === 0 ? (
+            <Card>
+              <EmptyState
+                title="No pending balances"
+                description="All customer ledger balances are cleared."
+              />
+            </Card>
+          ) : (
+            <div className="space-y-4">
+              {filteredByDue.map((group) => (
+                <Card key={group.label} className="gap-0 overflow-hidden py-0">
+                  <CardHeader className="flex flex-row items-center justify-between border-b bg-muted/30 py-3">
+                    <div className="flex items-center gap-2">
+                      <CardTitle className="text-sm font-semibold">
+                        {group.due_date ? `Due: ${formatDate(group.due_date)}` : "No Due Date Set"}
+                      </CardTitle>
+                      {dueBadge(group.due_date)}
+                    </div>
+                    <span className="text-sm font-semibold tabular-nums text-amber-600 dark:text-amber-400">
+                      Pending: {money(group.total)}
+                    </span>
+                  </CardHeader>
+                  <CardContent className="p-0">
+                    <div className="overflow-x-auto">
+                      <Table>
+                        <TableHeader>
+                          <TableRow className="hover:bg-transparent">
+                            <TableHead>Customer</TableHead>
+                            <TableHead className="hidden md:table-cell">Package &amp; Section</TableHead>
+                            <TableHead className="hidden lg:table-cell">Installed</TableHead>
+                            <TableHead className="text-right">Billed</TableHead>
+                            <TableHead className="text-right">Received</TableHead>
+                            <TableHead className="text-right">Pending</TableHead>
+                            <TableHead className="hidden sm:table-cell">Status</TableHead>
+                            {canCreate ? <TableHead className="w-px"><span className="sr-only">Actions</span></TableHead> : null}
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {group.rows.map((b) => (
+                            <TableRow key={b.customer_id}>
+                              <TableCell>
+                                <span className="block font-medium">{b.name}</span>
+                                <span className="block text-xs text-muted-foreground">{b.code}{b.phone ? ` · ${b.phone}` : ""}</span>
+                              </TableCell>
+                              <TableCell className="hidden md:table-cell">
+                                <span className="block text-sm">{b.package_speed || "—"}</span>
+                                <StatusBadge value={b.customer_kind || "Existing"} className="mt-0.5 text-[11px]" />
+                              </TableCell>
+                              <TableCell className="hidden whitespace-nowrap text-sm lg:table-cell">{formatDate(b.installation_date)}</TableCell>
+                              <TableCell className="text-right tabular-nums">{money(b.bills)}</TableCell>
+                              <TableCell className="text-right tabular-nums text-emerald-600 dark:text-emerald-400">{money(b.payments)}</TableCell>
+                              <TableCell className="text-right font-semibold tabular-nums text-amber-600 dark:text-amber-400">{money(b.outstanding)}</TableCell>
+                              <TableCell className="hidden sm:table-cell"><StatusBadge value={b.followup_status || "Pending"} /></TableCell>
+                              {canCreate ? (
+                                <TableCell className="text-right">
+                                  <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => openReceivePayment(b.customer_id)}>
+                                    Receive
+                                  </Button>
+                                </TableCell>
+                              ) : null}
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          )}
+        </TabsContent>
+
+        {/* 5. ALL LEDGER ENTRIES */}
+        <TabsContent value="entries" className="space-y-4">
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex flex-wrap items-center gap-2">
+              <Select value={chargeFilter} onValueChange={setChargeFilter}>
+                <SelectTrigger className="h-8 w-44"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={ALL}>All Charge Kinds</SelectItem>
+                  {chargeKinds.map((k) => <SelectItem key={k} value={k}>{k}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              <Select value={methodFilter} onValueChange={setMethodFilter}>
+                <SelectTrigger className="h-8 w-44"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={ALL}>All Methods</SelectItem>
+                  {paymentMethods.map((m) => <SelectItem key={m} value={m}>{paymentMethodLabel(m)}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <DateRangeFilter from={from} to={to} onChange={(f, t) => { setFrom(f); setTo(t); }} />
+              {canDelete ? (
+                <Button
+                  variant={includeVoided ? "secondary" : "outline"} size="sm" className="h-8"
+                  onClick={() => setIncludeVoided((v) => !v)} aria-pressed={includeVoided}
+                >
+                  <Eye /> {includeVoided ? "Hide voided" : "Show voided"}
+                </Button>
+              ) : null}
+            </div>
+          </div>
+
+          <LedgerTransactionCard
+            title="All Customer Ledger Entries"
+            description="Complete log of bills, installation/shifting details, package migrations, and Cash / Account payments."
+            rows={filteredTransactions}
+            customerMap={customerMap}
+            user={user}
+            canEdit={canEdit}
+            canDelete={canDelete}
+            onEdit={openEditEntry}
+            onVoid={setVoidTarget}
+          />
+        </TabsContent>
+      </Tabs>
+
+      {canCreate || canEdit ? (
+        <>
+          <QuickPaymentDialog
+            open={payOpen}
+            onOpenChange={setPayOpen}
+            balances={balances}
+            preselectedCustomerId={payCustId}
+            onSaved={() => void load()}
+          />
+          <LedgerEntryDialog
+            open={entryOpen}
+            onOpenChange={setEntryOpen}
+            mode={entryMode}
+            row={editRow}
+            preset={entryPreset}
+            preselectedCustomerId={entryCustId}
+            customers={customers}
+            balances={balances}
+            onSaved={() => void load()}
+          />
+        </>
+      ) : null}
+
+      <ConfirmDialog
+        open={Boolean(voidTarget)}
+        onOpenChange={(open) => { if (!open) setVoidTarget(null); }}
+        title="Void this ledger entry?"
+        description="Voiding removes this entry from customer balances and automatically voids any linked Income receipt."
+        confirmLabel="Void entry"
+        destructive
+        onConfirm={confirmVoid}
+      />
+    </div>
+  );
+}
+
+function CustomerSectionTable({
+  rows,
+  loading,
+  error,
+  onRetry,
+  mode,
+  canCreate,
+  quickBillingId,
+  onBillMonthly,
+  onAddCharge,
+  onReceive,
+}: {
+  rows: OutstandingRow[];
+  loading: boolean;
+  error: string | null;
+  onRetry: () => void;
+  mode: "old" | "new" | "shifted";
+  canCreate: boolean;
+  quickBillingId: string | null;
+  onBillMonthly: (b: OutstandingRow) => void;
+  onAddCharge: (b: OutstandingRow) => void;
+  onReceive: (b: OutstandingRow) => void;
+}) {
+  return (
+    <Card className="gap-0 overflow-hidden py-0">
+      {loading ? (
+        <Loading />
+      ) : error ? (
+        <ErrorState message={error} onRetry={onRetry} />
+      ) : rows.length === 0 ? (
+        <EmptyState
+          title={`No ${mode === "old" ? "existing" : mode} customers found`}
+          description="Customers matching this section will appear here."
+        />
+      ) : (
+        <div className="overflow-x-auto">
+          <Table>
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                <TableHead>Customer</TableHead>
+                <TableHead className="hidden md:table-cell">Package</TableHead>
+                <TableHead className="hidden lg:table-cell">Installed / Due</TableHead>
+                {mode === "new" ? <TableHead>Wire / Router</TableHead> : null}
+                {mode === "shifted" ? <TableHead>Shift Work Details</TableHead> : null}
+                {mode === "old" ? <TableHead className="text-right">Agreed Bill</TableHead> : null}
+                <TableHead className="text-right">Billed</TableHead>
+                <TableHead className="text-right">Received</TableHead>
+                <TableHead className="hidden xl:table-cell">Via &amp; By</TableHead>
+                <TableHead className="text-right">Pending</TableHead>
+                {canCreate ? <TableHead className="w-px text-right"><span className="sr-only">Actions</span></TableHead> : null}
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map((b) => (
+                <TableRow key={b.customer_id}>
+                  <TableCell className="align-top">
+                    <span className="block font-medium">{b.name}</span>
+                    <span className="block text-xs text-muted-foreground">{b.code}{b.phone ? ` · ${b.phone}` : ""}</span>
+                  </TableCell>
+                  <TableCell className="hidden align-top md:table-cell">
+                    <span>{b.package_speed || "—"}</span>
+                  </TableCell>
+                  <TableCell className="hidden whitespace-nowrap align-top text-xs lg:table-cell">
+                    <span className="block">Inst: {formatDate(b.installation_date)}</span>
+                    <span className="block text-muted-foreground">Due: {formatDate(b.due_date)}</span>
+                  </TableCell>
+                  {mode === "new" ? (
+                    <TableCell className="align-top text-xs">
+                      <span className="block">Wire: <span className="font-medium tabular-nums">{money(b.wire_charges)}</span></span>
+                      <span className="block text-muted-foreground">Router: <span className="font-medium tabular-nums text-foreground">{money(b.router_charges)}</span></span>
+                    </TableCell>
+                  ) : null}
+                  {mode === "shifted" ? (
+                    <TableCell className="align-top text-xs">
+                      <div className="flex flex-wrap gap-1">
+                        {b.wire_installed ? <Badge variant="outline" className="text-[11px]">New Wire ({money(b.wire_charges)})</Badge> : null}
+                        {b.router_installed ? <Badge variant="outline" className="text-[11px]">Router ({money(b.router_charges)})</Badge> : null}
+                        {b.only_shifting ? <Badge variant="secondary" className="text-[11px]">Only Shifting</Badge> : null}
+                        {!b.wire_installed && !b.router_installed && !b.only_shifting ? <span className="text-muted-foreground">No shift entry yet</span> : null}
+                      </div>
+                      {(b.shifting_charges ?? 0) > 0 ? (
+                        <span className="mt-1 block text-muted-foreground">Shift fee: {money(b.shifting_charges)}</span>
+                      ) : null}
+                    </TableCell>
+                  ) : null}
+                  {mode === "old" ? (
+                    <TableCell className="text-right align-top tabular-nums">{money(b.agreed_bill_amount)}</TableCell>
+                  ) : null}
+                  <TableCell className="text-right align-top tabular-nums">{money(b.bills)}</TableCell>
+                  <TableCell className="text-right align-top tabular-nums text-emerald-600 dark:text-emerald-400">
+                    <span className="block font-medium">{money(b.payments)}</span>
+                    {(b.cash_received || b.bank_received) ? (
+                      <span className="block text-[11px] text-muted-foreground">
+                        {b.cash_received ? `C:${money(b.cash_received).replace("Rs ", "")}` : ""}
+                        {b.cash_received && b.bank_received ? " · " : ""}
+                        {b.bank_received ? `A:${money(b.bank_received).replace("Rs ", "")}` : ""}
+                      </span>
+                    ) : null}
+                  </TableCell>
+                  <TableCell className="hidden align-top text-xs xl:table-cell">
+                    {b.payments > 0 ? (
+                      <>
+                        <span className="block font-medium">{b.last_received_by || "Office"}</span>
+                        <span className="block text-muted-foreground">{paymentMethodLabel(b.last_payment_method || "Cash")}</span>
+                      </>
+                    ) : (
+                      <span className="text-muted-foreground">—</span>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-right align-top tabular-nums">
+                    {b.outstanding > 0 ? (
+                      <span className="font-semibold text-amber-600 dark:text-amber-400">{money(b.outstanding)}</span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400">
+                        <CheckCircle2 className="size-3.5" /> Clear
+                      </span>
+                    )}
+                  </TableCell>
+                  {canCreate ? (
+                    <TableCell className="text-right align-top">
+                      <div className="flex justify-end gap-1">
+                        {mode === "old" ? (
+                          <Button
+                            size="sm" variant="ghost" className="h-7 px-2 text-xs"
+                            disabled={quickBillingId === b.customer_id}
+                            onClick={() => onBillMonthly(b)}
+                            title="Bill agreed monthly amount"
+                          >
+                            {quickBillingId === b.customer_id ? "…" : "+ Bill"}
+                          </Button>
+                        ) : (
+                          <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => onAddCharge(b)}>
+                            + Charge
+                          </Button>
+                        )}
+                        <Button size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={() => onReceive(b)}>
+                          Receive
+                        </Button>
+                      </div>
+                    </TableCell>
+                  ) : null}
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function LedgerTransactionCard({
+  title,
+  description,
+  rows,
+  customerMap,
+  user,
+  canEdit,
+  canDelete,
+  onEdit,
+  onVoid,
+}: {
+  title: string;
+  description?: string;
+  rows: Row[];
+  customerMap: Map<string, Row>;
+  user: User | null;
+  canEdit: boolean;
+  canDelete: boolean;
+  onEdit: (r: Row) => void;
+  onVoid: (r: Row) => void;
+}) {
+  return (
+    <Card className="gap-0 overflow-hidden py-0">
+      <CardHeader className="border-b py-3">
+        <CardTitle className="text-sm font-semibold">{title} ({rows.length})</CardTitle>
+        {description ? <CardDescription className="text-xs">{description}</CardDescription> : null}
+      </CardHeader>
+      <CardContent className="p-0">
+        {rows.length === 0 ? (
+          <p className="py-8 text-center text-sm text-muted-foreground">No matching ledger entries.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead>Date</TableHead>
+                  <TableHead>Customer</TableHead>
+                  <TableHead>Type / Charge</TableHead>
+                  <TableHead className="hidden lg:table-cell">Details</TableHead>
+                  <TableHead className="text-right">Bill (Rs)</TableHead>
+                  <TableHead className="text-right">Received (Rs)</TableHead>
+                  <TableHead className="hidden md:table-cell">Method &amp; By</TableHead>
+                  <TableHead className="hidden sm:table-cell">Due</TableHead>
+                  {(canEdit || canDelete) ? <TableHead className="w-px"><span className="sr-only">Actions</span></TableHead> : null}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {rows.map((r) => {
+                  const cust = customerMap.get(String(r.customer_id ?? ""));
+                  const editable = rowEditable(user, r, canEdit);
+                  const voidable = canDelete && !r.voided;
+                  const wc = num(r.wire_charge);
+                  const rc = num(r.router_charge);
+                  const sc = num(r.shifting_charge);
+
+                  return (
+                    <TableRow key={r.id} className={cn(Boolean(r.voided) && "opacity-55")}>
+                      <TableCell className="whitespace-nowrap align-top text-sm">{formatDate(r.date)}</TableCell>
+                      <TableCell className="align-top">
+                        <span className="block font-medium">{String(cust?.name ?? "Customer")}</span>
+                        <span className="block text-xs text-muted-foreground">{String(cust?.code ?? "")}</span>
+                      </TableCell>
+                      <TableCell className="align-top">
+                        <div className="flex flex-wrap gap-1">
+                          <StatusBadge value={String(r.entry_type ?? "")} />
+                          <StatusBadge value={String(r.charge_kind ?? "")} />
+                        </div>
+                      </TableCell>
+                      <TableCell className="hidden max-w-[30ch] align-top text-xs text-muted-foreground lg:table-cell">
+                        <div className="space-y-0.5">
+                          {r.wire_installed ? <span className="mr-1.5 inline-block text-foreground">New Wire{wc > 0 ? `: ${money(wc)}` : ""}</span> : null}
+                          {r.router_installed ? <span className="mr-1.5 inline-block text-foreground">Router{rc > 0 ? `: ${money(rc)}` : ""}</span> : null}
+                          {r.only_shifting ? <span className="mr-1.5 inline-block text-foreground">Only Shifting{sc > 0 ? `: ${money(sc)}` : ""}</span> : null}
+                          {!r.only_shifting && sc > 0 ? <span className="mr-1.5 inline-block text-foreground">Shift: {money(sc)}</span> : null}
+                          {String(r.charge_kind ?? "") === "Package Migration" ? (
+                            <span className="block text-foreground">
+                              {String(r.package_from || "?")} → {String(r.package_to || "?")} ({num(r.amount_impact) > 0 ? "+" : ""}{money(r.amount_impact)})
+                            </span>
+                          ) : null}
+                          {r.notes ? <span className="block truncate">{String(r.notes)}</span> : null}
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-right align-top tabular-nums">{num(r.bill_amount) > 0 ? money(r.bill_amount) : "—"}</TableCell>
+                      <TableCell className="text-right align-top font-medium tabular-nums text-emerald-600 dark:text-emerald-400">
+                        {num(r.payment_amount) > 0 ? money(r.payment_amount) : "—"}
+                      </TableCell>
+                      <TableCell className="hidden align-top text-xs md:table-cell">
+                        {num(r.payment_amount) > 0 ? (
+                          <>
+                            <span className="block font-medium">{paymentMethodLabel(String(r.payment_method || "Cash"))}</span>
+                            <span className="block text-muted-foreground">{String(r.received_by || "—")}</span>
+                          </>
+                        ) : "—"}
+                      </TableCell>
+                      <TableCell className="hidden whitespace-nowrap align-top text-xs sm:table-cell">{formatDate(r.due_date)}</TableCell>
+                      {(canEdit || canDelete) ? (
+                        <TableCell className="text-right align-top">
+                          {(editable || voidable) ? (
+                            <DropdownMenu>
+                              <DropdownMenuTrigger asChild>
+                                <Button variant="ghost" size="icon-sm" aria-label="Entry actions"><MoreHorizontal /></Button>
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="end">
+                                {editable ? <DropdownMenuItem onClick={() => onEdit(r)}><Pencil /> Edit</DropdownMenuItem> : null}
+                                {voidable ? <DropdownMenuItem variant="destructive" onClick={() => onVoid(r)}><Trash2 /> Void</DropdownMenuItem> : null}
+                              </DropdownMenuContent>
+                            </DropdownMenu>
+                          ) : null}
+                        </TableCell>
+                      ) : null}
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}

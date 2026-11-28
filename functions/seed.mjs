@@ -123,16 +123,19 @@ export async function seedBusinessData(db, actorId, now = new Date().toISOString
     { date: D.nov1, customer_id: customerId['Alpha Traders'], entry_type: 'Invoice', charge_kind: 'Monthly Billing', bill_amount: 3000, payment_amount: 0, due_date: '2026-11-05', invoice_ref: 'INV-A-11' },
     { date: D.nov1, customer_id: customerId['Beta Electronics'], entry_type: 'Invoice', charge_kind: 'Monthly Billing', bill_amount: 4000, payment_amount: 0, due_date: '2026-11-07', invoice_ref: 'INV-B-11' },
     { date: D.nov1, customer_id: customerId['Gamma Store'], entry_type: 'Invoice', charge_kind: 'Package Migration', bill_amount: 1500, payment_amount: 0, package_from: '4 Mbps', package_to: '10 Mbps', amount_impact: 1500, due_date: '2026-11-10', invoice_ref: 'MIG-G-11', notes: 'Upgrade 4→10 Mbps (+1500 monthly)' },
-    { date: D.nov4, customer_id: customerId['Eta Mart'], entry_type: 'Invoice', charge_kind: 'Installation', bill_amount: 5500, payment_amount: 0, due_date: '2026-12-04', invoice_ref: 'INST-ETA', notes: 'Wire + router installation' },
+    { date: D.nov4, customer_id: customerId['Eta Mart'], entry_type: 'Invoice', charge_kind: 'Installation', bill_amount: 5500, payment_amount: 0, wire_charge: 2500, router_charge: 3000, wire_installed: true, router_installed: true, due_date: '2026-12-04', invoice_ref: 'INST-ETA', notes: 'Wire + router installation' },
     { date: D.nov4, customer_id: customerId['Eta Mart'], entry_type: 'Invoice', charge_kind: 'Monthly Billing', bill_amount: 1500, payment_amount: 0, due_date: '2026-12-04', invoice_ref: 'INV-ETA-11' },
-    { date: D.nov1, customer_id: customerId['Zeta Enterprises'], entry_type: 'Invoice', charge_kind: 'Shifting Charge', bill_amount: 2000, payment_amount: 0, due_date: '2026-11-15', invoice_ref: 'SHIFT-Z', notes: 'Shift + new wire' },
+    { date: D.nov1, customer_id: customerId['Zeta Enterprises'], entry_type: 'Invoice', charge_kind: 'Shifting Charge', bill_amount: 2000, payment_amount: 0, wire_charge: 1200, shifting_charge: 800, wire_installed: true, router_installed: false, only_shifting: false, due_date: '2026-11-15', invoice_ref: 'SHIFT-Z', notes: 'Shift + new wire' },
     { date: D.nov2, customer_id: customerId['Alpha Traders'], entry_type: 'Payment', charge_kind: 'Monthly Billing', bill_amount: 0, payment_amount: 1500, payment_method: 'Cash', received_by: 'Office', invoice_ref: 'RCV-A-1' },
     { date: D.nov2, customer_id: customerId['Beta Electronics'], entry_type: 'Payment', charge_kind: 'Monthly Billing', bill_amount: 0, payment_amount: 1800, payment_method: 'Bank Transfer', received_by: 'Office', invoice_ref: 'RCV-B-1' },
   ];
   for (const [i, r] of ledgerSeed.entries()) {
     await add('ledger', {
       invoice_ref: '', due_date: null, payment_method: 'Cash', received_by: '',
-      package_from: '', package_to: '', amount_impact: 0, notes: '', ...r,
+      package_from: '', package_to: '', amount_impact: 0,
+      wire_charge: 0, router_charge: 0, shifting_charge: 0,
+      wire_installed: false, router_installed: false, only_shifting: false,
+      notes: '', ...r,
     }, `ledger:${i}`);
   }
 

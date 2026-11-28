@@ -364,6 +364,7 @@ export interface NavItem {
   label: string;
   module: Module;
   icon: LucideIcon;
+  comingSoon?: boolean;
 }
 
 export interface NavGroup {
@@ -374,39 +375,48 @@ export interface NavGroup {
 export const NAV: NavGroup[] = [
   { label: "Overview", items: [{ path: "/dashboard", label: "Dashboard", module: "dashboard", icon: LayoutDashboard }] },
   {
-    label: "Registers", items: [
-      { path: "/income", label: "Income", module: "income", icon: TrendingUp },
-      { path: "/expenses", label: "Expenses", module: "expenses", icon: TrendingDown },
-      { path: "/cashbook", label: "Cashbook", module: "cashbook", icon: Wallet },
-      { path: "/ledger", label: "Customer Ledger", module: "ledger", icon: BookOpen },
-      { path: "/salaries", label: "Salaries", module: "salaries", icon: Banknote },
-      { path: "/stock", label: "Stock", module: "stock", icon: Boxes },
-    ],
-  },
-  {
-    label: "Masters", items: [
+    label: "Customers & Billing", items: [
       { path: "/customers", label: "Customers", module: "customers", icon: Contact },
-      { path: "/items", label: "Items", module: "items", icon: Package },
-      { path: "/employees", label: "Employees", module: "employees", icon: Users },
-    ],
-  },
-  {
-    label: "Reports", items: [
-      { path: "/salary-liabilities", label: "Salary Liabilities", module: "salary_liabilities", icon: HandCoins },
-      { path: "/pnl", label: "Profit & Loss", module: "pnl", icon: Scale },
-      { path: "/reconciliation", label: "Reconciliation", module: "reconciliation", icon: ArrowLeftRight },
+      { path: "/ledger", label: "Customer Ledger", module: "ledger", icon: BookOpen },
+      { path: "/income", label: "Income", module: "income", icon: TrendingUp },
     ],
   },
   {
     label: "Administration", items: [
       { path: "/users", label: "Users", module: "users", icon: Shield },
-      { path: "/audit", label: "Audit Trail", module: "audit", icon: History },
+    ],
+  },
+  {
+    label: "Coming Soon", items: [
+      { path: "/expenses", label: "Expenses", module: "expenses", icon: TrendingDown, comingSoon: true },
+      { path: "/cashbook", label: "Cashbook", module: "cashbook", icon: Wallet, comingSoon: true },
+      { path: "/salaries", label: "Salaries", module: "salaries", icon: Banknote, comingSoon: true },
+      { path: "/stock", label: "Stock", module: "stock", icon: Boxes, comingSoon: true },
+      { path: "/items", label: "Items", module: "items", icon: Package, comingSoon: true },
+      { path: "/employees", label: "Employees", module: "employees", icon: Users, comingSoon: true },
+      { path: "/salary-liabilities", label: "Salary Liabilities", module: "salary_liabilities", icon: HandCoins, comingSoon: true },
+      { path: "/pnl", label: "Profit & Loss", module: "pnl", icon: Scale, comingSoon: true },
+      { path: "/reconciliation", label: "Reconciliation", module: "reconciliation", icon: ArrowLeftRight, comingSoon: true },
+      { path: "/audit", label: "Audit Trail", module: "audit", icon: History, comingSoon: true },
     ],
   },
 ];
 
+export const COMING_SOON_BY_PATH: Record<string, { title: string; description: string }> = {
+  "/expenses": { title: "Expenses", description: "Operating expenses tracking is disabled for this phase and coming soon." },
+  "/cashbook": { title: "Cashbook", description: "Daily cashbook register is disabled for this phase and coming soon." },
+  "/salaries": { title: "Salaries", description: "Employee salary register is disabled for this phase and coming soon." },
+  "/stock": { title: "Stock", description: "Inventory transactions are disabled for this phase and coming soon." },
+  "/items": { title: "Items", description: "Inventory item master is disabled for this phase and coming soon." },
+  "/employees": { title: "Employees", description: "Employee directory is disabled for this phase and coming soon." },
+  "/salary-liabilities": { title: "Salary Liabilities", description: "Monthly salary liabilities report is disabled for this phase and coming soon." },
+  "/pnl": { title: "Profit & Loss", description: "Profit & Loss report is disabled for this phase and coming soon." },
+  "/reconciliation": { title: "Reconciliation", description: "Daily cash & bank reconciliation is disabled for this phase and coming soon." },
+  "/audit": { title: "Audit Trail", description: "System audit trail is disabled for this phase and coming soon." },
+};
+
 // Resources rendered by the generic list page (route path === resource key).
-export const GENERIC_PAGES = ["income", "expenses", "cashbook", "ledger", "salaries", "stock", "customers", "items", "employees"];
+export const GENERIC_PAGES: string[] = [];
 
 export function refLabel(row: Record<string, unknown>): string {
   const code = typeof row.code === "string" ? row.code : "";
@@ -414,12 +424,12 @@ export function refLabel(row: Record<string, unknown>): string {
   return code && name ? `${code} — ${name}` : name || code || "Untitled";
 }
 
-// First nav route the role is allowed to view. Drives post-login landing and
-// "home" so limited roles (e.g. cashier) never land on a forbidden Dashboard.
+// First active nav route the role is allowed to view. Drives post-login landing and
+// "home" so limited roles (e.g. cashier) never land on a forbidden or coming-soon route.
 export function firstAccessibleRoute(permissions: Permissions | null): string {
   for (const group of NAV) {
     for (const item of group.items) {
-      if (permissions?.[item.module]?.includes("view")) return item.path;
+      if (!item.comingSoon && permissions?.[item.module]?.includes("view")) return item.path;
     }
   }
   return "/dashboard";

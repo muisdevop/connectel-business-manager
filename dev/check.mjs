@@ -92,6 +92,78 @@ test('reports: dashboard KPIs reproduce the workbook (Nov 2026)', async () => {
   assert.equal(r.body.salary_outstanding, -8000);
   assert.ok(Array.isArray(r.body.pendings_by_due));
   assert.ok(Array.isArray(r.body.migrations));
+  assert.equal(r.body.migrations[0].customer_name, 'Gamma Store');
+  assert.ok(Array.isArray(r.body.custom_sales));
+  assert.equal(r.body.custom_sales.length, 2);
+  assert.ok(Array.isArray(r.body.received_by_collector));
+});
+
+test('isp: custom sale ignores zero list price; invoice partial payment syncs & voids in income; shifted flags persist', async () => {
+  const { handle, db } = await fixture();
+  const cookie = await authed(handle, 'admin');
+
+  // Customer with agreed_bill_amount=3000 and package_list_price=0 must NOT count as uplift
+  const custZero = await call(handle, ctx('/api/customers', {
+    method: 'POST', cookie,
+    body: {
+      code: 'C-ZERO', name: 'Zero List Co', customer_kind: 'New',
+      package_speed: '10 Mbps', package_list_price: 0, agreed_bill_amount: 3000,
+      service_port: 'Port 3', router_model: 'TP-Link', olt_type: 'GPON', olt_port: 'Port 2',
+    },
+  }));
+  assert.equal(custZero.status, 201);
+
+  const dashBefore = await call(handle, ctx('/api/dashboard?month=2026-11', { cookie }));
+  assert.equal(dashBefore.body.custom_sale_uplift, 1500, 'zero list price does not inflate uplift');
+
+  // New customer installation invoice with upfront Bank Transfer payment
+  const inst = await call(handle, ctx('/api/ledger', {
+    method: 'POST', cookie, headers: { 'idempotency-key': uuid() },
+    body: {
+      date: '2026-11-22', customer_id: custZero.body.id, entry_type: 'Invoice',
+      charge_kind: 'Installation', wire_installed: true, router_installed: true,
+      wire_charge: 2000, router_charge: 2500, bill_amount: 6000,
+      payment_amount: 4000, payment_method: 'Bank Transfer', received_by: 'Waqas',
+      due_date: '2026-12-01', invoice_ref: 'NEW-C-ZERO',
+    },
+  }));
+  assert.equal(inst.status, 201);
+
+  const linkedIncome = db.dump('income').filter((r) => r.ledger_entry_id === inst.body.id && !r.voided);
+  assert.equal(linkedIncome.length, 1);
+  assert.equal(Number(linkedIncome[0].other_amount), 4000);
+  assert.equal(linkedIncome[0].payment_method, 'Bank Transfer');
+  assert.equal(linkedIncome[0].received_by, 'Waqas');
+
+  // Shifted customer entry with only_shifting flag
+  const shift = await call(handle, ctx('/api/ledger', {
+    method: 'POST', cookie, headers: { 'idempotency-key': uuid() },
+    body: {
+      date: '2026-11-23', customer_id: custZero.body.id, entry_type: 'Invoice',
+      charge_kind: 'Shifting Charge', only_shifting: true, shifting_charge: 1000,
+      bill_amount: 1000, payment_amount: 0, due_date: '2026-12-01',
+    },
+  }));
+  assert.equal(shift.status, 201);
+
+  const out = await call(handle, ctx('/api/outstanding', { cookie }));
+  const row = out.body.rows.find((r) => r.customer_id === custZero.body.id);
+  assert.equal(row.bills, 7000);
+  assert.equal(row.payments, 4000);
+  assert.equal(row.outstanding, 3000);
+  assert.equal(row.wire_charges, 2000);
+  assert.equal(row.router_charges, 2500);
+  assert.equal(row.shifting_charges, 1000);
+  assert.equal(row.only_shifting, true);
+  assert.equal(row.bank_received, 4000);
+
+  // Reducing upfront payment to 0 voids the linked income entry
+  const clearedPay = await call(handle, ctx(`/api/ledger/${inst.body.id}`, {
+    method: 'PATCH', cookie, body: { version: inst.body.version, payment_amount: 0 },
+  }));
+  assert.equal(clearedPay.status, 200);
+  const voidedIncome = db.dump('income').find((r) => r.ledger_entry_id === inst.body.id);
+  assert.equal(voidedIncome.voided, true);
 });
 
 test('ledger: payment auto-posts to income and voids with the ledger row', async () => {

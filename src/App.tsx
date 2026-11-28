@@ -1,32 +1,32 @@
 import { useEffect } from "react";
 import { AuthProvider, useAuth } from "@/auth/AuthContext";
 import { useRoute } from "@/lib/router";
-import { GENERIC_PAGES, firstAccessibleRoute } from "@/lib/resources";
+import { COMING_SOON_BY_PATH, firstAccessibleRoute } from "@/lib/resources";
 import { AppShell } from "@/components/AppShell";
 import { Loading } from "@/components/states";
 import { Toaster } from "@/components/ui/sonner";
 import { Login } from "@/pages/Login";
 import { Dashboard } from "@/pages/Dashboard";
-import { ResourcePage } from "@/pages/ResourcePage";
-import { Pnl } from "@/pages/Pnl";
-import { Reconciliation } from "@/pages/Reconciliation";
-import { SalaryLiabilities } from "@/pages/SalaryLiabilities";
+import { Customers } from "@/pages/Customers";
+import { CustomerLedger } from "@/pages/CustomerLedger";
+import { Income } from "@/pages/Income";
 import { Users } from "@/pages/Users";
-import { Audit } from "@/pages/Audit";
+import { ComingSoon } from "@/pages/ComingSoon";
 import { NotFound } from "@/pages/NotFound";
 
 function Page({ path }: { path: string }) {
   const { permissions } = useAuth();
   const resolved = path === "/" ? firstAccessibleRoute(permissions) : path;
-  const key = resolved.replace(/^\//, "");
-  if (resolved === "/dashboard") return <Dashboard />;
-  if (GENERIC_PAGES.includes(key)) return <ResourcePage resource={key} />;
+  if (resolved in COMING_SOON_BY_PATH) {
+    const info = COMING_SOON_BY_PATH[resolved];
+    return <ComingSoon title={info.title} description={info.description} />;
+  }
   switch (resolved) {
-    case "/pnl": return <Pnl />;
-    case "/reconciliation": return <Reconciliation />;
-    case "/salary-liabilities": return <SalaryLiabilities />;
+    case "/dashboard": return <Dashboard />;
+    case "/customers": return <Customers />;
+    case "/ledger": return <CustomerLedger />;
+    case "/income": return <Income />;
     case "/users": return <Users />;
-    case "/audit": return <Audit />;
     default: return <NotFound />;
   }
 }

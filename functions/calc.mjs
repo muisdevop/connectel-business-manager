@@ -15,13 +15,49 @@ export function customerBalances(ledgerRows, customers) {
     const rows = ledger.filter((r) => r.customer_id === c.id);
     const bills = sum(rows, 'bill_amount');
     const payments = sum(rows, 'payment_amount');
+    const wire_charges = sum(rows, 'wire_charge');
+    const router_charges = sum(rows, 'router_charge');
+    const shifting_charges = sum(rows, 'shifting_charge');
+    const paymentRows = rows
+      .filter((r) => num(r.payment_amount) > 0)
+      .sort((a, b) => String(b.date ?? '').localeCompare(String(a.date ?? '')));
+    const cash_received = round2(paymentRows
+      .filter((r) => (r.payment_method || 'Cash') === 'Cash')
+      .reduce((acc, r) => acc + num(r.payment_amount), 0));
+    const bank_received = round2(paymentRows
+      .filter((r) => (r.payment_method || 'Cash') !== 'Cash')
+      .reduce((acc, r) => acc + num(r.payment_amount), 0));
+    const latestPay = paymentRows[0] ?? null;
     return {
-      customer_id: c.id, code: c.code, name: c.name,
-      phone: c.phone ?? '', customer_kind: c.customer_kind ?? 'Existing',
+      customer_id: c.id,
+      code: c.code,
+      name: c.name,
+      phone: c.phone ?? '',
+      address: c.address ?? '',
+      customer_kind: c.customer_kind ?? 'Existing',
       package_speed: c.package_speed ?? '',
+      package_list_price: num(c.package_list_price),
       agreed_bill_amount: num(c.agreed_bill_amount),
-      bills, payments, outstanding: round2(bills - payments),
+      service_port: c.service_port ?? 'Unassigned',
+      router_model: c.router_model ?? '',
+      olt_type: c.olt_type ?? 'Unassigned',
+      olt_port: c.olt_port ?? 'Unassigned',
+      bills,
+      payments,
+      outstanding: round2(bills - payments),
+      wire_charges,
+      router_charges,
+      shifting_charges,
+      wire_installed: rows.some((r) => Boolean(r.wire_installed) || num(r.wire_charge) > 0),
+      router_installed: rows.some((r) => Boolean(r.router_installed) || num(r.router_charge) > 0),
+      only_shifting: rows.some((r) => Boolean(r.only_shifting)),
+      cash_received,
+      bank_received,
+      last_payment_date: latestPay?.date ?? null,
+      last_payment_method: latestPay?.payment_method ?? '',
+      last_received_by: latestPay?.received_by ?? '',
       due_date: c.due_date ?? c.agreed_billing_date ?? null,
+      agreed_billing_date: c.agreed_billing_date ?? null,
       installation_date: c.installation_date ?? null,
       followup_status: c.followup_status ?? '',
     };
@@ -45,24 +81,59 @@ export function pendingsByDueDate(ledgerRows, customers) {
   return { rows, by_due: [...groups.values()], total: round2(rows.reduce((a, r) => a + r.outstanding, 0)) };
 }
 
-export function customSaleUplift(customers) {
-  return round2(active(customers).reduce((acc, c) => {
-    const uplift = num(c.agreed_bill_amount) - num(c.package_list_price);
-    return acc + (uplift > 0 ? uplift : 0);
-  }, 0));
+export function customSalesList(customers) {
+  return active(customers)
+    .map((c) => {
+      const list = num(c.package_list_price);
+      const agreed = num(c.agreed_bill_amount);
+      const uplift = list > 0 && agreed > list ? round2(agreed - list) : 0;
+      return {
+        customer_id: c.id,
+        code: c.code ?? '',
+        name: c.name ?? '',
+        package_speed: c.package_speed ?? '',
+        package_list_price: list,
+        agreed_bill_amount: agreed,
+        uplift,
+      };
+    })
+    .filter((r) => r.uplift > 0)
+    .sort((a, b) => b.uplift - a.uplift);
 }
 
-export function migrationImpact(ledgerRows, from, to) {
-  const rows = active(ledgerRows).filter((r) =>
-    r.charge_kind === 'Package Migration' && inRange(r.date, from, to));
+export function customSaleUplift(customers) {
+  return round2(customSalesList(customers).reduce((acc, r) => acc + r.uplift, 0));
+}
+
+export function migrationImpact(ledgerRows, from, to, customers = []) {
+  const byCustomer = new Map(active(customers).map((c) => [c.id, c]));
+  const rows = active(ledgerRows)
+    .filter((r) => r.charge_kind === 'Package Migration' && inRange(r.date, from, to))
+    .sort((a, b) => String(b.date ?? '').localeCompare(String(a.date ?? '')));
+  const mapped = rows.map((r) => {
+    const cust = byCustomer.get(r.customer_id);
+    return {
+      id: r.id,
+      date: r.date,
+      customer_id: r.customer_id,
+      customer_code: cust?.code ?? '',
+      customer_name: cust?.name ?? '',
+      package_from: r.package_from ?? '',
+      package_to: r.package_to ?? '',
+      amount_impact: num(r.amount_impact),
+      notes: r.notes ?? '',
+    };
+  });
+  const upgrades = mapped.filter((r) => r.amount_impact > 0);
+  const downgrades = mapped.filter((r) => r.amount_impact < 0);
   return {
-    count: rows.length,
-    impact: sum(rows, 'amount_impact'),
-    rows: rows.map((r) => ({
-      id: r.id, date: r.date, customer_id: r.customer_id,
-      package_from: r.package_from ?? '', package_to: r.package_to ?? '',
-      amount_impact: num(r.amount_impact), notes: r.notes ?? '',
-    })),
+    count: mapped.length,
+    impact: round2(mapped.reduce((acc, r) => acc + r.amount_impact, 0)),
+    upgrade_count: upgrades.length,
+    upgrade_impact: round2(upgrades.reduce((acc, r) => acc + r.amount_impact, 0)),
+    downgrade_count: downgrades.length,
+    downgrade_impact: round2(downgrades.reduce((acc, r) => acc + r.amount_impact, 0)),
+    rows: mapped,
   };
 }
 
@@ -155,26 +226,74 @@ export function dashboard(data, month) {
   const ledgerMonth = active(data.ledger).filter((r) => inRange(r.date, from, to));
   const stock = stockBalances(data.stock, data.items);
   const pendings = pendingsByDueDate(data.ledger, data.customers);
-  const migrations = migrationImpact(data.ledger, from, to);
+  const migrations = migrationImpact(data.ledger, from, to, data.customers);
+  const customSales = customSalesList(data.customers);
+  const activeCustomers = active(data.customers);
   const received = round2(
     sum(income, 'service_amount') + sum(income, 'other_amount'));
+  const incomeAmount = (r) => num(r.service_amount) + num(r.other_amount);
+  const cash_received_mtd = round2(income
+    .filter((r) => (r.payment_method || 'Cash') === 'Cash')
+    .reduce((acc, r) => acc + incomeAmount(r), 0));
+  const bank_received_mtd = round2(income
+    .filter((r) => (r.payment_method || 'Cash') !== 'Cash')
+    .reduce((acc, r) => acc + incomeAmount(r), 0));
+
+  const collectors = new Map();
+  for (const r of income) {
+    const amt = incomeAmount(r);
+    if (amt <= 0) continue;
+    const key = (r.received_by || 'Unassigned').trim() || 'Unassigned';
+    if (!collectors.has(key)) collectors.set(key, { name: key, cash: 0, bank: 0, total: 0, count: 0 });
+    const entry = collectors.get(key);
+    if ((r.payment_method || 'Cash') === 'Cash') entry.cash = round2(entry.cash + amt);
+    else entry.bank = round2(entry.bank + amt);
+    entry.total = round2(entry.total + amt);
+    entry.count += 1;
+  }
+
+  const service_ports = {};
+  const olt_types = {};
+  for (const c of activeCustomers) {
+    const sp = c.service_port || 'Unassigned';
+    service_ports[sp] = (service_ports[sp] ?? 0) + 1;
+    const olt = c.olt_type || 'Unassigned';
+    olt_types[olt] = (olt_types[olt] ?? 0) + 1;
+  }
+
   return {
     month,
     service_income: sum(income, 'service_amount'),
     other_income: sum(income, 'other_amount'),
     received_mtd: received,
+    cash_received_mtd,
+    bank_received_mtd,
+    received_by_collector: [...collectors.values()].sort((a, b) => b.total - a.total),
     pending_total: pendings.total,
     billed_mtd: sum(ledgerMonth.filter((r) => r.entry_type === 'Invoice'), 'bill_amount'),
-    collected_mtd: sum(ledgerMonth.filter((r) => r.entry_type === 'Payment'), 'payment_amount'),
+    collected_mtd: sum(ledgerMonth, 'payment_amount'),
     operating_expenses: sum(expenses, 'amount'),
     salaries_paid: sum(salaries, 'amount_paid'),
     monthly_pnl: pnlForRange(data, from, to).profit,
     customer_outstanding: pendings.total,
     migration_impact: migrations.impact,
     migration_count: migrations.count,
+    migration_upgrade_count: migrations.upgrade_count,
+    migration_upgrade_impact: migrations.upgrade_impact,
+    migration_downgrade_count: migrations.downgrade_count,
+    migration_downgrade_impact: migrations.downgrade_impact,
     migrations: migrations.rows,
-    custom_sale_uplift: customSaleUplift(data.customers),
-    pendings_by_due: pendings.by_due.slice(0, 12),
+    custom_sale_uplift: round2(customSales.reduce((acc, r) => acc + r.uplift, 0)),
+    custom_sales: customSales,
+    customer_counts: {
+      total: activeCustomers.length,
+      existing: activeCustomers.filter((c) => (c.customer_kind || 'Existing') === 'Existing').length,
+      new: activeCustomers.filter((c) => c.customer_kind === 'New').length,
+      shifted: activeCustomers.filter((c) => c.customer_kind === 'Shifted').length,
+      pending_customers: pendings.rows.length,
+    },
+    port_summary: { service_ports, olt_types },
+    pendings_by_due: pendings.by_due.slice(0, 50),
     stock_below_reorder: stock.filter((s) => s.alert !== 'OK').length,
     salary_outstanding: totalSalaryOutstanding(data.liabilities),
   };

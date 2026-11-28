@@ -1,0 +1,501 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Banknote, Coins, Eye, MoreHorizontal, Pencil, Plus, Receipt, RefreshCw,
+  Search, Trash2, TrendingUp, Users, Wallet,
+} from "lucide-react";
+import { toast } from "sonner";
+import { useAuth } from "@/auth/AuthContext";
+import { api, messageFor } from "@/lib/api";
+import { formatDate, money, num, todayISO } from "@/lib/format";
+import type { OutstandingReport, PendingDueGroup, Row, User } from "@/lib/types";
+import { PageHeader } from "@/components/PageHeader";
+import { KpiCard } from "@/components/KpiCard";
+import { DateRangeFilter } from "@/components/DateRangeFilter";
+import { ResourceFormDialog } from "@/components/ResourceFormDialog";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { QuickPaymentDialog, paymentMethodLabel } from "@/components/LedgerDialogs";
+import { StatusBadge } from "@/components/StatusBadge";
+import { EmptyState, ErrorState, Forbidden, Loading } from "@/components/states";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { cn } from "@/lib/utils";
+
+const ALL = "__all__";
+
+function rowEditable(user: User | null, row: Row, canEdit: boolean): boolean {
+  if (!canEdit || !user || row.voided) return false;
+  if (user.role === "admin" || user.role === "accountant") return true;
+  if (user.role === "cashier") return row.created_by === user.id;
+  return false;
+}
+
+function dueBadge(dueDate: string | null) {
+  if (!dueDate) return null;
+  const today = todayISO();
+  if (dueDate < today) return <StatusBadge value="Overdue" className="text-[11px]" />;
+  if (dueDate === today) return <StatusBadge value="Due today" className="text-[11px]" />;
+  return null;
+}
+
+export function Income() {
+  const { user, can, meta } = useAuth();
+  const canView = can("income", "view");
+  const canCreate = can("income", "create");
+  const canEdit = can("income", "edit");
+  const canDelete = can("income", "delete");
+  const canLedgerCreate = can("ledger", "create");
+  const canCustomersView = can("customers", "view");
+
+  const [rows, setRows] = useState<Row[]>([]);
+  const [outstanding, setOutstanding] = useState<OutstandingReport | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const [tab, setTab] = useState("receivings");
+  const [search, setSearch] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [methodFilter, setMethodFilter] = useState(ALL);
+  const [kindFilter, setKindFilter] = useState(ALL);
+  const [includeVoided, setIncludeVoided] = useState(false);
+
+  const [payOpen, setPayOpen] = useState(false);
+  const [payCustomerId, setPayCustomerId] = useState<string | undefined>(undefined);
+  const [manualOpen, setManualOpen] = useState(false);
+  const [manualMode, setManualMode] = useState<"create" | "edit">("create");
+  const [editRow, setEditRow] = useState<Row | null>(null);
+  const [voidTarget, setVoidTarget] = useState<Row | null>(null);
+
+  const load = useCallback(async () => {
+    if (!canView) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const [inc, out] = await Promise.all([
+        api.list("income", { from: from || undefined, to: to || undefined, include_voided: includeVoided ? true : undefined }),
+        canCustomersView ? api.outstanding().catch(() => null) : Promise.resolve(null),
+      ]);
+      setRows(inc);
+      setOutstanding(out);
+    } catch (err) {
+      setError(messageFor(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [canView, canCustomersView, from, to, includeVoided]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const visibleReceivings = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return rows.filter((r) => {
+      if (methodFilter !== ALL && String(r.payment_method ?? "") !== methodFilter) return false;
+      if (!q) return true;
+      const text = [
+        r.customer_name, r.income_type, r.payment_method, r.received_by, r.receipt_ref, r.notes,
+      ].map((v) => String(v ?? "")).join(" ").toLowerCase();
+      return text.includes(q);
+    });
+  }, [rows, methodFilter, search]);
+
+  const receivingStats = useMemo(() => {
+    const active = visibleReceivings.filter((r) => !r.voided);
+    let service = 0;
+    let other = 0;
+    let cash = 0;
+    let bank = 0;
+    const byCollector = new Map<string, { name: string; cash: number; bank: number; total: number }>();
+
+    for (const r of active) {
+      const s = num(r.service_amount);
+      const o = num(r.other_amount);
+      const tot = s + o;
+      service += s;
+      other += o;
+      if ((r.payment_method || "Cash") === "Cash") cash += tot;
+      else bank += tot;
+
+      const who = String(r.received_by || "Unassigned").trim() || "Unassigned";
+      if (!byCollector.has(who)) byCollector.set(who, { name: who, cash: 0, bank: 0, total: 0 });
+      const entry = byCollector.get(who)!;
+      if ((r.payment_method || "Cash") === "Cash") entry.cash += tot;
+      else entry.bank += tot;
+      entry.total += tot;
+    }
+
+    return {
+      total: service + other,
+      service,
+      other,
+      cash,
+      bank,
+      collectors: [...byCollector.values()].sort((a, b) => b.total - a.total),
+    };
+  }, [visibleReceivings]);
+
+  const filteredByDue: PendingDueGroup[] = useMemo(() => {
+    const groups = outstanding?.by_due ?? [];
+    const q = search.trim().toLowerCase();
+    return groups
+      .map((g) => {
+        const filtered = g.rows.filter((b) => {
+          if (kindFilter !== ALL && (b.customer_kind || "Existing") !== kindFilter) return false;
+          if (!q) return true;
+          return [b.code, b.name, b.phone, b.package_speed].join(" ").toLowerCase().includes(q);
+        });
+        return { ...g, rows: filtered, total: filtered.reduce((a, r) => a + r.outstanding, 0) };
+      })
+      .filter((g) => g.rows.length > 0);
+  }, [outstanding, kindFilter, search]);
+
+  if (!canView) return <Forbidden section="Income" />;
+
+  const paymentMethods = meta?.payment_methods ?? ["Cash", "Bank Transfer", "Card", "Other"];
+  const customerKinds = meta?.customer_kinds ?? ["Existing", "New", "Shifted"];
+  const pendingTotal = outstanding?.total ?? 0;
+  const pendingCount = outstanding?.summary?.pending_count ?? (outstanding?.rows.filter((r) => r.outstanding > 0).length ?? 0);
+
+  function openManualCreate() {
+    setEditRow(null);
+    setManualMode("create");
+    setManualOpen(true);
+  }
+  function openManualEdit(row: Row) {
+    setEditRow(row);
+    setManualMode("edit");
+    setManualOpen(true);
+  }
+  function openReceivePayment(customerId?: string) {
+    setPayCustomerId(customerId);
+    setPayOpen(true);
+  }
+  async function confirmVoid() {
+    if (!voidTarget) return;
+    await api.voidRow("income", voidTarget.id);
+    toast.success("Income entry voided.");
+    setVoidTarget(null);
+    await load();
+  }
+
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        title="Income &amp; Pendings"
+        description="Auto-synced collections from Customer Ledger alongside all-across customer pendings date by date."
+        actions={
+          <>
+            <Button variant="outline" size="icon" onClick={() => void load()} aria-label="Refresh" title="Refresh">
+              <RefreshCw />
+            </Button>
+            {canCreate ? (
+              <Button variant="outline" onClick={openManualCreate}>
+                <Plus /> Other income
+              </Button>
+            ) : null}
+            {canLedgerCreate ? (
+              <Button onClick={() => openReceivePayment()}>
+                <Wallet /> Record customer payment
+              </Button>
+            ) : null}
+          </>
+        }
+      />
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <KpiCard
+          label="Total Received"
+          value={money(receivingStats.total)}
+          icon={TrendingUp}
+          tone="positive"
+          loading={loading}
+          hint={`Service ${money(receivingStats.service)} · Other/Install ${money(receivingStats.other)}`}
+        />
+        <KpiCard
+          label="Via Cash"
+          value={money(receivingStats.cash)}
+          icon={Banknote}
+          tone="positive"
+          loading={loading}
+          hint="Cash collections"
+        />
+        <KpiCard
+          label="Via Account / Bank"
+          value={money(receivingStats.bank)}
+          icon={Coins}
+          tone="positive"
+          loading={loading}
+          hint="Bank / account transfers"
+        />
+        <KpiCard
+          label="Total Pending (All)"
+          value={money(pendingTotal)}
+          icon={Receipt}
+          tone={pendingTotal > 0 ? "warning" : "positive"}
+          loading={loading}
+          hint={`${pendingCount} customer(s) with payable bill`}
+        />
+      </div>
+
+      {receivingStats.collectors.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-card px-3 py-2 text-xs">
+          <span className="flex items-center gap-1.5 font-medium text-muted-foreground">
+            <Users className="size-3.5" /> Received by:
+          </span>
+          {receivingStats.collectors.map((c) => (
+            <Badge key={c.name} variant="secondary" className="font-normal">
+              <span className="font-medium">{c.name}</span>: {money(c.total)}
+              {c.cash > 0 && c.bank > 0 ? ` (Cash ${money(c.cash)} / Acc ${money(c.bank)})` : ""}
+            </Badge>
+          ))}
+        </div>
+      ) : null}
+
+      <Tabs value={tab} onValueChange={setTab} className="space-y-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <TabsList>
+            <TabsTrigger value="receivings">Receivings ({visibleReceivings.filter((r) => !r.voided).length})</TabsTrigger>
+            <TabsTrigger value="pendings">Pendings Date by Date ({pendingCount})</TabsTrigger>
+          </TabsList>
+
+          <div className="relative w-full sm:max-w-xs">
+            <Search className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={search} onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search customer, receipt, collector…" className="pl-9" aria-label="Search income and pendings"
+            />
+          </div>
+        </div>
+
+        <TabsContent value="receivings" className="space-y-4">
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <Select value={methodFilter} onValueChange={setMethodFilter}>
+              <SelectTrigger className="h-8 w-48"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL}>All Payment Methods</SelectItem>
+                {paymentMethods.map((m) => <SelectItem key={m} value={m}>{paymentMethodLabel(m)}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <div className="flex flex-wrap items-center gap-2">
+              <DateRangeFilter from={from} to={to} onChange={(f, t) => { setFrom(f); setTo(t); }} />
+              {canDelete ? (
+                <Button
+                  variant={includeVoided ? "secondary" : "outline"} size="sm" className="h-8"
+                  onClick={() => setIncludeVoided((v) => !v)} aria-pressed={includeVoided}
+                >
+                  <Eye /> {includeVoided ? "Hide voided" : "Show voided"}
+                </Button>
+              ) : null}
+            </div>
+          </div>
+
+          <Card className="gap-0 overflow-hidden py-0">
+            {loading ? (
+              <Loading />
+            ) : error ? (
+              <ErrorState message={error} onRetry={() => void load()} />
+            ) : visibleReceivings.length === 0 ? (
+              <EmptyState
+                title="No receivings found"
+                description="Payments entered in Customer Ledger auto-appear here, or record one now."
+                action={canLedgerCreate ? <Button size="sm" onClick={() => openReceivePayment()}><Wallet /> Record payment</Button> : undefined}
+              />
+            ) : (
+              <div className="overflow-x-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow className="hover:bg-transparent">
+                      <TableHead>Date</TableHead>
+                      <TableHead>Customer</TableHead>
+                      <TableHead>Type</TableHead>
+                      <TableHead className="text-right">Service (Rs)</TableHead>
+                      <TableHead className="text-right">Other (Rs)</TableHead>
+                      <TableHead className="text-right">Total (Rs)</TableHead>
+                      <TableHead className="hidden md:table-cell">Method</TableHead>
+                      <TableHead className="hidden md:table-cell">Received By</TableHead>
+                      <TableHead className="hidden lg:table-cell">Source</TableHead>
+                      <TableHead className="w-px"><span className="sr-only">Actions</span></TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {visibleReceivings.map((r) => {
+                      const total = num(r.service_amount) + num(r.other_amount);
+                      const fromLedger = Boolean(r.ledger_entry_id);
+                      const editable = !fromLedger && rowEditable(user, r, canEdit);
+                      const voidable = !fromLedger && canDelete && !r.voided;
+
+                      return (
+                        <TableRow key={r.id} className={cn(Boolean(r.voided) && "opacity-55")}>
+                          <TableCell className="whitespace-nowrap">{formatDate(r.date)}</TableCell>
+                          <TableCell>
+                            <span className="block font-medium">{String(r.customer_name || "—")}</span>
+                            {r.receipt_ref ? <span className="block text-xs text-muted-foreground">Ref: {String(r.receipt_ref)}</span> : null}
+                          </TableCell>
+                          <TableCell>{String(r.income_type || "—")}</TableCell>
+                          <TableCell className="text-right tabular-nums">{money(r.service_amount).replace("Rs ", "")}</TableCell>
+                          <TableCell className="text-right tabular-nums">{money(r.other_amount).replace("Rs ", "")}</TableCell>
+                          <TableCell className="text-right font-medium tabular-nums text-emerald-600 dark:text-emerald-400">
+                            {money(total)}
+                          </TableCell>
+                          <TableCell className="hidden md:table-cell">{paymentMethodLabel(String(r.payment_method || "Cash"))}</TableCell>
+                          <TableCell className="hidden md:table-cell text-muted-foreground">{String(r.received_by || "—")}</TableCell>
+                          <TableCell className="hidden lg:table-cell">
+                            {fromLedger ? <StatusBadge value="Auto · Ledger" /> : <Badge variant="outline">Manual</Badge>}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            {(editable || voidable) ? (
+                              <DropdownMenu>
+                                <DropdownMenuTrigger asChild>
+                                  <Button variant="ghost" size="icon-sm" aria-label="Income row actions"><MoreHorizontal /></Button>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="end">
+                                  {editable ? <DropdownMenuItem onClick={() => openManualEdit(r)}><Pencil /> Edit</DropdownMenuItem> : null}
+                                  {voidable ? <DropdownMenuItem variant="destructive" onClick={() => setVoidTarget(r)}><Trash2 /> Void</DropdownMenuItem> : null}
+                                </DropdownMenuContent>
+                              </DropdownMenu>
+                            ) : fromLedger ? (
+                              <span className="text-[11px] text-muted-foreground">Ledger</span>
+                            ) : null}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="pendings" className="space-y-4">
+          <div className="flex flex-wrap gap-1.5">
+            <Button size="sm" variant={kindFilter === ALL ? "secondary" : "outline"} className="h-8" onClick={() => setKindFilter(ALL)}>
+              All Sections
+            </Button>
+            {customerKinds.map((kind) => (
+              <Button
+                key={kind} size="sm" className="h-8"
+                variant={kindFilter === kind ? "secondary" : "outline"}
+                onClick={() => setKindFilter(kind)}
+              >
+                {kind}
+              </Button>
+            ))}
+          </div>
+
+          {loading ? (
+            <Card><Loading /></Card>
+          ) : filteredByDue.length === 0 ? (
+            <Card>
+              <EmptyState
+                title="No payable bills pending"
+                description="Every customer balance is settled."
+              />
+            </Card>
+          ) : (
+            <div className="space-y-4">
+              {filteredByDue.map((group) => (
+                <Card key={group.label} className="gap-0 overflow-hidden py-0">
+                  <CardHeader className="flex flex-row items-center justify-between border-b bg-muted/30 py-3">
+                    <div className="flex items-center gap-2">
+                      <CardTitle className="text-sm font-semibold">
+                        {group.due_date ? formatDate(group.due_date) : "No Due Date Set"}
+                      </CardTitle>
+                      {dueBadge(group.due_date)}
+                    </div>
+                    <span className="text-sm font-semibold tabular-nums text-amber-600 dark:text-amber-400">
+                      Payable: {money(group.total)}
+                    </span>
+                  </CardHeader>
+                  <CardContent className="p-0">
+                    <div className="overflow-x-auto">
+                      <Table>
+                        <TableHeader>
+                          <TableRow className="hover:bg-transparent">
+                            <TableHead>Customer</TableHead>
+                            <TableHead className="hidden md:table-cell">Section &amp; Package</TableHead>
+                            <TableHead className="hidden lg:table-cell">Installed</TableHead>
+                            <TableHead className="text-right">Billed</TableHead>
+                            <TableHead className="text-right">Received</TableHead>
+                            <TableHead className="text-right">Pending (Baqi)</TableHead>
+                            <TableHead className="hidden sm:table-cell">Follow-up</TableHead>
+                            {canLedgerCreate ? <TableHead className="w-px"><span className="sr-only">Actions</span></TableHead> : null}
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {group.rows.map((b) => (
+                            <TableRow key={b.customer_id}>
+                              <TableCell>
+                                <span className="block font-medium">{b.name}</span>
+                                <span className="block text-xs text-muted-foreground">{b.code}{b.phone ? ` · ${b.phone}` : ""}</span>
+                              </TableCell>
+                              <TableCell className="hidden md:table-cell">
+                                <span className="block text-sm">{b.package_speed || "—"}</span>
+                                <StatusBadge value={b.customer_kind || "Existing"} className="mt-0.5 text-[11px]" />
+                              </TableCell>
+                              <TableCell className="hidden whitespace-nowrap text-sm lg:table-cell">{formatDate(b.installation_date)}</TableCell>
+                              <TableCell className="text-right tabular-nums">{money(b.bills)}</TableCell>
+                              <TableCell className="text-right tabular-nums text-emerald-600 dark:text-emerald-400">{money(b.payments)}</TableCell>
+                              <TableCell className="text-right font-semibold tabular-nums text-amber-600 dark:text-amber-400">{money(b.outstanding)}</TableCell>
+                              <TableCell className="hidden sm:table-cell"><StatusBadge value={b.followup_status || "Pending"} /></TableCell>
+                              {canLedgerCreate ? (
+                                <TableCell className="text-right">
+                                  <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => openReceivePayment(b.customer_id)}>
+                                    Receive
+                                  </Button>
+                                </TableCell>
+                              ) : null}
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          )}
+        </TabsContent>
+      </Tabs>
+
+      {canLedgerCreate ? (
+        <QuickPaymentDialog
+          open={payOpen}
+          onOpenChange={setPayOpen}
+          balances={outstanding?.rows ?? []}
+          preselectedCustomerId={payCustomerId}
+          onSaved={() => void load()}
+        />
+      ) : null}
+
+      {canCreate || canEdit ? (
+        <ResourceFormDialog
+          resource="income"
+          open={manualOpen}
+          onOpenChange={setManualOpen}
+          mode={manualMode}
+          row={editRow}
+          onSaved={() => void load()}
+          onStale={() => void load()}
+        />
+      ) : null}
+
+      <ConfirmDialog
+        open={Boolean(voidTarget)}
+        onOpenChange={(open) => { if (!open) setVoidTarget(null); }}
+        title="Void this income entry?"
+        description="Voiding hides this manual income record from totals while keeping it for audit."
+        confirmLabel="Void entry"
+        destructive
+        onConfirm={confirmVoid}
+      />
+    </div>
+  );
+}

@@ -41,9 +41,9 @@ async function findIncomeByLedger(db, ledgerId) {
   return all.find((r) => r.ledger_entry_id === ledgerId) ?? null;
 }
 
-// When a ledger Payment is saved, mirror it into Income so collections/pendings stay in sync.
+// When a ledger row carries a payment (> 0), mirror it into Income so collections/pendings stay in sync.
 async function syncIncomeFromLedger(db, user, ledgerRow) {
-  if (!ledgerRow || ledgerRow.entry_type !== 'Payment') return;
+  if (!ledgerRow) return;
   const amount = Number(ledgerRow.payment_amount) || 0;
   const existing = await findIncomeByLedger(db, ledgerRow.id);
   const now = new Date().toISOString();
@@ -64,15 +64,30 @@ async function syncIncomeFromLedger(db, user, ledgerRow) {
     customerName = customer?.name ?? '';
   }
 
+  const chargeKind = ledgerRow.charge_kind || 'Monthly Billing';
+  const extraCharges = (Number(ledgerRow.wire_charge) || 0)
+    + (Number(ledgerRow.router_charge) || 0)
+    + (Number(ledgerRow.shifting_charge) || 0);
+  const isOtherChargeKind = ['Installation', 'Wire Charge', 'Router Charge', 'Shifting Charge', 'Other'].includes(chargeKind);
+  let serviceAmount = amount;
+  let otherAmount = 0;
+  if (isOtherChargeKind) {
+    serviceAmount = 0;
+    otherAmount = amount;
+  } else if (extraCharges > 0) {
+    otherAmount = Math.min(amount, extraCharges);
+    serviceAmount = Math.max(0, Math.round((amount - otherAmount) * 100) / 100);
+  }
+
   const cleaned = {
     date: ledgerRow.date,
     receipt_ref: ledgerRow.invoice_ref || '',
     customer_id: ledgerRow.customer_id || null,
     customer_name: customerName,
-    income_type: incomeTypeForCharge(ledgerRow.charge_kind || 'Monthly Billing'),
+    income_type: incomeTypeForCharge(chargeKind),
     payment_method: ledgerRow.payment_method || 'Cash',
-    service_amount: amount,
-    other_amount: 0,
+    service_amount: serviceAmount,
+    other_amount: otherAmount,
     ledger_entry_id: ledgerRow.id,
     notes: ledgerRow.notes ? `Ledger: ${ledgerRow.notes}` : 'Auto from customer ledger payment',
   };

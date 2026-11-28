@@ -56,10 +56,30 @@ export interface MigrationRow {
   id: string;
   date: string;
   customer_id: string;
+  customer_code?: string;
+  customer_name?: string;
   package_from: string;
   package_to: string;
   amount_impact: number;
   notes: string;
+}
+
+export interface CustomSaleRow {
+  customer_id: string;
+  code: string;
+  name: string;
+  package_speed: string;
+  package_list_price: number;
+  agreed_bill_amount: number;
+  uplift: number;
+}
+
+export interface CollectorBreakdown {
+  name: string;
+  cash: number;
+  bank: number;
+  total: number;
+  count: number;
 }
 
 export interface PendingDueGroup {
@@ -74,6 +94,9 @@ export interface Dashboard {
   service_income: number;
   other_income: number;
   received_mtd: number;
+  cash_received_mtd?: number;
+  bank_received_mtd?: number;
+  received_by_collector?: CollectorBreakdown[];
   pending_total: number;
   billed_mtd: number;
   collected_mtd: number;
@@ -83,8 +106,24 @@ export interface Dashboard {
   customer_outstanding: number;
   migration_impact: number;
   migration_count: number;
+  migration_upgrade_count?: number;
+  migration_upgrade_impact?: number;
+  migration_downgrade_count?: number;
+  migration_downgrade_impact?: number;
   migrations: MigrationRow[];
   custom_sale_uplift: number;
+  custom_sales?: CustomSaleRow[];
+  customer_counts?: {
+    total: number;
+    existing: number;
+    new: number;
+    shifted: number;
+    pending_customers: number;
+  };
+  port_summary?: {
+    service_ports: Record<string, number>;
+    olt_types: Record<string, number>;
+  };
   pendings_by_due: PendingDueGroup[];
   stock_below_reorder: number;
   salary_outstanding: number;
@@ -116,13 +155,31 @@ export interface OutstandingRow {
   code: string;
   name: string;
   phone?: string;
+  address?: string;
   customer_kind?: string;
   package_speed?: string;
+  package_list_price?: number;
   agreed_bill_amount?: number;
+  service_port?: string;
+  router_model?: string;
+  olt_type?: string;
+  olt_port?: string;
   bills: number;
   payments: number;
   outstanding: number;
+  wire_charges?: number;
+  router_charges?: number;
+  shifting_charges?: number;
+  wire_installed?: boolean;
+  router_installed?: boolean;
+  only_shifting?: boolean;
+  cash_received?: number;
+  bank_received?: number;
+  last_payment_date?: string | null;
+  last_payment_method?: string;
+  last_received_by?: string;
   due_date: string | null;
+  agreed_billing_date?: string | null;
   installation_date?: string | null;
   followup_status: string;
 }
@@ -131,6 +188,13 @@ export interface OutstandingReport {
   rows: OutstandingRow[];
   total: number;
   by_due?: PendingDueGroup[];
+  summary?: {
+    total_billed: number;
+    total_received: number;
+    total_cash: number;
+    total_bank: number;
+    pending_count: number;
+  };
 }
 
 export interface StockRow {

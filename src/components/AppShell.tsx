@@ -6,6 +6,7 @@ import { NAV, firstAccessibleRoute } from "@/lib/resources";
 import { initials } from "@/lib/format";
 import { roleLabel } from "@/lib/roles";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
@@ -43,6 +44,22 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
             {items.map((item) => {
               const isActive = active === item.path;
               const Icon = item.icon;
+              if (item.comingSoon) {
+                return (
+                  <div
+                    key={item.path}
+                    aria-disabled="true"
+                    title="Coming soon"
+                    className="flex cursor-not-allowed items-center gap-2.5 rounded-md px-2 py-1.5 text-sm text-muted-foreground/60 select-none"
+                  >
+                    <Icon className="size-4 shrink-0 text-muted-foreground/50" />
+                    <span className="truncate">{item.label}</span>
+                    <Badge variant="outline" className="ml-auto border-border/60 px-1.5 py-0 text-[10px] font-normal text-muted-foreground">
+                      Soon
+                    </Badge>
+                  </div>
+                );
+              }
               return (
                 <Link
                   key={item.path}

@@ -74,6 +74,11 @@ function cleanValue(name, spec, raw) {
       if (!isUuid(raw)) fail(name);
       return raw;
     }
+    case 'bool': {
+      if (raw === undefined || raw === null || raw === '') return false;
+      if (typeof raw !== 'boolean') fail(name);
+      return raw;
+    }
     default:
       fail(name);
   }
@@ -132,6 +137,8 @@ export const RESOURCES = {
       payment_method: { type: 'enum', values: PAYMENT_METHODS },
       received_by: T(160),
       package_from: T(80), package_to: T(80), amount_impact: { type: 'signed' },
+      wire_charge: { type: 'money' }, router_charge: { type: 'money' }, shifting_charge: { type: 'money' },
+      wire_installed: { type: 'bool' }, router_installed: { type: 'bool' }, only_shifting: { type: 'bool' },
       notes: T(500),
     },
   },
@@ -240,7 +247,9 @@ export function deserializeFields(resource, row) {
     const type = spec.fields[name].type;
     const numeric = type === 'money' || type === 'qty' || type === 'signed' || type === 'money?';
     const value = row?.[name];
-    out[name] = numeric ? (value == null || value === '' ? (type === 'money?' ? null : 0) : Number(value)) : (value ?? '');
+    if (type === 'bool') out[name] = Boolean(value);
+    else if (numeric) out[name] = value == null || value === '' ? (type === 'money?' ? null : 0) : Number(value);
+    else out[name] = value ?? '';
   }
   return out;
 }
