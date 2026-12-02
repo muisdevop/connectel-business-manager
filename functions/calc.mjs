@@ -307,7 +307,7 @@ export function monthEnd(month) {
 
 // ---- Daily cash & bank reconciliation ----
 const isCash = (r) => r.payment_method === 'Cash';
-const isBank = (r) => r.payment_method === 'Bank Transfer';
+const isBank = (r) => Boolean(r.payment_method) && r.payment_method !== 'Cash';
 
 export function reconciliationForDate(data, date) {
   const income = active(data.income).filter((r) => r.date === date);

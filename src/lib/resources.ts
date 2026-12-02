@@ -382,36 +382,37 @@ export const NAV: NavGroup[] = [
     ],
   },
   {
+    label: "Expenses & Cash", items: [
+      { path: "/expenses", label: "Expenses", module: "expenses", icon: TrendingDown },
+      { path: "/salaries", label: "Salaries", module: "salaries", icon: Banknote },
+      { path: "/reconciliation", label: "Day Start & Closing", module: "reconciliation", icon: ArrowLeftRight },
+    ],
+  },
+  {
     label: "Administration", items: [
       { path: "/users", label: "Users", module: "users", icon: Shield },
     ],
   },
   {
     label: "Coming Soon", items: [
-      { path: "/expenses", label: "Expenses", module: "expenses", icon: TrendingDown, comingSoon: true },
       { path: "/cashbook", label: "Cashbook", module: "cashbook", icon: Wallet, comingSoon: true },
-      { path: "/salaries", label: "Salaries", module: "salaries", icon: Banknote, comingSoon: true },
       { path: "/stock", label: "Stock", module: "stock", icon: Boxes, comingSoon: true },
       { path: "/items", label: "Items", module: "items", icon: Package, comingSoon: true },
       { path: "/employees", label: "Employees", module: "employees", icon: Users, comingSoon: true },
       { path: "/salary-liabilities", label: "Salary Liabilities", module: "salary_liabilities", icon: HandCoins, comingSoon: true },
       { path: "/pnl", label: "Profit & Loss", module: "pnl", icon: Scale, comingSoon: true },
-      { path: "/reconciliation", label: "Reconciliation", module: "reconciliation", icon: ArrowLeftRight, comingSoon: true },
       { path: "/audit", label: "Audit Trail", module: "audit", icon: History, comingSoon: true },
     ],
   },
 ];
 
 export const COMING_SOON_BY_PATH: Record<string, { title: string; description: string }> = {
-  "/expenses": { title: "Expenses", description: "Operating expenses tracking is disabled for this phase and coming soon." },
-  "/cashbook": { title: "Cashbook", description: "Daily cashbook register is disabled for this phase and coming soon." },
-  "/salaries": { title: "Salaries", description: "Employee salary register is disabled for this phase and coming soon." },
+  "/cashbook": { title: "Cashbook", description: "Day Start, Daily Cash In, and Day Closing are live under Day Start & Closing; legacy cashbook archive is coming soon." },
   "/stock": { title: "Stock", description: "Inventory transactions are disabled for this phase and coming soon." },
   "/items": { title: "Items", description: "Inventory item master is disabled for this phase and coming soon." },
   "/employees": { title: "Employees", description: "Employee directory is disabled for this phase and coming soon." },
   "/salary-liabilities": { title: "Salary Liabilities", description: "Monthly salary liabilities report is disabled for this phase and coming soon." },
   "/pnl": { title: "Profit & Loss", description: "Profit & Loss report is disabled for this phase and coming soon." },
-  "/reconciliation": { title: "Reconciliation", description: "Daily cash & bank reconciliation is disabled for this phase and coming soon." },
   "/audit": { title: "Audit Trail", description: "System audit trail is disabled for this phase and coming soon." },
 };
 

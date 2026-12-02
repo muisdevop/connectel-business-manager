@@ -24,12 +24,12 @@ const MATRIX = {
   accountant: {
     dashboard: VIEW, income: EDIT, expenses: EDIT, cashbook: EDIT, ledger: EDIT,
     customers: EDIT, salaries: EDIT, stock: EDIT, items: EDIT, employees: EDIT,
-    salary_liabilities: EDIT, pnl: VIEW, reconciliation: VIEW, users: [], audit: VIEW,
+    salary_liabilities: EDIT, pnl: VIEW, reconciliation: EDIT, users: [], audit: VIEW,
   },
   cashier: {
     dashboard: [], income: EDIT, expenses: EDIT, cashbook: EDIT, ledger: EDIT,
     customers: VIEW, salaries: [], stock: [], items: [], employees: [],
-    salary_liabilities: [], pnl: [], reconciliation: [], users: [], audit: [],
+    salary_liabilities: [], pnl: [], reconciliation: EDIT, users: [], audit: [],
   },
   viewer: {
     dashboard: VIEW, income: VIEW, expenses: VIEW, cashbook: VIEW, ledger: VIEW,

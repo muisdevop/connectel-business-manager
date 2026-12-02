@@ -2,6 +2,12 @@
 
 All notable changes to ConnecTEL Business Manager are documented in this file.
 
+## [0.1.1] - 2026-12-02
+
+- Enabled **Expenses** (`/expenses`) and **Salaries** (`/salaries`) modules with Light & Dark KPI cards, category/kind/payment method filters, date ranges, and Add/Edit/Void actions while keeping unrequested modules gated under **Coming Soon**.
+- Delivered the **Day Start & Closing** (`/reconciliation`) workflow covering Day Start opening balances (auto-suggested from the latest prior closing), live Daily Cash In & Paid Out synced from Customer Ledger/Income/Expenses/Salaries, and physical Day Closing counts with short/excess variance indicators.
+- Updated RBAC (`functions/rbac.mjs`, `src/lib/roles.ts`) so `accountant` and `cashier` can record and close Daily Cash/Closing sheets (`reconciliation: ['view', 'create', 'edit']`) alongside `admin`, and updated `functions/calc.mjs` so all non-cash receipts/payouts roll into Account/Bank totals.
+
 ## [0.1.0] - 2026-11-29
 
 - Created the ConnecTEL Design System (`DESIGN_SYSTEM.md`) with full **Light** and **Dark** theme support (`ThemeProvider`, `ThemeToggle` Light/Dark/System switcher, pre-paint theme initialization, and semantic fiber-teal/slate palette tokens).

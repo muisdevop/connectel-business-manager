@@ -11,6 +11,9 @@ import { Dashboard } from "@/pages/Dashboard";
 import { Customers } from "@/pages/Customers";
 import { CustomerLedger } from "@/pages/CustomerLedger";
 import { Income } from "@/pages/Income";
+import { Expenses } from "@/pages/Expenses";
+import { Salaries } from "@/pages/Salaries";
+import { Reconciliation } from "@/pages/Reconciliation";
 import { Users } from "@/pages/Users";
 import { ComingSoon } from "@/pages/ComingSoon";
 import { NotFound } from "@/pages/NotFound";
@@ -27,6 +30,9 @@ function Page({ path }: { path: string }) {
     case "/customers": return <Customers />;
     case "/ledger": return <CustomerLedger />;
     case "/income": return <Income />;
+    case "/expenses": return <Expenses />;
+    case "/salaries": return <Salaries />;
+    case "/reconciliation": return <Reconciliation />;
     case "/users": return <Users />;
     default: return <NotFound />;
   }

@@ -502,3 +502,95 @@ test('admin: temporary clear endpoint wipes business tables and keeps users/sess
   const recreated = await call(handle, ctx('/api/customers', { method: 'POST', cookie: admin, body: { code: '1001_alpha', name: 'Fresh Customer' } }));
   assert.equal(recreated.status, 201);
 });
+
+test('workflow: expenses, salaries, and Day Start / Daily Cash In / Day Closing lifecycle', async () => {
+  const { handle } = await fixture();
+  const cashier = await authed(handle, 'cashier');
+  const accountant = await authed(handle, 'accountant');
+
+  // 1. Cashier records Day Start with opening cash & bank and null physical closing.
+  const dayKey = uuid();
+  const dayStart = await call(handle, ctx('/api/daily_reconciliation', {
+    method: 'POST', cookie: cashier, headers: { 'idempotency-key': dayKey },
+    body: {
+      date: '2026-12-02',
+      opening_cash: 10000, cash_received: 0, cash_paid: 0, actual_closing_cash: null,
+      opening_bank: 25000, bank_received: 0, bank_paid: 0, actual_closing_bank: null,
+      notes: 'Morning Day Start',
+    },
+  }));
+  assert.equal(dayStart.status, 201);
+
+  // 2. Cashier records Cash Expense + Daily Cash In; Accountant records Bank Salary + Card receipt.
+  const exp = await call(handle, ctx('/api/expenses', {
+    method: 'POST', cookie: cashier, headers: { 'idempotency-key': uuid() },
+    body: { date: '2026-12-02', category: 'Maintenance', description: 'Fiber patch cords', amount: 1500, payment_method: 'Cash' },
+  }));
+  assert.equal(exp.status, 201);
+
+  const sal = await call(handle, ctx('/api/salaries', {
+    method: 'POST', cookie: accountant, headers: { 'idempotency-key': uuid() },
+    body: { payment_date: '2026-12-02', employee_name: 'Usman Lineman', kind: 'Monthly Salary', amount_paid: 5000, payment_method: 'Bank Transfer', period: '2026-12-01' },
+  }));
+  assert.equal(sal.status, 201);
+
+  const cust = await call(handle, ctx('/api/customers', {
+    method: 'POST', cookie: accountant, headers: { 'idempotency-key': uuid() },
+    body: { code: 'C-5001', name: 'Bilal Fiber', phone: '0300-1234567', customer_kind: 'New' },
+  }));
+  assert.equal(cust.status, 201);
+
+  // Customer Ledger Cash Payment auto-syncs to Income for Daily Cash In.
+  const ledgerPay = await call(handle, ctx('/api/ledger', {
+    method: 'POST', cookie: cashier, headers: { 'idempotency-key': uuid() },
+    body: {
+      customer_id: cust.body.id, date: '2026-12-02', entry_type: 'Payment',
+      charge_kind: 'Installation', invoice_amount: 0, payment_amount: 4000,
+      payment_method: 'Cash', received_by: 'Cashier',
+    },
+  }));
+  assert.equal(ledgerPay.status, 201);
+
+  // Non-cash (Card / Bank) direct receipt counts under Account / Bank In.
+  const bankInc = await call(handle, ctx('/api/income', {
+    method: 'POST', cookie: cashier, headers: { 'idempotency-key': uuid() },
+    body: {
+      date: '2026-12-02', income_type: 'Monthly Bill', customer_name: 'Walk-in Client',
+      payment_method: 'Card', service_amount: 3000, other_amount: 0,
+    },
+  }));
+  assert.equal(bankInc.status, 201);
+
+  // 3. Live reconciliation report reflects Cash In, Non-Cash In, Expense Out, Salary Out.
+  const midRec = await call(handle, ctx('/api/reconciliation?from=2026-12-02&to=2026-12-02', { cookie: cashier }));
+  assert.equal(midRec.status, 200);
+  const midRow = midRec.body.rows[0];
+  assert.equal(midRow.register_cash_received, 4000);
+  assert.equal(midRow.register_bank_received, 3000);
+  assert.equal(midRow.register_cash_paid, 1500);
+  assert.equal(midRow.register_bank_paid, 5000);
+  assert.equal(midRow.actual_closing_cash, null);
+
+  // 4. Accountant closes the day with synced figures and physical count -> balanced zero variance.
+  const closed = await call(handle, ctx(`/api/daily_reconciliation/${dayStart.body.id}`, {
+    method: 'PATCH', cookie: accountant,
+    body: {
+      version: dayStart.body.version,
+      cash_received: midRow.register_cash_received,
+      cash_paid: midRow.register_cash_paid,
+      bank_received: midRow.register_bank_received,
+      bank_paid: midRow.register_bank_paid,
+      actual_closing_cash: 12500, // 10000 + 4000 - 1500
+      actual_closing_bank: 23000, // 25000 + 3000 - 5000
+      notes: 'Day closed & verified',
+    },
+  }));
+  assert.equal(closed.status, 200);
+
+  const finalRec = await call(handle, ctx('/api/reconciliation?from=2026-12-02&to=2026-12-02', { cookie: cashier }));
+  assert.equal(finalRec.status, 200);
+  assert.equal(finalRec.body.rows[0].expected_cash, 12500);
+  assert.equal(finalRec.body.rows[0].cash_difference, 0);
+  assert.equal(finalRec.body.rows[0].expected_bank, 23000);
+  assert.equal(finalRec.body.rows[0].bank_difference, 0);
+});
