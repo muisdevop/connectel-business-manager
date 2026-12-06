@@ -23,8 +23,8 @@ const AuthContext = createContext<AuthValue | null>(null);
 
 const EMPTY_META: Meta = {
   payment_methods: [], income_types: [], expense_categories: [], stock_tx_types: [],
-  ledger_entry_types: [], charge_kinds: [], customer_kinds: [], service_ports: [],
-  olt_types: [], olt_ports: [], salary_kinds: [], followup_statuses: [],
+  ledger_entry_types: [], charge_kinds: [], customer_kinds: [], recharge_statuses: [],
+  service_ports: [], olt_types: [], olt_ports: [], distributors: [], salary_kinds: [],
 };
 
 export function AuthProvider({ children }: { children: ReactNode }) {

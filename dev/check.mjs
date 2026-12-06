@@ -47,7 +47,7 @@ async function call(handle, context) {
 }
 const cookiePair = (r) => (r.setCookie ? r.setCookie.split(';')[0] : null);
 const login = async (handle, username, password = PW[username]) => call(handle, ctx('/api/login', { method: 'POST', body: { username, password } }));
-async function authed(handle, username) { const r = await login(handle, username); assert.equal(r.status, 200, `login ${username}`); return cookiePair(r); }
+async function authed(handle, username, password = PW[username]) { const r = await login(handle, username, password); assert.equal(r.status, 200, `login ${username}`); return cookiePair(r); }
 const uuid = () => crypto.randomUUID();
 
 // ---------- Seed fidelity ----------
@@ -593,4 +593,158 @@ test('workflow: expenses, salaries, and Day Start / Daily Cash In / Day Closing 
   assert.equal(finalRec.body.rows[0].cash_difference, 0);
   assert.equal(finalRec.body.rows[0].expected_bank, 23000);
   assert.equal(finalRec.body.rows[0].bank_difference, 0);
+});
+
+test('customers: active/inactive, distributor tag, recharge system, custom ports & removed fields', async () => {
+  const { handle } = await fixture();
+  const admin = await authed(handle, 'admin');
+
+  // Customize Service Ports, OLT Types, OLT Ports & Distributors
+  const optsRes = await call(handle, ctx('/api/settings/customer-options', {
+    method: 'PUT', cookie: admin,
+    body: {
+      service_ports: ['Unassigned', 'Port 1', 'Port 5', 'VLAN-202'],
+      olt_types: ['Unassigned', 'GPON', 'EPON', 'XGPON'],
+      olt_ports: ['Unassigned', 'Port 1', 'OLT2-P4'],
+      distributors: ['Direct ConnecTEL', 'Gulberg Dealer'],
+    },
+  }));
+  assert.equal(optsRes.status, 200);
+  assert.ok(optsRes.body.service_ports.includes('VLAN-202'));
+  assert.ok(optsRes.body.distributors.includes('Gulberg Dealer'));
+
+  const meta = await call(handle, ctx('/api/meta', { cookie: admin }));
+  assert.equal(meta.status, 200);
+  assert.ok(meta.body.service_ports.includes('Port 5'));
+  assert.ok(meta.body.olt_types.includes('XGPON'));
+  assert.equal('followup_statuses' in meta.body, false, 'followup_statuses removed from meta');
+
+  // Create customer with custom port, distributor, recharge advance & active flag
+  const cust = await call(handle, ctx('/api/customers', {
+    method: 'POST', cookie: admin,
+    body: {
+      code: 'C-RCH-1', name: 'Recharge Client', phone: '0321-5550101',
+      customer_kind: 'New', is_active: true, distributor: 'Gulberg Dealer',
+      package_speed: '20 Mbps', package_list_price: 5000, agreed_bill_amount: 5500,
+      installation_date: '2026-12-01', agreed_billing_date: '2026-12-06',
+      recharge_date: '2026-12-04', recharge_status: 'Advance', recharge_days: 2,
+      service_port: 'VLAN-202', router_model: 'Huawei AX3', olt_type: 'XGPON', olt_port: 'OLT2-P4',
+    },
+  }));
+  assert.equal(cust.status, 201);
+  assert.equal(cust.body.is_active, true);
+  assert.equal(cust.body.distributor, 'Gulberg Dealer');
+  assert.equal(cust.body.recharge_status, 'Advance');
+  assert.equal(cust.body.recharge_days, 2);
+  assert.equal(cust.body.service_port, 'VLAN-202');
+
+  // Toggle Inactive & switch recharge to Late
+  const upd = await call(handle, ctx(`/api/customers/${cust.body.id}`, {
+    method: 'PATCH', cookie: admin,
+    body: { version: cust.body.version, is_active: false, recharge_status: 'Late', recharge_days: 4, recharge_date: '2026-12-10' },
+  }));
+  assert.equal(upd.status, 200);
+  assert.equal(upd.body.is_active, false);
+  assert.equal(upd.body.recharge_status, 'Late');
+  assert.equal(upd.body.recharge_days, 4);
+
+  const out = await call(handle, ctx('/api/outstanding', { cookie: admin }));
+  const row = out.body.rows.find((r) => r.customer_id === cust.body.id);
+  assert.equal(row.is_active, false);
+  assert.equal(row.distributor, 'Gulberg Dealer');
+  assert.equal(row.recharge_status, 'Late');
+  assert.equal('followup_status' in row, false, 'followup_status removed from outstanding');
+});
+
+test('employees: extended fields create, update, active/inactive toggle', async () => {
+  const { handle } = await fixture();
+  const accountant = await authed(handle, 'accountant');
+
+  const emp = await call(handle, ctx('/api/employees', {
+    method: 'POST', cookie: accountant,
+    body: {
+      code: 'EMP-10', name: 'Tariq Mahmood', phone: '0301-9988776',
+      role_title: 'Fiber Splicer', monthly_salary: 35000, joining_date: '2026-10-01', is_active: true,
+    },
+  }));
+  assert.equal(emp.status, 201);
+  assert.equal(emp.body.role_title, 'Fiber Splicer');
+  assert.equal(emp.body.monthly_salary, '35000');
+  assert.equal(emp.body.is_active, true);
+
+  const upd = await call(handle, ctx(`/api/employees/${emp.body.id}`, {
+    method: 'PATCH', cookie: accountant,
+    body: { version: emp.body.version, is_active: false, monthly_salary: 38000 },
+  }));
+  assert.equal(upd.status, 200);
+  assert.equal(upd.body.is_active, false);
+  assert.equal(upd.body.monthly_salary, '38000');
+});
+
+test('rbac: permission-driven access ignores hardcoded role names and honors edit_own_only', async () => {
+  const { handle } = await fixture();
+  const admin = await authed(handle, 'admin');
+
+  // Create a 'viewer' labeled user with explicit custom permissions (create/edit customers & ledger, edit anyone's ledger)
+  const customPerms = {
+    ...permissionsFor('viewer'),
+    customers: ['view', 'create', 'edit'],
+    ledger: ['view', 'create', 'edit'],
+    expenses: [],
+    users: [],
+  };
+  const created = await call(handle, ctx('/api/users', {
+    method: 'POST', cookie: admin,
+    body: {
+      username: 'fieldops',
+      password: 'fieldops-secret-12',
+      role: 'custom',
+      display_name: 'Field Ops Lead',
+      permissions: customPerms,
+      edit_own_only: false,
+    },
+  }));
+  assert.equal(created.status, 201);
+  assert.equal(created.body.user.role, 'custom');
+  assert.equal(created.body.user.edit_own_only, false);
+
+  const customCookie = await authed(handle, 'fieldops', 'fieldops-secret-12');
+  const me = await call(handle, ctx('/api/me', { cookie: customCookie }));
+  assert.deepEqual(me.body.permissions.customers, ['view', 'create', 'edit']);
+  assert.deepEqual(me.body.permissions.expenses, []);
+
+  // Allowed by custom permission: create customer & edit another user's ledger entry because edit_own_only=false
+  const newCust = await call(handle, ctx('/api/customers', {
+    method: 'POST', cookie: customCookie,
+    body: { code: 'C-PERM-1', name: 'Perm Client' },
+  }));
+  assert.equal(newCust.status, 201);
+
+  // Admin creates a ledger row, custom user can edit it because edit_own_only=false
+  const adminLed = await call(handle, ctx('/api/ledger', {
+    method: 'POST', cookie: admin, headers: { 'idempotency-key': uuid() },
+    body: { date: '2026-12-06', customer_id: newCust.body.id, entry_type: 'Invoice', charge_kind: 'Monthly Billing', bill_amount: 2000, payment_amount: 0 },
+  }));
+  assert.equal(adminLed.status, 201);
+  const editOther = await call(handle, ctx(`/api/ledger/${adminLed.body.id}`, {
+    method: 'PATCH', cookie: customCookie,
+    body: { version: adminLed.body.version, bill_amount: 2200 },
+  }));
+  assert.equal(editOther.status, 200);
+
+  // Blocked by missing permission: expenses & voiding
+  assert.equal((await call(handle, ctx('/api/expenses', { cookie: customCookie }))).status, 403);
+  assert.equal((await call(handle, ctx(`/api/customers/${newCust.body.id}`, { method: 'DELETE', cookie: customCookie }))).status, 403);
+
+  // Turning edit_own_only=true blocks editing admin's row even with edit permission!
+  const restrict = await call(handle, ctx(`/api/users/${created.body.user.id}`, {
+    method: 'PATCH', cookie: admin,
+    body: { version: created.body.user.version, edit_own_only: true },
+  }));
+  assert.equal(restrict.status, 200);
+  const blockedOther = await call(handle, ctx(`/api/ledger/${adminLed.body.id}`, {
+    method: 'PATCH', cookie: customCookie,
+    body: { version: editOther.body.version, bill_amount: 2500 },
+  }));
+  assert.equal(blockedOther.status, 403);
 });

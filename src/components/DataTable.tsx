@@ -2,8 +2,10 @@ import type { ReactNode } from "react";
 import {
   Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
+import { SortableHead } from "@/components/SortableHead";
 import { StatusBadge } from "@/components/StatusBadge";
 import { amount, formatDate, num, qty } from "@/lib/format";
+import { useSort } from "@/lib/sort";
 import type { ColumnConfig } from "@/lib/resources";
 import type { Row } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -53,23 +55,39 @@ export function DataTable({
   footer?: ReactNode;
   rowClassName?: (row: Row) => string;
 }) {
+  const getters = Object.fromEntries(
+    columns.map((col) => [
+      col.key,
+      (row: Row) => {
+        if (col.type === "ref" && col.refResource) {
+          return refMaps?.[col.refResource]?.get(String(row[col.key] ?? "")) ?? "";
+        }
+        return row[col.key];
+      },
+    ]),
+  );
+  const { sort, onSort, rows: sorted } = useSort(rows, getters);
+
   return (
     <Table>
-      <TableHeader>
+      <TableHeader className="bg-muted/40">
         <TableRow className="hover:bg-transparent">
           {columns.map((column) => (
-            <TableHead
+            <SortableHead
               key={column.key}
-              className={cn(column.align === "right" && "text-right", column.hideOnMobile && "hidden md:table-cell")}
-            >
-              {column.label}
-            </TableHead>
+              label={column.label}
+              sortKey={column.key}
+              sort={sort}
+              onSort={onSort}
+              align={column.align}
+              className={cn(column.hideOnMobile && "hidden md:table-cell")}
+            />
           ))}
           {actions ? <TableHead className="w-px text-right"><span className="sr-only">Actions</span></TableHead> : null}
         </TableRow>
       </TableHeader>
       <TableBody>
-        {rows.map((row) => (
+        {sorted.map((row) => (
           <TableRow key={row.id} className={cn(row.voided && "opacity-55", rowClassName?.(row))}>
             {columns.map((column) => (
               <TableCell

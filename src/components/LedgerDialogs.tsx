@@ -126,7 +126,7 @@ export function QuickPaymentDialog({
         customer_id: customerId,
         entry_type: "Payment",
         charge_kind: chargeKind,
-        due_date: selected?.due_date ?? null,
+        due_date: selected?.agreed_billing_date ?? null,
         bill_amount: 0,
         payment_amount: amt,
         payment_method: paymentMethod,
@@ -183,11 +183,11 @@ export function QuickPaymentDialog({
             {selected ? (
               <p className="text-xs text-muted-foreground">
                 Package: {selected.package_speed || "—"} · Agreed bill: {money(selected.agreed_bill_amount)} ·{" "}
-                <span className={selected.outstanding > 0 ? "font-medium text-amber-600 dark:text-amber-400" : ""}>
-                  Pending: {money(selected.outstanding)}
-                </span>
-                {selected.due_date ? ` · Due ${formatDate(selected.due_date)}` : ""}
-              </p>
+                  <span className={selected.outstanding > 0 ? "font-medium text-amber-600 dark:text-amber-400" : ""}>
+                    Pending: {money(selected.outstanding)}
+                  </span>
+                  {selected.agreed_billing_date ? ` · Billing ${formatDate(selected.agreed_billing_date)}` : ""}
+                </p>
             ) : null}
           </div>
 
@@ -366,7 +366,7 @@ export function LedgerEntryDialog({
     const cid = defaultCust?.id ?? "";
     setCustomerId(cid);
     setDate(todayISO());
-    setDueDate(String(defaultCust?.due_date ?? defaultCust?.agreed_billing_date ?? todayISO()));
+    setDueDate(String(defaultCust?.agreed_billing_date ?? todayISO()));
     setPaymentAmount("");
     setPaymentMethod("Cash");
     setReceivedBy(user?.display_name || user?.username || "");
@@ -453,7 +453,7 @@ export function LedgerEntryDialog({
     setCustomerId(id);
     const c = customerMap.get(id);
     if (!c) return;
-    setDueDate(String(c.due_date ?? c.agreed_billing_date ?? todayISO()));
+    setDueDate(String(c.agreed_billing_date ?? todayISO()));
     setPackageFrom(String(c.package_speed ?? ""));
     if (entryType === "Invoice" && chargeKind === "Monthly Billing") {
       setBillAmount(num(c.agreed_bill_amount) > 0 ? String(c.agreed_bill_amount) : "");
@@ -583,7 +583,7 @@ export function LedgerEntryDialog({
           </div>
 
           <div className="space-y-1.5">
-            <Label htmlFor="le-due">Agreed Billing / Due Date</Label>
+            <Label htmlFor="le-due">Agreed Billing Date</Label>
             <Input id="le-due" type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
           </div>
 

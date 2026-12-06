@@ -27,7 +27,7 @@ export async function loadData(db) {
 }
 
 function gate(user, module) {
-  if (!can(user.role, module, 'view')) throw new AppError('forbidden', 403);
+  if (!can(user, module, 'view')) throw new AppError('forbidden', 403);
 }
 
 function rangeParams(url, fallbackFrom, fallbackTo) {

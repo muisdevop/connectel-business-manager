@@ -1,7 +1,7 @@
 // Shared frontend types. Permissions come from the server (/api/me); the UI never
 // re-derives them. Register rows store money/qty as text, so row values are loose.
 
-export type Role = "admin" | "accountant" | "cashier" | "viewer";
+export type Role = "admin" | "accountant" | "cashier" | "viewer" | "custom";
 export type Action = "view" | "create" | "edit" | "delete";
 export type Module =
   | "dashboard" | "income" | "expenses" | "cashbook" | "ledger" | "customers"
@@ -15,9 +15,12 @@ export interface User {
   username: string;
   display_name: string;
   role: Role;
+  edit_own_only?: boolean;
 }
 
 export interface PublicUser extends User {
+  permissions: Permissions;
+  edit_own_only: boolean;
   is_active: boolean;
   created_at: string;
   version: number;
@@ -32,11 +35,12 @@ export interface Meta {
   ledger_entry_types: string[];
   charge_kinds: string[];
   customer_kinds: string[];
+  recharge_statuses: string[];
   service_ports: string[];
   olt_types: string[];
   olt_ports: string[];
+  distributors: string[];
   salary_kinds: string[];
-  followup_statuses: string[];
 }
 
 // A register/master row as returned by the API (fingerprint stripped server-side).
@@ -116,10 +120,13 @@ export interface Dashboard {
   custom_sales?: CustomSaleRow[];
   customer_counts?: {
     total: number;
+    inactive?: number;
     existing: number;
     new: number;
     shifted: number;
     pending_customers: number;
+    recharge_advance?: number;
+    recharge_late?: number;
   };
   port_summary?: {
     service_ports: Record<string, number>;
@@ -158,6 +165,11 @@ export interface OutstandingRow {
   phone?: string;
   address?: string;
   customer_kind?: string;
+  is_active?: boolean;
+  distributor?: string;
+  recharge_date?: string | null;
+  recharge_status?: string;
+  recharge_days?: number;
   package_speed?: string;
   package_list_price?: number;
   agreed_bill_amount?: number;
@@ -179,10 +191,9 @@ export interface OutstandingRow {
   last_payment_date?: string | null;
   last_payment_method?: string;
   last_received_by?: string;
-  due_date: string | null;
+  due_date?: string | null;
   agreed_billing_date?: string | null;
   installation_date?: string | null;
-  followup_status: string;
 }
 
 export interface OutstandingReport {

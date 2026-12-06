@@ -7,12 +7,17 @@ import { toast } from "sonner";
 import { useAuth } from "@/auth/AuthContext";
 import { api, messageFor, newIdempotencyKey } from "@/lib/api";
 import { formatDate, money, num, todayISO } from "@/lib/format";
+import { canEditRecord } from "@/lib/roles";
+import { Link } from "@/lib/router";
+import { useSort } from "@/lib/sort";
 import type { OutstandingReport, OutstandingRow, PendingDueGroup, Row, User } from "@/lib/types";
 import { PageHeader } from "@/components/PageHeader";
 import { KpiCard } from "@/components/KpiCard";
 import { DateRangeFilter } from "@/components/DateRangeFilter";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { LedgerEntryDialog, QuickPaymentDialog, paymentMethodLabel, type ChargePreset } from "@/components/LedgerDialogs";
+import { RechargeBadge } from "@/components/RechargeDialogs";
+import { SortableHead } from "@/components/SortableHead";
 import { StatusBadge } from "@/components/StatusBadge";
 import { EmptyState, ErrorState, Forbidden, Loading } from "@/components/states";
 import { Badge } from "@/components/ui/badge";
@@ -28,13 +33,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
 
 const ALL = "__all__";
-
-function rowEditable(user: User | null, row: Row, canEdit: boolean): boolean {
-  if (!canEdit || !user || row.voided) return false;
-  if (user.role === "admin" || user.role === "accountant") return true;
-  if (user.role === "cashier") return row.created_by === user.id;
-  return false;
-}
 
 function dueBadge(dueDate: string | null) {
   if (!dueDate) return null;
@@ -192,7 +190,7 @@ export function CustomerLedger() {
         customer_id: b.customer_id,
         entry_type: "Invoice",
         charge_kind: "Monthly Billing",
-        due_date: b.due_date ?? b.agreed_billing_date ?? todayISO(),
+        due_date: b.agreed_billing_date ?? todayISO(),
         bill_amount: b.agreed_bill_amount,
         payment_amount: 0,
         payment_method: "Cash",
@@ -401,65 +399,12 @@ export function CustomerLedger() {
           ) : (
             <div className="space-y-4">
               {filteredByDue.map((group) => (
-                <Card key={group.label} className="gap-0 overflow-hidden py-0">
-                  <CardHeader className="flex flex-row items-center justify-between border-b bg-muted/30 py-3">
-                    <div className="flex items-center gap-2">
-                      <CardTitle className="text-sm font-semibold">
-                        {group.due_date ? `Due: ${formatDate(group.due_date)}` : "No Due Date Set"}
-                      </CardTitle>
-                      {dueBadge(group.due_date)}
-                    </div>
-                    <span className="text-sm font-semibold tabular-nums text-amber-600 dark:text-amber-400">
-                      Pending: {money(group.total)}
-                    </span>
-                  </CardHeader>
-                  <CardContent className="p-0">
-                    <div className="overflow-x-auto">
-                      <Table>
-                        <TableHeader>
-                          <TableRow className="hover:bg-transparent">
-                            <TableHead>Customer</TableHead>
-                            <TableHead className="hidden md:table-cell">Package &amp; Section</TableHead>
-                            <TableHead className="hidden md:table-cell">Installed</TableHead>
-                            <TableHead className="text-right">Billed</TableHead>
-                            <TableHead className="text-right">Received</TableHead>
-                            <TableHead className="text-right">Pending</TableHead>
-                            <TableHead className="hidden sm:table-cell">Status</TableHead>
-                            {canCreate ? <TableHead className="w-px"><span className="sr-only">Actions</span></TableHead> : null}
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {group.rows.map((b) => (
-                            <TableRow key={b.customer_id}>
-                              <TableCell>
-                                <span className="block font-medium">{b.name}</span>
-                                <span className="block text-xs text-muted-foreground">{b.code}{b.phone ? ` · ${b.phone}` : ""}</span>
-                              </TableCell>
-                              <TableCell className="hidden md:table-cell">
-                                <span className="block text-sm">{b.package_speed || "—"}</span>
-                                <StatusBadge value={b.customer_kind || "Existing"} className="mt-0.5 text-[11px]" />
-                              </TableCell>
-                              <TableCell className="hidden whitespace-nowrap text-sm md:table-cell">{formatDate(b.installation_date)}</TableCell>
-                              <TableCell className="text-right tabular-nums">{money(b.bills)}</TableCell>
-                              <TableCell className="text-right tabular-nums text-emerald-600 dark:text-emerald-400">{money(b.payments)}</TableCell>
-                              <TableCell className="text-right font-semibold tabular-nums text-amber-600 dark:text-amber-400">{money(b.outstanding)}</TableCell>
-                              <TableCell className="hidden sm:table-cell">
-                                <StatusBadge value={b.followup_status && b.followup_status !== "Cleared" ? b.followup_status : "Pending"} />
-                              </TableCell>
-                              {canCreate ? (
-                                <TableCell className="text-right">
-                                  <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => openReceivePayment(b.customer_id)}>
-                                    Receive
-                                  </Button>
-                                </TableCell>
-                              ) : null}
-                            </TableRow>
-                          ))}
-                        </TableBody>
-                      </Table>
-                    </div>
-                  </CardContent>
-                </Card>
+                <LedgerPendingGroupCard
+                  key={group.label}
+                  group={group}
+                  canCreate={canCreate}
+                  onReceive={openReceivePayment}
+                />
               ))}
             </div>
           )}
@@ -547,6 +492,90 @@ export function CustomerLedger() {
   );
 }
 
+function LedgerPendingGroupCard({
+  group,
+  canCreate,
+  onReceive,
+}: {
+  group: PendingDueGroup;
+  canCreate: boolean;
+  onReceive: (customerId: string) => void;
+}) {
+  const { sort, onSort, rows } = useSort<OutstandingRow>(group.rows, {
+    name: (b) => b.name,
+    package_speed: (b) => b.package_speed,
+    installation_date: (b) => b.installation_date,
+    bills: (b) => b.bills,
+    payments: (b) => b.payments,
+    outstanding: (b) => b.outstanding,
+    status: (b) => (b.is_active !== false ? 1 : 0),
+  });
+
+  return (
+    <Card className="gap-0 overflow-hidden py-0">
+      <CardHeader className="flex flex-row items-center justify-between border-b bg-muted/30 py-3">
+        <div className="flex items-center gap-2">
+          <CardTitle className="text-sm font-semibold">
+            {group.due_date ? `Billing Date: ${formatDate(group.due_date)}` : "No Billing Date Set"}
+          </CardTitle>
+          {dueBadge(group.due_date)}
+        </div>
+        <span className="text-sm font-semibold tabular-nums text-amber-600 dark:text-amber-400">
+          Pending: {money(group.total)}
+        </span>
+      </CardHeader>
+      <CardContent className="p-0">
+        <div className="overflow-x-auto">
+          <Table>
+            <TableHeader className="bg-muted/40">
+              <TableRow className="hover:bg-transparent">
+                <SortableHead label="Customer" sortKey="name" sort={sort} onSort={onSort} />
+                <SortableHead label="Package & Section" sortKey="package_speed" sort={sort} onSort={onSort} className="hidden md:table-cell" />
+                <SortableHead label="Installed" sortKey="installation_date" sort={sort} onSort={onSort} className="hidden md:table-cell" />
+                <SortableHead label="Billed" sortKey="bills" sort={sort} onSort={onSort} align="right" />
+                <SortableHead label="Received" sortKey="payments" sort={sort} onSort={onSort} align="right" />
+                <SortableHead label="Pending" sortKey="outstanding" sort={sort} onSort={onSort} align="right" />
+                <SortableHead label="Status" sortKey="status" sort={sort} onSort={onSort} className="hidden sm:table-cell" />
+                {canCreate ? <TableHead className="w-px"><span className="sr-only">Actions</span></TableHead> : null}
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map((b) => (
+                <TableRow key={b.customer_id}>
+                  <TableCell>
+                    <Link to={`/customers/${b.customer_id}`} className="block font-medium underline-offset-4 hover:text-primary hover:underline">
+                      {b.name}
+                    </Link>
+                    <span className="block text-xs text-muted-foreground">{b.code}{b.phone ? ` · ${b.phone}` : ""}</span>
+                  </TableCell>
+                  <TableCell className="hidden md:table-cell">
+                    <span className="block text-sm">{b.package_speed || "—"}</span>
+                    <StatusBadge value={b.customer_kind || "Existing"} className="mt-0.5 text-[11px]" />
+                  </TableCell>
+                  <TableCell className="hidden whitespace-nowrap text-sm md:table-cell">{formatDate(b.installation_date)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{money(b.bills)}</TableCell>
+                  <TableCell className="text-right tabular-nums text-emerald-600 dark:text-emerald-400">{money(b.payments)}</TableCell>
+                  <TableCell className="text-right font-semibold tabular-nums text-amber-600 dark:text-amber-400">{money(b.outstanding)}</TableCell>
+                  <TableCell className="hidden sm:table-cell">
+                    <StatusBadge value={b.is_active === false ? "Inactive" : "Pending"} />
+                  </TableCell>
+                  {canCreate ? (
+                    <TableCell className="text-right">
+                      <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => onReceive(b.customer_id)}>
+                        Receive
+                      </Button>
+                    </TableCell>
+                  ) : null}
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
 function CustomerSectionTable({
   rows,
   loading,
@@ -570,13 +599,24 @@ function CustomerSectionTable({
   onAddCharge: (b: OutstandingRow) => void;
   onReceive: (b: OutstandingRow) => void;
 }) {
+  const { sort, onSort, rows: sorted } = useSort(rows, {
+    name: (b) => b.name,
+    package_speed: (b) => b.package_speed,
+    installation_date: (b) => b.agreed_billing_date ?? b.installation_date,
+    agreed_bill_amount: (b) => b.agreed_bill_amount ?? 0,
+    bills: (b) => b.bills,
+    payments: (b) => b.payments,
+    last_received_by: (b) => b.last_received_by,
+    outstanding: (b) => b.outstanding,
+  });
+
   return (
     <Card className="gap-0 overflow-hidden py-0 shadow-xs">
       {loading ? (
         <Loading />
       ) : error ? (
         <ErrorState message={error} onRetry={onRetry} />
-      ) : rows.length === 0 ? (
+      ) : sorted.length === 0 ? (
         <EmptyState
           title={`No ${mode === "old" ? "existing" : mode} customers found`}
           description="Customers matching this section will appear here."
@@ -586,32 +626,40 @@ function CustomerSectionTable({
           <Table>
             <TableHeader className="bg-muted/40">
               <TableRow className="hover:bg-transparent">
-                <TableHead>Customer</TableHead>
-                <TableHead className="hidden md:table-cell">Package</TableHead>
-                <TableHead className="hidden md:table-cell">Installed / Due</TableHead>
+                <SortableHead label="Customer" sortKey="name" sort={sort} onSort={onSort} />
+                <SortableHead label="Package" sortKey="package_speed" sort={sort} onSort={onSort} className="hidden md:table-cell" />
+                <SortableHead label="Installed / Billing" sortKey="installation_date" sort={sort} onSort={onSort} className="hidden md:table-cell" />
                 {mode === "new" ? <TableHead>Wire / Router</TableHead> : null}
                 {mode === "shifted" ? <TableHead>Shift Work Details</TableHead> : null}
-                {mode === "old" ? <TableHead className="text-right">Agreed Bill</TableHead> : null}
-                <TableHead className="text-right">Billed</TableHead>
-                <TableHead className="text-right">Received</TableHead>
-                <TableHead className="hidden md:table-cell">Via &amp; By</TableHead>
-                <TableHead className="text-right">Pending</TableHead>
+                {mode === "old" ? <SortableHead label="Agreed Bill" sortKey="agreed_bill_amount" sort={sort} onSort={onSort} align="right" /> : null}
+                <SortableHead label="Billed" sortKey="bills" sort={sort} onSort={onSort} align="right" />
+                <SortableHead label="Received" sortKey="payments" sort={sort} onSort={onSort} align="right" />
+                <SortableHead label="Via & By" sortKey="last_received_by" sort={sort} onSort={onSort} className="hidden md:table-cell" />
+                <SortableHead label="Pending" sortKey="outstanding" sort={sort} onSort={onSort} align="right" />
                 {canCreate ? <TableHead className="w-px text-right"><span className="sr-only">Actions</span></TableHead> : null}
               </TableRow>
             </TableHeader>
             <TableBody>
-              {rows.map((b) => (
-                <TableRow key={b.customer_id}>
+              {sorted.map((b) => (
+                <TableRow key={b.customer_id} className={cn(b.is_active === false && "opacity-65")}>
                   <TableCell className="align-top">
-                    <span className="block font-medium">{b.name}</span>
+                    <Link to={`/customers/${b.customer_id}`} className="block font-medium underline-offset-4 hover:text-primary hover:underline">
+                      {b.name}
+                    </Link>
                     <span className="block text-xs text-muted-foreground">{b.code}{b.phone ? ` · ${b.phone}` : ""}</span>
+                    {b.is_active === false ? <StatusBadge value="Inactive" className="mt-1 text-[10px]" /> : null}
                   </TableCell>
                   <TableCell className="hidden align-top md:table-cell">
                     <span>{b.package_speed || "—"}</span>
+                    {b.recharge_date ? (
+                      <div className="mt-1">
+                        <RechargeBadge date={b.recharge_date} status={b.recharge_status} days={b.recharge_days} compact />
+                      </div>
+                    ) : null}
                   </TableCell>
                   <TableCell className="hidden whitespace-nowrap align-top text-xs md:table-cell">
                     <span className="block">Inst: {formatDate(b.installation_date)}</span>
-                    <span className="block text-muted-foreground">Due: {formatDate(b.due_date)}</span>
+                    <span className="block text-muted-foreground">Billing: {formatDate(b.agreed_billing_date)}</span>
                   </TableCell>
                   {mode === "new" ? (
                     <TableCell className="align-top text-xs">
@@ -719,6 +767,16 @@ function LedgerTransactionCard({
   onEdit: (r: Row) => void;
   onVoid: (r: Row) => void;
 }) {
+  const { sort, onSort, rows: sorted } = useSort(rows, {
+    date: (r) => r.date,
+    customer: (r) => customerMap.get(String(r.customer_id ?? ""))?.name ?? "",
+    charge_kind: (r) => `${String(r.entry_type ?? "")} ${String(r.charge_kind ?? "")}`,
+    bill_amount: (r) => num(r.bill_amount),
+    payment_amount: (r) => num(r.payment_amount),
+    received_by: (r) => r.received_by || r.payment_method,
+    due_date: (r) => r.due_date,
+  });
+
   return (
     <Card className="gap-0 overflow-hidden py-0 shadow-xs">
       <CardHeader className="border-b bg-muted/35 py-3">
@@ -726,28 +784,28 @@ function LedgerTransactionCard({
         {description ? <CardDescription className="text-xs">{description}</CardDescription> : null}
       </CardHeader>
       <CardContent className="p-0">
-        {rows.length === 0 ? (
+        {sorted.length === 0 ? (
           <p className="py-8 text-center text-sm text-muted-foreground">No matching ledger entries.</p>
         ) : (
           <div className="overflow-x-auto">
             <Table>
               <TableHeader className="bg-muted/25">
                 <TableRow className="hover:bg-transparent">
-                  <TableHead>Date</TableHead>
-                  <TableHead>Customer</TableHead>
-                  <TableHead>Type / Charge</TableHead>
+                  <SortableHead label="Date" sortKey="date" sort={sort} onSort={onSort} />
+                  <SortableHead label="Customer" sortKey="customer" sort={sort} onSort={onSort} />
+                  <SortableHead label="Type / Charge" sortKey="charge_kind" sort={sort} onSort={onSort} />
                   <TableHead className="hidden md:table-cell">Details</TableHead>
-                  <TableHead className="text-right">Bill (Rs)</TableHead>
-                  <TableHead className="text-right">Received (Rs)</TableHead>
-                  <TableHead className="hidden md:table-cell">Method &amp; By</TableHead>
-                  <TableHead className="hidden sm:table-cell">Due</TableHead>
+                  <SortableHead label="Bill (Rs)" sortKey="bill_amount" sort={sort} onSort={onSort} align="right" />
+                  <SortableHead label="Received (Rs)" sortKey="payment_amount" sort={sort} onSort={onSort} align="right" />
+                  <SortableHead label="Method & By" sortKey="received_by" sort={sort} onSort={onSort} className="hidden md:table-cell" />
+                  <SortableHead label="Billing Date" sortKey="due_date" sort={sort} onSort={onSort} className="hidden sm:table-cell" />
                   {(canEdit || canDelete) ? <TableHead className="w-px"><span className="sr-only">Actions</span></TableHead> : null}
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {rows.map((r) => {
+                {sorted.map((r) => {
                   const cust = customerMap.get(String(r.customer_id ?? ""));
-                  const editable = rowEditable(user, r, canEdit);
+                  const editable = canEditRecord(user, r, canEdit);
                   const voidable = canDelete && !r.voided;
                   const wc = num(r.wire_charge);
                   const rc = num(r.router_charge);
@@ -757,9 +815,13 @@ function LedgerTransactionCard({
                     <TableRow key={r.id} className={cn(Boolean(r.voided) && "opacity-55")}>
                       <TableCell className="whitespace-nowrap align-top text-sm">{formatDate(r.date)}</TableCell>
                       <TableCell className="align-top">
-                        <span className="block font-medium">
-                          {cust ? `${String(cust.name)}${cust.voided ? " (Voided)" : ""}` : "Customer"}
-                        </span>
+                        {r.customer_id ? (
+                          <Link to={`/customers/${String(r.customer_id)}`} className="block font-medium underline-offset-4 hover:text-primary hover:underline">
+                            {cust ? `${String(cust.name)}${cust.voided ? " (Voided)" : ""}` : "Customer"}
+                          </Link>
+                        ) : (
+                          <span className="block font-medium">{cust ? `${String(cust.name)}${cust.voided ? " (Voided)" : ""}` : "Customer"}</span>
+                        )}
                         <span className="block text-xs text-muted-foreground">{String(cust?.code ?? "")}</span>
                       </TableCell>
                       <TableCell className="align-top">

@@ -121,12 +121,14 @@ export const api = {
   reconciliation: (from: string, to: string) => request<ReconciliationReport>(`/api/reconciliation${qs({ from, to })}`),
   audit: (limit = 100) => request<AuditReport>(`/api/audit${qs({ limit })}`),
 
-  listUsers: () => request<{ users: PublicUser[]; roles: string[] }>("/api/users"),
-  createUser: (body: { username: string; password: string; role: string; display_name?: string }) =>
+  listUsers: () => request<{ users: PublicUser[]; roles: string[]; templates: Record<string, Permissions> }>("/api/users"),
+  createUser: (body: { username: string; password: string; role: string; display_name?: string; permissions?: Permissions; edit_own_only?: boolean }) =>
     request<{ user: PublicUser }>("/api/users", { method: "POST", body }),
-  updateUser: (id: string, body: { version: number; role?: string; is_active?: boolean; display_name?: string; password?: string }) =>
+  updateUser: (id: string, body: { version: number; role?: string; is_active?: boolean; display_name?: string; password?: string; permissions?: Permissions; edit_own_only?: boolean }) =>
     request<{ user: PublicUser }>(`/api/users/${id}`, { method: "PATCH", body }),
   deactivateUser: (id: string) => request<{ user: PublicUser }>(`/api/users/${id}`, { method: "DELETE" }),
+  updateCustomerOptions: (body: { service_ports?: string[]; olt_types?: string[]; olt_ports?: string[]; distributors?: string[] }) =>
+    request<Meta>("/api/settings/customer-options", { method: "PUT", body }),
 };
 
 const MESSAGES: Record<string, string> = {

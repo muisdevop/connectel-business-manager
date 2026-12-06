@@ -32,6 +32,7 @@ function Brand({ compact }: { compact?: boolean }) {
 
 function activeNavLabel(path: string, permissions: ReturnType<typeof useAuth>["permissions"]): string {
   const resolved = path === "/" ? firstAccessibleRoute(permissions) : path;
+  if (resolved.startsWith("/customers/")) return "Customer Profile";
   for (const g of NAV) {
     for (const item of g.items) {
       if (item.path === resolved) return item.label;
@@ -93,7 +94,7 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
           <div key={group.label} className="space-y-1">
             <p className="px-2.5 text-[11px] font-semibold tracking-wider text-muted-foreground/85 uppercase">{group.label}</p>
             {items.map((item) => {
-              const isActive = active === item.path;
+              const isActive = active === item.path || (item.path === "/customers" && active.startsWith("/customers/"));
               const Icon = item.icon;
               return (
                 <Link

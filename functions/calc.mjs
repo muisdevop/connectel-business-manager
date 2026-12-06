@@ -35,6 +35,11 @@ export function customerBalances(ledgerRows, customers) {
       phone: c.phone ?? '',
       address: c.address ?? '',
       customer_kind: c.customer_kind ?? 'Existing',
+      is_active: c.is_active !== false,
+      distributor: c.distributor ?? '',
+      recharge_date: c.recharge_date ?? null,
+      recharge_status: c.recharge_status || 'On Time',
+      recharge_days: Number(c.recharge_days) || 0,
       package_speed: c.package_speed ?? '',
       package_list_price: num(c.package_list_price),
       agreed_bill_amount: num(c.agreed_bill_amount),
@@ -56,24 +61,24 @@ export function customerBalances(ledgerRows, customers) {
       last_payment_date: latestPay?.date ?? null,
       last_payment_method: latestPay?.payment_method ?? '',
       last_received_by: latestPay?.received_by ?? '',
-      due_date: c.due_date ?? c.agreed_billing_date ?? null,
       agreed_billing_date: c.agreed_billing_date ?? null,
+      due_date: c.agreed_billing_date ?? null,
       installation_date: c.installation_date ?? null,
-      followup_status: c.followup_status ?? '',
     };
   });
 }
 
-// Outstanding balances grouped by due date for the pendings board.
+// Outstanding balances grouped by agreed billing date for the pendings board.
 export function pendingsByDueDate(ledgerRows, customers) {
   const rows = customerBalances(ledgerRows, customers)
     .filter((r) => r.outstanding > 0)
-    .sort((a, b) => String(a.due_date ?? '9999').localeCompare(String(b.due_date ?? '9999'))
+    .sort((a, b) => String(a.agreed_billing_date ?? '9999').localeCompare(String(b.agreed_billing_date ?? '9999'))
       || b.outstanding - a.outstanding);
   const groups = new Map();
   for (const row of rows) {
-    const key = row.due_date || 'No due date';
-    if (!groups.has(key)) groups.set(key, { due_date: row.due_date, label: key, rows: [], total: 0 });
+    const billingDate = row.agreed_billing_date ?? null;
+    const key = billingDate || 'No billing date';
+    if (!groups.has(key)) groups.set(key, { due_date: billingDate, label: key, rows: [], total: 0 });
     const g = groups.get(key);
     g.rows.push(row);
     g.total = round2(g.total + row.outstanding);
@@ -228,9 +233,9 @@ export function dashboard(data, month) {
   const pendings = pendingsByDueDate(data.ledger, data.customers);
   const migrations = migrationImpact(data.ledger, from, to, data.customers);
   const customSales = customSalesList(data.customers);
-  const activeCustomers = active(data.customers);
-  const received = round2(
-    sum(income, 'service_amount') + sum(income, 'other_amount'));
+  const allActiveCustomers = active(data.customers);
+  const enabledCustomers = allActiveCustomers.filter((c) => c.is_active !== false);
+  const received = round2(sum(income, 'service_amount') + sum(income, 'other_amount'));
   const incomeAmount = (r) => num(r.service_amount) + num(r.other_amount);
   const cash_received_mtd = round2(income
     .filter((r) => (r.payment_method || 'Cash') === 'Cash')
@@ -254,7 +259,7 @@ export function dashboard(data, month) {
 
   const service_ports = {};
   const olt_types = {};
-  for (const c of activeCustomers) {
+  for (const c of enabledCustomers) {
     const sp = c.service_port || 'Unassigned';
     service_ports[sp] = (service_ports[sp] ?? 0) + 1;
     const olt = c.olt_type || 'Unassigned';
@@ -286,11 +291,14 @@ export function dashboard(data, month) {
     custom_sale_uplift: round2(customSales.reduce((acc, r) => acc + r.uplift, 0)),
     custom_sales: customSales,
     customer_counts: {
-      total: activeCustomers.length,
-      existing: activeCustomers.filter((c) => (c.customer_kind || 'Existing') === 'Existing').length,
-      new: activeCustomers.filter((c) => c.customer_kind === 'New').length,
-      shifted: activeCustomers.filter((c) => c.customer_kind === 'Shifted').length,
+      total: enabledCustomers.length,
+      inactive: allActiveCustomers.length - enabledCustomers.length,
+      existing: enabledCustomers.filter((c) => (c.customer_kind || 'Existing') === 'Existing').length,
+      new: enabledCustomers.filter((c) => c.customer_kind === 'New').length,
+      shifted: enabledCustomers.filter((c) => c.customer_kind === 'Shifted').length,
       pending_customers: pendings.rows.length,
+      recharge_advance: enabledCustomers.filter((c) => c.recharge_status === 'Advance').length,
+      recharge_late: enabledCustomers.filter((c) => c.recharge_status === 'Late').length,
     },
     port_summary: { service_ports, olt_types },
     pendings_by_due: pendings.by_due.slice(0, 50),

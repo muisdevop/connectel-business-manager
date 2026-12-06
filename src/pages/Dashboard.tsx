@@ -125,7 +125,7 @@ export function Dashboard() {
               value={String(counts?.total ?? 0)}
               icon={Contact}
               loading={loading}
-              hint={`Existing ${counts?.existing ?? 0} · New ${counts?.new ?? 0} · Shifted ${counts?.shifted ?? 0}`}
+              hint={`Existing ${counts?.existing ?? 0} · New ${counts?.new ?? 0} · Shifted ${counts?.shifted ?? 0}${(counts?.inactive ?? 0) > 0 ? ` · ${counts?.inactive} inactive` : ""}`}
             />
             <KpiCard
               label="Cash Received (MTD)"
@@ -168,7 +168,7 @@ export function Dashboard() {
                 <div>
                   <CardTitle className="text-base">Pendings (Date by Date)</CardTitle>
                   <CardDescription>
-                    Customers with payable / remaining bills grouped by agreed due date.
+                    Customers with payable / remaining bills grouped by agreed billing date.
                   </CardDescription>
                 </div>
                 <div className="flex shrink-0 gap-2 text-xs font-medium">
@@ -183,7 +183,7 @@ export function Dashboard() {
                   <div key={group.label} className="rounded-lg border border-border/80 bg-muted/20 p-3">
                     <div className="mb-2 flex items-center justify-between gap-2 text-sm">
                       <div className="flex items-center gap-2">
-                        <span className="font-semibold">{group.due_date ? formatDate(group.due_date) : group.label}</span>
+                        <span className="font-semibold">{group.due_date ? formatDate(group.due_date) : "No Billing Date"}</span>
                         {dueBadge(group.due_date)}
                       </div>
                       <span className="font-semibold tabular-nums text-amber-600 dark:text-amber-400">{money(group.total)}</span>
@@ -192,7 +192,9 @@ export function Dashboard() {
                       {group.rows.slice(0, 5).map((row) => (
                         <div key={row.customer_id} className="flex items-center justify-between gap-2 text-xs">
                           <span className="min-w-0 truncate text-muted-foreground">
-                            <span className="font-medium text-foreground">{row.name}</span>
+                            <Link to={`/customers/${row.customer_id}`} className="font-medium text-foreground underline-offset-4 hover:text-primary hover:underline">
+                              {row.name}
+                            </Link>
                             {row.package_speed ? ` · ${row.package_speed}` : ""}
                             {row.customer_kind && row.customer_kind !== "Existing" ? ` (${row.customer_kind})` : ""}
                           </span>
@@ -235,7 +237,9 @@ export function Dashboard() {
                         <div key={row.id} className="flex items-start justify-between gap-2 py-2.5 text-sm first:pt-0">
                           <div className="min-w-0">
                             <p className="truncate font-medium">
-                              {row.customer_name || row.customer_code || "Customer"}{" "}
+                              <Link to={`/customers/${row.customer_id}`} className="underline-offset-4 hover:text-primary hover:underline">
+                                {row.customer_name || row.customer_code || "Customer"}
+                              </Link>{" "}
                               <span className="font-normal text-muted-foreground">
                                 ({row.package_from || "?"} → {row.package_to || "?"})
                               </span>
@@ -286,7 +290,10 @@ export function Dashboard() {
                         <div key={row.customer_id} className="flex items-center justify-between gap-2 py-2.5 text-sm first:pt-0">
                           <div className="min-w-0">
                             <p className="truncate font-medium">
-                              {row.name} <span className="text-xs font-normal text-muted-foreground">({row.code})</span>
+                              <Link to={`/customers/${row.customer_id}`} className="underline-offset-4 hover:text-primary hover:underline">
+                                {row.name}
+                              </Link>{" "}
+                              <span className="text-xs font-normal text-muted-foreground">({row.code})</span>
                             </p>
                             <p className="text-xs text-muted-foreground">
                               {row.package_speed || "Custom"} · List {money(row.package_list_price)} → Sold {money(row.agreed_bill_amount)}

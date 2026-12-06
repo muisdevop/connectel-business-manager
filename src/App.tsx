@@ -9,10 +9,12 @@ import { Toaster } from "@/components/ui/sonner";
 import { Login } from "@/pages/Login";
 import { Dashboard } from "@/pages/Dashboard";
 import { Customers } from "@/pages/Customers";
+import { CustomerProfile } from "@/pages/CustomerProfile";
 import { CustomerLedger } from "@/pages/CustomerLedger";
 import { Income } from "@/pages/Income";
 import { Expenses } from "@/pages/Expenses";
 import { Salaries } from "@/pages/Salaries";
+import { Employees } from "@/pages/Employees";
 import { Reconciliation } from "@/pages/Reconciliation";
 import { Users } from "@/pages/Users";
 import { ComingSoon } from "@/pages/ComingSoon";
@@ -25,6 +27,9 @@ function Page({ path }: { path: string }) {
     const info = COMING_SOON_BY_PATH[resolved];
     return <ComingSoon title={info.title} description={info.description} />;
   }
+  if (resolved.startsWith("/customers/") && resolved.length > "/customers/".length) {
+    return <CustomerProfile customerId={resolved.slice("/customers/".length)} />;
+  }
   switch (resolved) {
     case "/dashboard": return <Dashboard />;
     case "/customers": return <Customers />;
@@ -32,6 +37,7 @@ function Page({ path }: { path: string }) {
     case "/income": return <Income />;
     case "/expenses": return <Expenses />;
     case "/salaries": return <Salaries />;
+    case "/employees": return <Employees />;
     case "/reconciliation": return <Reconciliation />;
     case "/users": return <Users />;
     default: return <NotFound />;

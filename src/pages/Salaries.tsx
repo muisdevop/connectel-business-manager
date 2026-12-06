@@ -9,6 +9,7 @@ import { DateRangeFilter } from "@/components/DateRangeFilter";
 import { KpiCard } from "@/components/KpiCard";
 import { PageHeader } from "@/components/PageHeader";
 import { ResourceFormDialog } from "@/components/ResourceFormDialog";
+import { SortableHead } from "@/components/SortableHead";
 import { StatusBadge } from "@/components/StatusBadge";
 import { EmptyState, ErrorState, Forbidden, Loading } from "@/components/states";
 import { Badge } from "@/components/ui/badge";
@@ -21,11 +22,13 @@ import {
 } from "@/components/ui/table";
 import { api, messageFor } from "@/lib/api";
 import { amount, formatDate, num } from "@/lib/format";
+import { canEditRecord } from "@/lib/roles";
+import { useSort } from "@/lib/sort";
 import { cn } from "@/lib/utils";
 import type { Row } from "@/lib/types";
 
 export function Salaries() {
-  const { can, meta } = useAuth();
+  const { user, can, meta } = useAuth();
   const allowed = can("salaries", "view");
   const canCreate = can("salaries", "create");
   const canEdit = can("salaries", "edit");
@@ -106,6 +109,16 @@ export function Salaries() {
 
     return { count: active.length, total, monthly, advance, cash, bank };
   }, [filtered]);
+
+  const { sort, onSort, rows: sortedRows } = useSort(filtered, {
+    payment_date: (r) => r.payment_date,
+    employee_name: (r) => r.employee_name,
+    kind: (r) => r.kind,
+    period: (r) => r.period,
+    payment_method: (r) => r.payment_method,
+    paid_by: (r) => r.paid_by,
+    amount_paid: (r) => num(r.amount_paid),
+  });
 
   if (!allowed) return <Forbidden section="salaries" />;
 
@@ -227,7 +240,7 @@ export function Salaries() {
         <Loading label="Loading salaries…" />
       ) : error ? (
         <ErrorState message={error} onRetry={() => void load()} />
-      ) : filtered.length === 0 ? (
+      ) : sortedRows.length === 0 ? (
         <Card className="shadow-xs">
           <EmptyState
             title="No salary payments found"
@@ -246,18 +259,18 @@ export function Salaries() {
           <Table>
             <TableHeader className="bg-muted/40">
               <TableRow className="hover:bg-transparent">
-                <TableHead>Payment Date</TableHead>
-                <TableHead>Staff / Employee</TableHead>
-                <TableHead>Kind</TableHead>
-                <TableHead>Period</TableHead>
-                <TableHead>Method</TableHead>
-                <TableHead className="hidden lg:table-cell">Paid By</TableHead>
-                <TableHead className="text-right">Amount Paid</TableHead>
+                <SortableHead label="Payment Date" sortKey="payment_date" sort={sort} onSort={onSort} />
+                <SortableHead label="Staff / Employee" sortKey="employee_name" sort={sort} onSort={onSort} />
+                <SortableHead label="Kind" sortKey="kind" sort={sort} onSort={onSort} />
+                <SortableHead label="Period" sortKey="period" sort={sort} onSort={onSort} />
+                <SortableHead label="Method" sortKey="payment_method" sort={sort} onSort={onSort} />
+                <SortableHead label="Paid By" sortKey="paid_by" sort={sort} onSort={onSort} className="hidden lg:table-cell" />
+                <SortableHead label="Amount Paid" sortKey="amount_paid" sort={sort} onSort={onSort} align="right" />
                 {(canEdit || canVoid) ? <TableHead className="w-px text-right"><span className="sr-only">Actions</span></TableHead> : null}
               </TableRow>
             </TableHeader>
             <TableBody>
-              {filtered.map((row) => (
+              {sortedRows.map((row) => (
                 <TableRow key={row.id} className={cn(row.voided && "opacity-55")}>
                   <TableCell className="whitespace-nowrap text-sm">{formatDate(row.payment_date)}</TableCell>
                   <TableCell>
@@ -272,8 +285,8 @@ export function Salaries() {
                     <StatusBadge value={String(row.kind ?? "Monthly Salary")} />
                     {row.voided ? <StatusBadge value="voided" className="ml-1.5" /> : null}
                   </TableCell>
-                  <TableCell className="text-sm text-muted-foreground">
-                    {row.period ? String(row.period) : "—"}
+                  <TableCell className="whitespace-nowrap text-sm text-muted-foreground">
+                    {row.period ? formatDate(row.period) : "—"}
                   </TableCell>
                   <TableCell>
                     <Badge
@@ -297,7 +310,7 @@ export function Salaries() {
                   {(canEdit || canVoid) ? (
                     <TableCell className="text-right">
                       <div className="inline-flex items-center gap-1">
-                        {canEdit && !row.voided ? (
+                        {canEditRecord(user, row, canEdit) ? (
                           <Button
                             variant="ghost"
                             size="icon-xs"

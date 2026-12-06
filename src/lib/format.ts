@@ -31,11 +31,11 @@ export function qty(value: unknown): string {
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-// ISO 'YYYY-MM-DD' -> '02 Nov 2026'. Pass-through for anything unexpected.
+// Pak style date formatting: ISO 'YYYY-MM-DD' -> 'DD-MM-YYYY'. Pass-through for anything unexpected.
 export function formatDate(iso: unknown): string {
   if (typeof iso !== "string" || !/^\d{4}-\d{2}-\d{2}/.test(iso)) return iso ? String(iso) : "—";
-  const [y, m, d] = iso.slice(0, 10).split("-").map(Number);
-  return `${String(d).padStart(2, "0")} ${MONTHS[m - 1]} ${y}`;
+  const [y, m, d] = iso.slice(0, 10).split("-");
+  return `${d}-${m}-${y}`;
 }
 
 // 'YYYY-MM' -> 'Nov 2026'.
@@ -45,7 +45,17 @@ export function formatMonth(month: unknown): string {
   return `${MONTHS[m - 1]} ${y}`;
 }
 
-// Full ISO timestamp -> '02 Nov 2026, 14:30'.
+// Signed day difference (toISO - fromISO).
+export function daysBetween(fromISO: unknown, toISO: unknown): number | null {
+  if (typeof fromISO !== "string" || typeof toISO !== "string") return null;
+  if (!/^\d{4}-\d{2}-\d{2}/.test(fromISO) || !/^\d{4}-\d{2}-\d{2}/.test(toISO)) return null;
+  const a = Date.parse(`${fromISO.slice(0, 10)}T00:00:00Z`);
+  const b = Date.parse(`${toISO.slice(0, 10)}T00:00:00Z`);
+  if (Number.isNaN(a) || Number.isNaN(b)) return null;
+  return Math.round((b - a) / 86_400_000);
+}
+
+// Full ISO timestamp -> '06-12-2026, 22:45'.
 export function formatDateTime(iso: unknown): string {
   if (typeof iso !== "string") return "—";
   const d = new Date(iso);
@@ -72,11 +82,12 @@ export function relativeTime(iso: unknown): string {
 }
 
 export function todayISO(): string {
-  return new Date().toISOString().slice(0, 10);
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
 export function currentMonth(): string {
-  return new Date().toISOString().slice(0, 7);
+  return todayISO().slice(0, 7);
 }
 
 export function monthStart(month: string): string {

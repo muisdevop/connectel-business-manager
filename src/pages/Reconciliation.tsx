@@ -10,6 +10,7 @@ import { DateRangeFilter } from "@/components/DateRangeFilter";
 import { KpiCard } from "@/components/KpiCard";
 import { PageHeader } from "@/components/PageHeader";
 import { ResourceFormDialog } from "@/components/ResourceFormDialog";
+import { SortableHead } from "@/components/SortableHead";
 import { StatusBadge } from "@/components/StatusBadge";
 import { EmptyState, ErrorState, Forbidden, Loading } from "@/components/states";
 import { Badge } from "@/components/ui/badge";
@@ -26,6 +27,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api, messageFor } from "@/lib/api";
 import { amount, currentMonth, formatDate, monthEnd, monthStart, num } from "@/lib/format";
+import { useSort } from "@/lib/sort";
 import { cn } from "@/lib/utils";
 import type { ReconciliationRow, Row } from "@/lib/types";
 
@@ -241,6 +243,40 @@ export function Reconciliation() {
     const closedCount = days.filter((d) => d.actual_closing_cash != null || d.actual_closing_bank != null).length;
     return { totalCashIn, totalBankIn, totalPaidOut, closedCount };
   }, [days]);
+
+  const inSort = useSort(dayIncomeRows, {
+    customer_name: (r) => String(r.customer_name || r.notes || r.income_type || ""),
+    payment_method: (r) => r.payment_method,
+    received_by: (r) => r.received_by,
+    amount: (r) => num(r.service_amount) + num(r.other_amount),
+  });
+  const outSort = useSort(dayOutRows, {
+    title: (r) => r.title,
+    method: (r) => r.method,
+    by: (r) => r.by,
+    amount: (r) => r.amount,
+  });
+  const historyRows = useMemo(() => [...days].reverse(), [days]);
+  const historySort = useSort(historyRows, {
+    date: (d) => d.date,
+    opening_cash: (d) => d.opening_cash,
+    cash_received: (d) => d.cash_received,
+    cash_paid: (d) => d.cash_paid,
+    expected_cash: (d) => d.expected_cash,
+    actual_closing_cash: (d) => d.actual_closing_cash,
+    cash_difference: (d) => d.cash_difference,
+    bank_received: (d) => d.bank_received,
+    checked_by: (d) => d.checked_by,
+  });
+  const snapSort = useSort(snapshots, {
+    date: (r) => r.date,
+    opening_cash: (r) => num(r.opening_cash),
+    cash_received: (r) => num(r.cash_received),
+    cash_paid: (r) => num(r.cash_paid),
+    actual_closing_cash: (r) => r.actual_closing_cash == null ? null : num(r.actual_closing_cash),
+    actual_closing_bank: (r) => r.actual_closing_bank == null ? null : num(r.actual_closing_bank),
+    checked_by: (r) => r.checked_by,
+  });
 
   if (!allowed) return <Forbidden section="day start & closing" />;
 
@@ -569,14 +605,14 @@ export function Reconciliation() {
                   <Table>
                     <TableHeader className="bg-muted/40">
                       <TableRow className="hover:bg-transparent">
-                        <TableHead>Customer / Source</TableHead>
-                        <TableHead>Method</TableHead>
-                        <TableHead className="hidden sm:table-cell">Collected By</TableHead>
-                        <TableHead className="text-right">Amount</TableHead>
+                        <SortableHead label="Customer / Source" sortKey="customer_name" sort={inSort.sort} onSort={inSort.onSort} />
+                        <SortableHead label="Method" sortKey="payment_method" sort={inSort.sort} onSort={inSort.onSort} />
+                        <SortableHead label="Collected By" sortKey="received_by" sort={inSort.sort} onSort={inSort.onSort} className="hidden sm:table-cell" />
+                        <SortableHead label="Amount" sortKey="amount" sort={inSort.sort} onSort={inSort.onSort} align="right" />
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {dayIncomeRows.map((row) => {
+                      {inSort.rows.map((row) => {
                         const rowTotal = num(row.service_amount) + num(row.other_amount);
                         return (
                           <TableRow key={row.id}>
@@ -590,7 +626,7 @@ export function Reconciliation() {
                               </Badge>
                             </TableCell>
                             <TableCell className="hidden text-xs text-muted-foreground sm:table-cell">
-                              {String(row.collected_by || "—")}
+                              {String(row.received_by || "—")}
                             </TableCell>
                             <TableCell className="text-right font-semibold text-emerald-600 tabular-nums dark:text-emerald-400">
                               +{amount(rowTotal)}
@@ -622,14 +658,14 @@ export function Reconciliation() {
                   <Table>
                     <TableHeader className="bg-muted/40">
                       <TableRow className="hover:bg-transparent">
-                        <TableHead>Description / Staff</TableHead>
-                        <TableHead>Method</TableHead>
-                        <TableHead className="hidden sm:table-cell">By</TableHead>
-                        <TableHead className="text-right">Amount</TableHead>
+                        <SortableHead label="Description / Staff" sortKey="title" sort={outSort.sort} onSort={outSort.onSort} />
+                        <SortableHead label="Method" sortKey="method" sort={outSort.sort} onSort={outSort.onSort} />
+                        <SortableHead label="By" sortKey="by" sort={outSort.sort} onSort={outSort.onSort} className="hidden sm:table-cell" />
+                        <SortableHead label="Amount" sortKey="amount" sort={outSort.sort} onSort={outSort.onSort} align="right" />
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {dayOutRows.map((item) => (
+                      {outSort.rows.map((item) => (
                         <TableRow key={item.id}>
                           <TableCell>
                             <p className="truncate font-medium">{item.title}</p>
@@ -667,20 +703,20 @@ export function Reconciliation() {
                 <Table>
                   <TableHeader className="bg-muted/40">
                     <TableRow className="hover:bg-transparent">
-                      <TableHead>Date</TableHead>
-                      <TableHead className="text-right">Open Cash</TableHead>
-                      <TableHead className="text-right">Cash In</TableHead>
-                      <TableHead className="text-right">Cash Out</TableHead>
-                      <TableHead className="text-right">Exp. Cash</TableHead>
-                      <TableHead className="text-right">Actual Cash</TableHead>
-                      <TableHead className="text-right">Cash Diff</TableHead>
-                      <TableHead className="hidden text-right lg:table-cell">Bank In / Out</TableHead>
-                      <TableHead className="hidden md:table-cell">Checked By</TableHead>
+                      <SortableHead label="Date" sortKey="date" sort={historySort.sort} onSort={historySort.onSort} />
+                      <SortableHead label="Open Cash" sortKey="opening_cash" sort={historySort.sort} onSort={historySort.onSort} align="right" />
+                      <SortableHead label="Cash In" sortKey="cash_received" sort={historySort.sort} onSort={historySort.onSort} align="right" />
+                      <SortableHead label="Cash Out" sortKey="cash_paid" sort={historySort.sort} onSort={historySort.onSort} align="right" />
+                      <SortableHead label="Exp. Cash" sortKey="expected_cash" sort={historySort.sort} onSort={historySort.onSort} align="right" />
+                      <SortableHead label="Actual Cash" sortKey="actual_closing_cash" sort={historySort.sort} onSort={historySort.onSort} align="right" />
+                      <SortableHead label="Cash Diff" sortKey="cash_difference" sort={historySort.sort} onSort={historySort.onSort} align="right" />
+                      <SortableHead label="Bank In / Out" sortKey="bank_received" sort={historySort.sort} onSort={historySort.onSort} align="right" className="hidden lg:table-cell" />
+                      <SortableHead label="Checked By" sortKey="checked_by" sort={historySort.sort} onSort={historySort.onSort} className="hidden md:table-cell" />
                       <TableHead className="w-px text-right"><span className="sr-only">Action</span></TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {[...days].reverse().map((d) => (
+                    {historySort.rows.map((d) => (
                       <TableRow
                         key={d.date}
                         className={cn(d.date === selectedDate && "bg-primary/5")}
@@ -783,19 +819,19 @@ export function Reconciliation() {
                 <Table>
                   <TableHeader className="bg-muted/40">
                     <TableRow className="hover:bg-transparent">
-                      <TableHead>Date</TableHead>
-                      <TableHead className="text-right">Open Cash</TableHead>
-                      <TableHead className="text-right">Cash In</TableHead>
-                      <TableHead className="text-right">Cash Out</TableHead>
-                      <TableHead className="text-right">Actual Cash</TableHead>
-                      <TableHead className="hidden text-right md:table-cell">Actual Bank</TableHead>
-                      <TableHead className="hidden lg:table-cell">Checked By</TableHead>
+                      <SortableHead label="Date" sortKey="date" sort={snapSort.sort} onSort={snapSort.onSort} />
+                      <SortableHead label="Open Cash" sortKey="opening_cash" sort={snapSort.sort} onSort={snapSort.onSort} align="right" />
+                      <SortableHead label="Cash In" sortKey="cash_received" sort={snapSort.sort} onSort={snapSort.onSort} align="right" />
+                      <SortableHead label="Cash Out" sortKey="cash_paid" sort={snapSort.sort} onSort={snapSort.onSort} align="right" />
+                      <SortableHead label="Actual Cash" sortKey="actual_closing_cash" sort={snapSort.sort} onSort={snapSort.onSort} align="right" />
+                      <SortableHead label="Actual Bank" sortKey="actual_closing_bank" sort={snapSort.sort} onSort={snapSort.onSort} align="right" className="hidden md:table-cell" />
+                      <SortableHead label="Checked By" sortKey="checked_by" sort={snapSort.sort} onSort={snapSort.onSort} className="hidden lg:table-cell" />
                       <TableHead className="hidden xl:table-cell">Notes</TableHead>
                       {(canEdit || canVoid) ? <TableHead className="w-px text-right"><span className="sr-only">Actions</span></TableHead> : null}
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {snapshots.map((row) => (
+                    {snapSort.rows.map((row) => (
                       <TableRow key={row.id} className={cn(row.voided && "opacity-55")}>
                         <TableCell className="font-medium whitespace-nowrap">
                           {formatDate(row.date)}

@@ -1,7 +1,10 @@
-// Admin-only user management. Password fields are never returned. Accounts are
-// soft-deactivated (is_active=false) to preserve audit references; no hard delete.
+// User and granular permission administration. Password fields are never returned.
+// Accounts are soft-deactivated (is_active=false) to preserve audit references.
 import { AppError, errorJson, json, readJson, rows } from './http.mjs';
-import { can, isRole, ROLES } from './rbac.mjs';
+import {
+  can, isRole, isValidUserRole, normalizePermissions, permissionsFor,
+  resolveEditOwnOnly, resolvePermissions, ROLES, USER_ROLE_LABELS,
+} from './rbac.mjs';
 import { hashPassword } from './passwords.mjs';
 import { consume } from './limiter.mjs';
 
@@ -28,13 +31,20 @@ function displayName(raw, fallback) {
 
 function publicUser(row) {
   return {
-    id: row.id, username: row.username, display_name: row.display_name, role: row.role,
-    is_active: row.is_active, created_at: row.created_at, version: row.version,
+    id: row.id,
+    username: row.username,
+    display_name: row.display_name,
+    role: row.role,
+    permissions: resolvePermissions(row),
+    edit_own_only: resolveEditOwnOnly(row),
+    is_active: row.is_active,
+    created_at: row.created_at,
+    version: row.version,
   };
 }
 
 function gate(user, action) {
-  if (!can(user.role, 'users', action)) throw new AppError('forbidden', 403);
+  if (!can(user, 'users', action)) throw new AppError('forbidden', 403);
 }
 
 async function loadUserRow(db, id) {
@@ -47,7 +57,8 @@ export async function listUsers(ctx) {
   gate(user, 'view');
   const all = rows(await db.from('users').select('*').limit(1000));
   all.sort((a, b) => String(a.username).localeCompare(String(b.username)));
-  return json({ users: all.map(publicUser), roles: ROLES });
+  const templates = Object.fromEntries(ROLES.map((r) => [r, permissionsFor(r)]));
+  return json({ users: all.map(publicUser), roles: USER_ROLE_LABELS, templates });
 }
 
 export async function createUser(ctx) {
@@ -56,8 +67,20 @@ export async function createUser(ctx) {
   const body = await readJson(request);
   const username = canonicalUsername(body?.username);
   const password = boundedPassword(body?.password);
-  if (!isRole(body?.role)) throw new AppError('invalid_role', 400);
+  const role = body?.role ?? (body?.permissions ? 'custom' : '');
+  if (!isValidUserRole(role)) throw new AppError('invalid_role', 400);
   const display = displayName(body?.display_name, username);
+
+  let perms;
+  if (body?.permissions !== undefined) {
+    perms = normalizePermissions(body.permissions);
+    if (!perms) throw new AppError('invalid_input', 400);
+  } else {
+    perms = permissionsFor(role);
+  }
+  const editOwnOnly = typeof body?.edit_own_only === 'boolean'
+    ? body.edit_own_only
+    : role === 'cashier';
 
   const limit = await consume(db, 'register', username);
   if (!limit.allowed) return errorJson('rate_limited', 429, { 'retry-after': String(Math.max(1, Math.ceil(limit.retryAfterMs / 1000))) });
@@ -69,7 +92,7 @@ export async function createUser(ctx) {
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
   const created = rows(await db.from('users').insertIfAbsent({
-    id, username, display_name: display, role: body.role,
+    id, username, display_name: display, role, permissions: perms, edit_own_only: editOwnOnly,
     password_salt: derived.salt, password_hash: derived.hash, password_iterations: derived.iterations,
     is_active: true, created_at: now, updated_at: now, version: 1,
   }, { onConflict: 'username' }).select('*'));
@@ -93,9 +116,25 @@ export async function updateUser(ctx, id) {
 
   const patch = { updated_at: new Date().toISOString(), version: version + 1 };
   if (body.role !== undefined) {
-    if (!isRole(body.role)) throw new AppError('invalid_role', 400);
+    if (!isValidUserRole(body.role)) throw new AppError('invalid_role', 400);
     if (id === user.id && body.role !== target.role) throw new AppError('cannot_modify_self', 403);
     patch.role = body.role;
+    if (body.permissions === undefined && isRole(body.role)) {
+      patch.permissions = permissionsFor(body.role);
+      if (body.edit_own_only === undefined) patch.edit_own_only = body.role === 'cashier';
+    }
+  }
+  if (body.permissions !== undefined) {
+    const perms = normalizePermissions(body.permissions);
+    if (!perms) throw new AppError('invalid_input', 400);
+    if (id === user.id && (!perms.users.includes('view') || !perms.users.includes('edit'))) {
+      throw new AppError('cannot_modify_self', 403);
+    }
+    patch.permissions = perms;
+  }
+  if (body.edit_own_only !== undefined) {
+    if (typeof body.edit_own_only !== 'boolean') throw new AppError('invalid_input', 400);
+    patch.edit_own_only = body.edit_own_only;
   }
   if (body.is_active !== undefined) {
     if (typeof body.is_active !== 'boolean') throw new AppError('invalid_input', 400);

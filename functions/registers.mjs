@@ -113,7 +113,7 @@ async function syncIncomeFromLedger(db, user, ledgerRow) {
 }
 
 function requireAction(user, spec, action) {
-  if (!can(user.role, spec.module, action)) throw new AppError('forbidden', 403);
+  if (!can(user, spec.module, action)) throw new AppError('forbidden', 403);
 }
 
 async function list(ctx, resource) {
@@ -121,7 +121,7 @@ async function list(ctx, resource) {
   const spec = RESOURCES[resource];
   requireAction(user, spec, 'view');
   const all = await fetchAll(db, spec.table);
-  const includeVoided = url.searchParams.get('include_voided') === 'true' && can(user.role, spec.module, 'delete');
+  const includeVoided = url.searchParams.get('include_voided') === 'true' && can(user, spec.module, 'delete');
   let out = all.filter((r) => (includeVoided ? true : !r.voided));
   const df = dateFieldOf(spec);
   const from = url.searchParams.get('from');

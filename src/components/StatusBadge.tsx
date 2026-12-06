@@ -16,6 +16,11 @@ const TONES: Record<string, string> = {
   "NEGATIVE STOCK": "bg-destructive/12 text-destructive border-destructive/25",
   voided: "bg-destructive/12 text-destructive border-destructive/25",
   // neutral categories
+  Active: "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/20",
+  Inactive: "bg-secondary text-muted-foreground border-border",
+  "On Time": "bg-sky-500/12 text-sky-700 dark:text-sky-400 border-sky-500/20",
+  Late: "bg-rose-500/12 text-rose-700 dark:text-rose-400 border-rose-500/20",
+  Recharge: "bg-teal-500/12 text-teal-700 dark:text-teal-400 border-teal-500/20",
   Invoice: "bg-indigo-500/12 text-indigo-700 dark:text-indigo-400 border-indigo-500/20",
   Payment: "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/20",
   Existing: "bg-secondary text-secondary-foreground border-border",
@@ -48,6 +53,7 @@ const ROLE_TONES: Record<string, string> = {
   admin: "bg-violet-500/12 text-violet-700 dark:text-violet-400 border-violet-500/20",
   accountant: "bg-sky-500/12 text-sky-700 dark:text-sky-400 border-sky-500/20",
   cashier: "bg-amber-500/12 text-amber-700 dark:text-amber-400 border-amber-500/20",
+  custom: "bg-teal-500/12 text-teal-700 dark:text-teal-400 border-teal-500/20",
   viewer: "bg-secondary text-secondary-foreground border-border",
 };
 

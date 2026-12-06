@@ -1,18 +1,24 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Loader2, MoreHorizontal, Pencil, Plus, RefreshCw, Shield, Trash2, TriangleAlert, UserCheck, UserX } from "lucide-react";
+import {
+  Check, Loader2, MoreHorizontal, Pencil, Plus, RefreshCw, Shield,
+  Trash2, TriangleAlert, UserCheck, UserX,
+} from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/auth/AuthContext";
 import { api, ApiError, messageFor } from "@/lib/api";
 import { formatDate } from "@/lib/format";
-import { roleLabel, ROLE_DESCRIPTIONS } from "@/lib/roles";
-import type { PublicUser, Role } from "@/lib/types";
+import { MODULE_LABELS, roleLabel, ROLE_DESCRIPTIONS, summarizePermissions } from "@/lib/roles";
+import { useSort } from "@/lib/sort";
+import type { Action, Module, Permissions, PublicUser, Role } from "@/lib/types";
 import { PageHeader } from "@/components/PageHeader";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { SortableHead } from "@/components/SortableHead";
 import { RoleBadge } from "@/components/StatusBadge";
 import { ErrorState, Forbidden, Loading } from "@/components/states";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -27,9 +33,25 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { cn } from "@/lib/utils";
 
 const USERNAME_RE = /^[a-z][a-z0-9_]{2,31}$/;
+const ACTIONS: Action[] = ["view", "create", "edit", "delete"];
+
+function emptyPermissions(): Permissions {
+  const out = {} as Permissions;
+  for (const m of MODULE_LABELS) out[m.module] = [];
+  return out;
+}
+
+function clonePermissions(src?: Permissions): Permissions {
+  const out = emptyPermissions();
+  if (!src) return out;
+  for (const m of MODULE_LABELS) {
+    out[m.module] = [...(src[m.module] ?? [])];
+  }
+  return out;
+}
 
 export function Users() {
-  const { user: current, can } = useAuth();
+  const { user: current, can, refresh } = useAuth();
   const allowed = can("users", "view");
   const canCreate = can("users", "create");
   const canEdit = can("users", "edit");
@@ -37,6 +59,7 @@ export function Users() {
 
   const [users, setUsers] = useState<PublicUser[]>([]);
   const [roles, setRoles] = useState<string[]>([]);
+  const [templates, setTemplates] = useState<Record<string, Permissions>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -54,6 +77,7 @@ export function Users() {
       const data = await api.listUsers();
       setUsers(data.users);
       setRoles(data.roles);
+      setTemplates(data.templates ?? {});
     } catch (err) {
       setError(messageFor(err));
     } finally {
@@ -62,6 +86,14 @@ export function Users() {
   }, [allowed]);
 
   useEffect(() => { void load(); }, [load]);
+
+  const { sort, onSort, rows: sortedUsers } = useSort(users, {
+    username: (u) => u.display_name || u.username,
+    role: (u) => roleLabel(u.role),
+    access: (u) => summarizePermissions(u.permissions, u.edit_own_only),
+    status: (u) => (u.is_active ? 1 : 0),
+    created_at: (u) => u.created_at,
+  });
 
   if (!allowed) return <Forbidden section="User Management" />;
 
@@ -96,8 +128,8 @@ export function Users() {
   return (
     <div className="space-y-5">
       <PageHeader
-        title="Users"
-        description="Manage accounts and roles. Deactivation is soft — audit references are preserved."
+        title="Users & Permissions (RBAC)"
+        description="Assign per-user module & action permissions (View, Create, Edit, Delete) or load from presets. Changes enforce directly on API and UI."
         actions={
           <>
             <Button variant="outline" size="icon" onClick={() => void load()} aria-label="Refresh" title="Refresh"><RefreshCw /></Button>
@@ -114,61 +146,67 @@ export function Users() {
         ) : users.length === 0 ? (
           <p className="py-12 text-center text-sm text-muted-foreground">No users yet.</p>
         ) : (
-          <Table>
-            <TableHeader className="bg-muted/40">
-              <TableRow className="hover:bg-transparent">
-                <TableHead>User</TableHead>
-                <TableHead>Role</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead className="hidden md:table-cell">Created</TableHead>
-                {canEdit || canDelete ? <TableHead className="w-px"><span className="sr-only">Actions</span></TableHead> : null}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {users.map((u) => {
-                const self = u.id === current?.id;
-                return (
-                  <TableRow key={u.id} className={cn(!u.is_active && "opacity-60")}>
-                    <TableCell>
-                      <span className="block font-medium">{u.display_name || u.username}{self ? <span className="ml-1.5 text-xs text-muted-foreground">(you)</span> : null}</span>
-                      <span className="block text-xs text-muted-foreground">@{u.username}</span>
-                    </TableCell>
-                    <TableCell><RoleBadge role={u.role} label={roleLabel(u.role)} /></TableCell>
-                    <TableCell>
-                      <Badge variant="outline" className={cn("font-medium", u.is_active
-                        ? "border-emerald-500/20 bg-emerald-500/12 text-emerald-700 dark:text-emerald-400"
-                        : "border-border bg-secondary text-secondary-foreground")}>
-                        {u.is_active ? "Active" : "Inactive"}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="hidden whitespace-nowrap text-muted-foreground md:table-cell">{formatDate(u.created_at)}</TableCell>
-                    {canEdit || canDelete ? (
-                      <TableCell className="text-right">
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <Button variant="ghost" size="icon-sm" aria-label={`Actions for ${u.username}`}><MoreHorizontal /></Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end">
-                            {canEdit ? <DropdownMenuItem onClick={() => openEdit(u)}><Pencil /> Edit</DropdownMenuItem> : null}
-                            {canDelete && u.is_active && !self ? (
-                              <DropdownMenuItem variant="destructive" onClick={() => setDeactivateTarget(u)}><UserX /> Deactivate</DropdownMenuItem>
-                            ) : null}
-                            {canEdit && !u.is_active ? (
-                              <DropdownMenuItem onClick={() => void reactivate(u)}><UserCheck /> Reactivate</DropdownMenuItem>
-                            ) : null}
-                          </DropdownMenuContent>
-                        </DropdownMenu>
+          <div className="overflow-x-auto">
+            <Table>
+              <TableHeader className="bg-muted/40">
+                <TableRow className="hover:bg-transparent">
+                  <SortableHead label="User" sortKey="username" sort={sort} onSort={onSort} />
+                  <SortableHead label="Preset / Label" sortKey="role" sort={sort} onSort={onSort} />
+                  <SortableHead label="Effective Permissions" sortKey="access" sort={sort} onSort={onSort} className="hidden md:table-cell" />
+                  <SortableHead label="Status" sortKey="status" sort={sort} onSort={onSort} />
+                  <SortableHead label="Created" sortKey="created_at" sort={sort} onSort={onSort} className="hidden lg:table-cell" />
+                  {canEdit || canDelete ? <TableHead className="w-px"><span className="sr-only">Actions</span></TableHead> : null}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {sortedUsers.map((u) => {
+                  const self = u.id === current?.id;
+                  return (
+                    <TableRow key={u.id} className={cn(!u.is_active && "opacity-60")}>
+                      <TableCell>
+                        <span className="block font-medium">{u.display_name || u.username}{self ? <span className="ml-1.5 text-xs text-muted-foreground">(you)</span> : null}</span>
+                        <span className="block text-xs text-muted-foreground">@{u.username}</span>
                       </TableCell>
-                    ) : null}
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
+                      <TableCell><RoleBadge role={u.role} label={roleLabel(u.role)} /></TableCell>
+                      <TableCell className="hidden text-xs text-muted-foreground md:table-cell">
+                        {summarizePermissions(u.permissions, u.edit_own_only)}
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant="outline" className={cn("font-medium", u.is_active
+                          ? "border-emerald-500/20 bg-emerald-500/12 text-emerald-700 dark:text-emerald-400"
+                          : "border-border bg-secondary text-secondary-foreground")}>
+                          {u.is_active ? "Active" : "Inactive"}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="hidden whitespace-nowrap text-muted-foreground lg:table-cell">{formatDate(u.created_at)}</TableCell>
+                      {canEdit || canDelete ? (
+                        <TableCell className="text-right">
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button variant="ghost" size="icon-sm" aria-label={`Actions for ${u.username}`}><MoreHorizontal /></Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end">
+                              {canEdit ? <DropdownMenuItem onClick={() => openEdit(u)}><Pencil /> Edit user &amp; permissions</DropdownMenuItem> : null}
+                              {canDelete && u.is_active && !self ? (
+                                <DropdownMenuItem variant="destructive" onClick={() => setDeactivateTarget(u)}><UserX /> Deactivate</DropdownMenuItem>
+                              ) : null}
+                              {canEdit && !u.is_active ? (
+                                <DropdownMenuItem onClick={() => void reactivate(u)}><UserCheck /> Reactivate</DropdownMenuItem>
+                              ) : null}
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        </TableCell>
+                      ) : null}
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </div>
         )}
       </Card>
 
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {roles.map((r) => (
           <div key={r} className="rounded-lg border bg-card p-3">
             <div className="flex items-center gap-2">
@@ -187,8 +225,12 @@ export function Users() {
           mode={dialogMode}
           target={target}
           roles={roles}
+          templates={templates}
           currentUserId={current?.id ?? ""}
-          onSaved={() => void load()}
+          onSaved={async () => {
+            await load();
+            await refresh();
+          }}
           onStale={() => void load()}
         />
       ) : null}
@@ -203,7 +245,7 @@ export function Users() {
         onConfirm={confirmDeactivate}
       />
 
-      {current?.role === "admin" ? (
+      {canDelete ? (
         <Card className="border-destructive/30">
           <CardHeader className="pb-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -227,7 +269,7 @@ export function Users() {
         </Card>
       ) : null}
 
-      {current?.role === "admin" ? (
+      {canDelete ? (
         <ClearDatabaseDialog open={clearOpen} onOpenChange={setClearOpen} />
       ) : null}
     </div>
@@ -301,13 +343,14 @@ function ClearDatabaseDialog({ open, onOpenChange }: { open: boolean; onOpenChan
 }
 
 function UserDialog({
-  open, onOpenChange, mode, target, roles, currentUserId, onSaved, onStale,
+  open, onOpenChange, mode, target, roles, templates, currentUserId, onSaved, onStale,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   mode: "create" | "edit";
   target: PublicUser | null;
   roles: string[];
+  templates: Record<string, Permissions>;
   currentUserId: string;
   onSaved: () => void;
   onStale: () => void;
@@ -315,6 +358,8 @@ function UserDialog({
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [role, setRole] = useState<string>("viewer");
+  const [perms, setPerms] = useState<Permissions>(emptyPermissions);
+  const [editOwnOnly, setEditOwnOnly] = useState(false);
   const [password, setPassword] = useState("");
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [banner, setBanner] = useState<string | null>(null);
@@ -330,13 +375,56 @@ function UserDialog({
       setUsername(target.username);
       setDisplayName(target.display_name ?? "");
       setRole(target.role);
+      setPerms(clonePermissions(target.permissions));
+      setEditOwnOnly(Boolean(target.edit_own_only));
     } else {
+      const def = roles.includes("viewer") ? "viewer" : roles[0] ?? "viewer";
       setUsername("");
       setDisplayName("");
-      setRole(roles.includes("viewer") ? "viewer" : roles[0] ?? "viewer");
+      setRole(def);
+      setPerms(clonePermissions(templates[def]));
+      setEditOwnOnly(def === "cashier");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, mode, target?.id]);
+
+  function applyPreset(nextRole: string) {
+    setRole(nextRole);
+    setErrors((p) => ({ ...p, role: "" }));
+    if (templates[nextRole]) {
+      setPerms(clonePermissions(templates[nextRole]));
+      setEditOwnOnly(nextRole === "cashier");
+    }
+  }
+
+  function togglePerm(mod: Module, action: Action) {
+    if (self && mod === "users" && (action === "view" || action === "edit")) return;
+    setPerms((prev) => {
+      const curr = new Set(prev[mod] ?? []);
+      if (curr.has(action)) {
+        curr.delete(action);
+        // Removing view removes dependent write actions for clarity
+        if (action === "view") {
+          curr.delete("create");
+          curr.delete("edit");
+          curr.delete("delete");
+        }
+      } else {
+        curr.add(action);
+        if (action !== "view") curr.add("view");
+      }
+      return { ...prev, [mod]: ACTIONS.filter((a) => curr.has(a)) };
+    });
+    if (!self) setRole("custom");
+  }
+
+  function setModuleLevel(mod: Module, level: "none" | "view" | "edit" | "all") {
+    if (self && mod === "users" && (level === "none" || level === "view")) return;
+    const nextActs: Action[] =
+      level === "none" ? [] : level === "view" ? ["view"] : level === "edit" ? ["view", "create", "edit"] : [...ACTIONS];
+    setPerms((prev) => ({ ...prev, [mod]: nextActs }));
+    if (!self) setRole("custom");
+  }
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
@@ -345,7 +433,7 @@ function UserDialog({
       const name = username.trim().toLowerCase();
       if (!USERNAME_RE.test(name)) next.username = "3–32 chars: lowercase letters, digits, underscore; start with a letter.";
       if (password.length < 12) next.password = "At least 12 characters.";
-      if (!roles.includes(role)) next.role = "Choose a role.";
+      if (!roles.includes(role)) next.role = "Choose a preset or custom.";
     } else if (password && password.length < 12) {
       next.password = "At least 12 characters (or leave blank to keep current).";
     }
@@ -356,16 +444,33 @@ function UserDialog({
     setBanner(null);
     try {
       if (mode === "create") {
-        await api.createUser({ username: username.trim().toLowerCase(), password, role, display_name: displayName.trim() || undefined });
-        toast.success("User created.");
+        await api.createUser({
+          username: username.trim().toLowerCase(),
+          password,
+          role,
+          display_name: displayName.trim() || undefined,
+          permissions: perms,
+          edit_own_only: editOwnOnly,
+        });
+        toast.success("User created with custom permissions.");
       } else if (target) {
-        const body: { version: number; role?: string; display_name?: string; password?: string } = {
-          version: target.version, display_name: displayName.trim(),
+        const body: {
+          version: number;
+          role?: string;
+          display_name?: string;
+          password?: string;
+          permissions?: Permissions;
+          edit_own_only?: boolean;
+        } = {
+          version: target.version,
+          display_name: displayName.trim(),
+          permissions: perms,
+          edit_own_only: editOwnOnly,
         };
         if (!self) body.role = role;
         if (password) body.password = password;
         await api.updateUser(target.id, body);
-        toast.success("User updated.");
+        toast.success("User & permissions updated.");
       }
       onSaved();
       onOpenChange(false);
@@ -386,52 +491,114 @@ function UserDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!pending) onOpenChange(next); }}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
-          <DialogTitle>{mode === "create" ? "Add user" : `Edit ${target?.username ?? "user"}`}</DialogTitle>
+          <DialogTitle>{mode === "create" ? "Add user & configure permissions" : `Edit ${target?.username ?? "user"}`}</DialogTitle>
           <DialogDescription>
-            {mode === "create" ? "Create an account and assign a role. They sign in with this username and password." : "Update the role, name or password. Role changes are blocked on your own account."}
+            Pick a preset to pre-fill defaults or customize exact module permissions individually.
           </DialogDescription>
         </DialogHeader>
 
         {banner ? <Alert variant="destructive"><AlertDescription>{banner}</AlertDescription></Alert> : null}
 
         <form className="space-y-4" onSubmit={handleSubmit}>
-          {mode === "create" ? (
+          <div className="grid gap-4 sm:grid-cols-2">
+            {mode === "create" ? (
+              <div className="space-y-1.5">
+                <Label htmlFor="u-username">Username<span className="text-destructive">*</span></Label>
+                <Input id="u-username" value={username} autoComplete="off" aria-invalid={Boolean(errors.username)}
+                  onChange={(e) => { setUsername(e.target.value); setErrors((p) => ({ ...p, username: "" })); }} />
+                {errors.username ? <p className="text-xs text-destructive">{errors.username}</p> : <p className="text-xs text-muted-foreground">Lowercase letters, digits, underscore.</p>}
+              </div>
+            ) : null}
+
             <div className="space-y-1.5">
-              <Label htmlFor="u-username">Username<span className="text-destructive">*</span></Label>
-              <Input id="u-username" value={username} autoComplete="off" aria-invalid={Boolean(errors.username)}
-                onChange={(e) => { setUsername(e.target.value); setErrors((p) => ({ ...p, username: "" })); }} />
-              {errors.username ? <p className="text-xs text-destructive">{errors.username}</p> : <p className="text-xs text-muted-foreground">Lowercase letters, digits, underscore. Cannot be changed later.</p>}
+              <Label htmlFor="u-display">Display name</Label>
+              <Input id="u-display" value={displayName} aria-invalid={Boolean(errors.display_name)}
+                onChange={(e) => { setDisplayName(e.target.value); setErrors((p) => ({ ...p, display_name: "" })); }} />
+              {errors.display_name ? <p className="text-xs text-destructive">{errors.display_name}</p> : null}
             </div>
-          ) : null}
 
-          <div className="space-y-1.5">
-            <Label htmlFor="u-display">Display name</Label>
-            <Input id="u-display" value={displayName} aria-invalid={Boolean(errors.display_name)}
-              onChange={(e) => { setDisplayName(e.target.value); setErrors((p) => ({ ...p, display_name: "" })); }} />
-            {errors.display_name ? <p className="text-xs text-destructive">{errors.display_name}</p> : null}
+            <div className="space-y-1.5">
+              <Label htmlFor="u-role">Permission Preset / Label</Label>
+              <Select value={role} onValueChange={applyPreset} disabled={self}>
+                <SelectTrigger id="u-role" className="w-full" aria-invalid={Boolean(errors.role)}><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {roles.map((r) => <SelectItem key={r} value={r}>{roleLabel(r)}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              {self ? <p className="text-xs text-muted-foreground">Cannot change your own label.</p> : null}
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="u-password">{mode === "create" ? <>Password<span className="text-destructive">*</span></> : "Reset password"}</Label>
+              <Input id="u-password" type="password" value={password} autoComplete="new-password" aria-invalid={Boolean(errors.password)}
+                placeholder={mode === "edit" ? "Leave blank to keep current" : "At least 12 characters"}
+                onChange={(e) => { setPassword(e.target.value); setErrors((p) => ({ ...p, password: "" })); }} />
+              {errors.password ? <p className="text-xs text-destructive">{errors.password}</p> : null}
+            </div>
           </div>
 
-          <div className="space-y-1.5">
-            <Label htmlFor="u-role">Role<span className="text-destructive">*</span></Label>
-            <Select value={role} onValueChange={(v) => { setRole(v); setErrors((p) => ({ ...p, role: "" })); }} disabled={self}>
-              <SelectTrigger id="u-role" className="w-full" aria-invalid={Boolean(errors.role)}><SelectValue /></SelectTrigger>
-              <SelectContent>
-                {roles.map((r) => <SelectItem key={r} value={r}>{roleLabel(r)}</SelectItem>)}
-              </SelectContent>
-            </Select>
-            {errors.role ? <p className="text-xs text-destructive">{errors.role}</p>
-              : self ? <p className="text-xs text-muted-foreground">You can't change your own role.</p>
-              : <p className="text-xs text-muted-foreground">{ROLE_DESCRIPTIONS[role as Role]}</p>}
-          </div>
+          <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border bg-muted/20 px-3 py-2.5 text-sm">
+            <Checkbox checked={editOwnOnly} onCheckedChange={(v) => setEditOwnOnly(Boolean(v))} />
+            <div>
+              <p className="font-medium">Restrict editing to own created entries only</p>
+              <p className="text-xs text-muted-foreground">When checked, this user can only edit rows they entered themselves.</p>
+            </div>
+          </label>
 
-          <div className="space-y-1.5">
-            <Label htmlFor="u-password">{mode === "create" ? <>Password<span className="text-destructive">*</span></> : "Reset password"}</Label>
-            <Input id="u-password" type="password" value={password} autoComplete="new-password" aria-invalid={Boolean(errors.password)}
-              placeholder={mode === "edit" ? "Leave blank to keep current" : "At least 12 characters"}
-              onChange={(e) => { setPassword(e.target.value); setErrors((p) => ({ ...p, password: "" })); }} />
-            {errors.password ? <p className="text-xs text-destructive">{errors.password}</p> : null}
+          <div className="space-y-2 rounded-lg border">
+            <div className="flex items-center justify-between border-b bg-muted/35 px-3 py-2">
+              <span className="text-xs font-semibold tracking-wider text-muted-foreground uppercase">Module Permissions Matrix</span>
+              <span className="text-xs text-muted-foreground">{summarizePermissions(perms, editOwnOnly)}</span>
+            </div>
+            <div className="max-h-72 overflow-y-auto">
+              <Table>
+                <TableHeader className="bg-muted/25">
+                  <TableRow className="hover:bg-transparent">
+                    <TableHead>Module</TableHead>
+                    <TableHead className="text-center">View</TableHead>
+                    <TableHead className="text-center">Create</TableHead>
+                    <TableHead className="text-center">Edit</TableHead>
+                    <TableHead className="text-center">Delete / Void</TableHead>
+                    <TableHead className="text-right">Quick</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {MODULE_LABELS.map(({ module: mod, label }) => {
+                    const acts = perms[mod] ?? [];
+                    const lockSelfUsers = self && mod === "users";
+                    return (
+                      <TableRow key={mod}>
+                        <TableCell className="py-1.5 text-sm font-medium">{label}</TableCell>
+                        {ACTIONS.map((action) => {
+                          const disabled = lockSelfUsers && (action === "view" || action === "edit");
+                          return (
+                            <TableCell key={action} className="py-1.5 text-center">
+                              <Checkbox
+                                checked={acts.includes(action)}
+                                disabled={disabled}
+                                aria-label={`${label} ${action}`}
+                                onCheckedChange={() => togglePerm(mod, action)}
+                              />
+                            </TableCell>
+                          );
+                        })}
+                        <TableCell className="py-1.5 text-right">
+                          <div className="inline-flex gap-1">
+                            <Button type="button" variant="ghost" size="xs" disabled={lockSelfUsers} onClick={() => setModuleLevel(mod, "none")}>None</Button>
+                            <Button type="button" variant="ghost" size="xs" disabled={lockSelfUsers} onClick={() => setModuleLevel(mod, "edit")}>Edit</Button>
+                            <Button type="button" variant="ghost" size="xs" onClick={() => setModuleLevel(mod, "all")}>
+                              {acts.length === 4 ? <Check className="size-3 text-primary" /> : "All"}
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </div>
           </div>
 
           <DialogFooter>

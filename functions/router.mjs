@@ -1,12 +1,15 @@
-// Application router: application-owned auth + server-enforced RBAC + dispatch.
+// Application router: application-owned auth + permission-based RBAC + dispatch.
 // Identity comes only from this app's session validation (DB session digest) — never
 // ctx.user, platform identity, Host headers, or a browser-supplied owner/role.
 import { AppError, applicationPath, errorJson, json, readJson, requireTrustedOrigin, rows } from './http.mjs';
 import { hashPassword, verifyPassword, verifyPasswordAgainstDummy } from './passwords.mjs';
 import { SESSION_TTL_MS, clearSessionCookie, createSession, revokeSession, sessionCookie, validateSession } from './sessions.mjs';
 import { consume } from './limiter.mjs';
-import { permissionsFor, can } from './rbac.mjs';
-import { RESOURCE_NAMES, meta } from './domain.mjs';
+import { can, resolveEditOwnOnly, resolvePermissions } from './rbac.mjs';
+import {
+  cleanOptionList, DEFAULT_DISTRIBUTORS, DEFAULT_OLT_PORTS, DEFAULT_OLT_TYPES,
+  DEFAULT_SERVICE_PORTS, RESOURCE_NAMES, meta,
+} from './domain.mjs';
 import { resourceRoute } from './registers.mjs';
 import { dashboardReport, pnlReport, outstandingReport, stockReport, salaryLiabilitiesReport, reconciliationReport, auditReport } from './reports.mjs';
 import { listUsers, createUser, updateUser, deactivateUser } from './users.mjs';
@@ -16,6 +19,7 @@ import { APP_VERSION } from './version.mjs';
 const SESSION_TTL_SECONDS = Math.floor(SESSION_TTL_MS / 1000);
 const encoder = new TextEncoder();
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const CUSTOMER_OPTIONS_KEY = 'customer_options';
 
 class SessionRequired extends Error {
   constructor(state) { super('login_required'); this.state = state; }
@@ -41,12 +45,19 @@ async function requireSession(db, request) {
   return result.session;
 }
 
-// Load the application user; a deactivated account fails closed (forces re-login).
+// Load the application user + resolved permission matrix; deactivated fails closed.
 async function loadUser(db, userId) {
-  const found = rows(await db.from('users').select('id,username,display_name,role,is_active').eq('id', userId).limit(1));
+  const found = rows(await db.from('users').select('id,username,display_name,role,permissions,edit_own_only,is_active').eq('id', userId).limit(1));
   const row = found[0];
   if (found.length !== 1 || typeof row?.username !== 'string' || row.is_active !== true) throw new SessionRequired('invalid');
-  return { id: row.id, username: row.username, display_name: row.display_name, role: row.role };
+  return {
+    id: row.id,
+    username: row.username,
+    display_name: row.display_name,
+    role: row.role,
+    permissions: resolvePermissions(row),
+    edit_own_only: resolveEditOwnOnly(row),
+  };
 }
 
 function canonicalUsername(raw) {
@@ -67,7 +78,7 @@ async function login(db, request) {
   const limit = await consume(db, 'login', username);
   if (!limit.allowed) return errorJson('rate_limited', 429, retryAfter(limit));
   const password = boundedPassword(body?.password);
-  const found = rows(await db.from('users').select('id,username,display_name,role,is_active,password_salt,password_hash,password_iterations').eq('username', username).limit(1));
+  const found = rows(await db.from('users').select('id,username,display_name,role,permissions,edit_own_only,is_active,password_salt,password_hash,password_iterations').eq('username', username).limit(1));
   if (found.length !== 1) {
     await verifyPasswordAgainstDummy(password);
     return errorJson('invalid_credentials', 401);
@@ -76,7 +87,15 @@ async function login(db, request) {
   const ok = await verifyPassword(password, { salt: user.password_salt, hash: user.password_hash, iterations: user.password_iterations });
   if (!ok || user.is_active !== true) return errorJson('invalid_credentials', 401);
   const { token } = await createSession(db, user.id);
-  return json({ user: { id: user.id, username: user.username, display_name: user.display_name, role: user.role } }, 200, { 'set-cookie': sessionCookie(token, SESSION_TTL_SECONDS) });
+  return json({
+    user: {
+      id: user.id,
+      username: user.username,
+      display_name: user.display_name,
+      role: user.role,
+      edit_own_only: resolveEditOwnOnly(user),
+    },
+  }, 200, { 'set-cookie': sessionCookie(token, SESSION_TTL_SECONDS) });
 }
 
 async function logout(db, request) {
@@ -94,7 +113,7 @@ async function seedRoute(db, request) {
   if (existing.length > 0) {
     const session = await requireSession(db, request);
     const user = await loadUser(db, session.userId);
-    if (!can(user.role, 'users', 'create')) throw new AppError('forbidden', 403);
+    if (!can(user, 'users', 'create')) throw new AppError('forbidden', 403);
     actorId = user.id;
   }
   const body = request.headers.get('content-type')?.split(';')[0].trim() === 'application/json' ? await readJson(request) : {};
@@ -109,7 +128,7 @@ const BUSINESS_TABLES = [
 
 async function clearBusinessDataRoute(ctx) {
   const { db, user, request } = ctx;
-  if (user.role !== 'admin' || !can(user.role, 'users', 'delete')) throw new AppError('forbidden', 403);
+  if (!can(user, 'users', 'delete')) throw new AppError('forbidden', 403);
   const body = await readJson(request);
   if (body?.confirm !== 'CLEAR_ALL_DATA') throw new AppError('invalid_input', 400);
   const cleared = {};
@@ -119,6 +138,76 @@ async function clearBusinessDataRoute(ctx) {
     cleared[table] = Array.isArray(res.data) ? res.data.length : 0;
   }
   return json({ ok: true, cleared });
+}
+
+async function loadCustomerOptions(db) {
+  let saved = {};
+  try {
+    const res = rows(await db.from('app_settings').select('*').eq('key', CUSTOMER_OPTIONS_KEY).limit(1));
+    if (res[0]?.value && typeof res[0].value === 'object') saved = res[0].value;
+  } catch {
+    saved = {};
+  }
+  const service_ports = cleanOptionList(saved.service_ports, { ensureUnassigned: true, fallback: DEFAULT_SERVICE_PORTS });
+  const olt_types = cleanOptionList(saved.olt_types, { ensureUnassigned: true, fallback: DEFAULT_OLT_TYPES });
+  const olt_ports = cleanOptionList(saved.olt_ports, { ensureUnassigned: true, fallback: DEFAULT_OLT_PORTS });
+
+  // Merge any custom distributor labels entered directly on customers into suggestions.
+  const distSeen = new Set(cleanOptionList(saved.distributors, { ensureUnassigned: false, fallback: DEFAULT_DISTRIBUTORS }));
+  try {
+    const custRows = rows(await db.from('customers').select('distributor,voided').limit(5000));
+    for (const c of custRows) {
+      if (c.voided) continue;
+      const d = typeof c.distributor === 'string' ? c.distributor.trim() : '';
+      if (d) distSeen.add(d);
+    }
+  } catch {
+    // non-fatal
+  }
+
+  return {
+    service_ports,
+    olt_types,
+    olt_ports,
+    distributors: Array.from(distSeen),
+  };
+}
+
+async function updateCustomerOptionsRoute(ctx) {
+  const { db, user, request } = ctx;
+  if (!can(user, 'customers', 'edit')) throw new AppError('forbidden', 403);
+  const body = await readJson(request);
+  if (typeof body !== 'object' || body === null) throw new AppError('invalid_input', 400);
+
+  const current = await loadCustomerOptions(db);
+  const nextValue = {
+    service_ports: body.service_ports !== undefined
+      ? cleanOptionList(body.service_ports, { ensureUnassigned: true, fallback: DEFAULT_SERVICE_PORTS })
+      : current.service_ports,
+    olt_types: body.olt_types !== undefined
+      ? cleanOptionList(body.olt_types, { ensureUnassigned: true, fallback: DEFAULT_OLT_TYPES })
+      : current.olt_types,
+    olt_ports: body.olt_ports !== undefined
+      ? cleanOptionList(body.olt_ports, { ensureUnassigned: true, fallback: DEFAULT_OLT_PORTS })
+      : current.olt_ports,
+    distributors: body.distributors !== undefined
+      ? cleanOptionList(body.distributors, { ensureUnassigned: false, fallback: DEFAULT_DISTRIBUTORS })
+      : current.distributors,
+  };
+
+  const existing = rows(await db.from('app_settings').select('*').eq('key', CUSTOMER_OPTIONS_KEY).limit(1));
+  const now = new Date().toISOString();
+  if (existing.length === 1) {
+    await db.from('app_settings').update({
+      value: nextValue, updated_by: user.id, updated_at: now, version: (existing[0].version || 1) + 1,
+    }).eq('key', CUSTOMER_OPTIONS_KEY).select('key');
+  } else {
+    await db.from('app_settings').insertIfAbsent({
+      key: CUSTOMER_OPTIONS_KEY, value: nextValue, updated_by: user.id, updated_at: now, version: 1,
+    }, { onConflict: 'key' }).select('key');
+  }
+
+  return json(meta(await loadCustomerOptions(db)));
 }
 
 const REPORTS = {
@@ -160,7 +249,7 @@ async function route(db, request, origin, enforceOrigin) {
   const ctx = { db, user, request, url, path };
 
   if (path === '/api/me') {
-    if (method === 'GET') return json({ user, permissions: permissionsFor(user.role) });
+    if (method === 'GET') return json({ user, permissions: user.permissions });
     throw new AppError('method_not_allowed', 405);
   }
   if (path === '/api/admin/clear') {
@@ -168,7 +257,11 @@ async function route(db, request, origin, enforceOrigin) {
     throw new AppError('method_not_allowed', 405);
   }
   if (path === '/api/meta') {
-    if (method === 'GET') return json(meta());
+    if (method === 'GET') return json(meta(await loadCustomerOptions(db)));
+    throw new AppError('method_not_allowed', 405);
+  }
+  if (path === '/api/settings/customer-options') {
+    if (method === 'PUT' || method === 'PATCH') return updateCustomerOptionsRoute(ctx);
     throw new AppError('method_not_allowed', 405);
   }
 

@@ -1,28 +1,35 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
-  ArrowUpRight, CheckCircle2, Contact, Eye, Loader2, MoreHorizontal, Network,
-  Pencil, Plus, RefreshCw, Router, Search, Trash2, TriangleAlert, Wallet,
+  ArrowUpRight, CalendarClock, CheckCircle2, Contact, Eye, Loader2, MoreHorizontal,
+  Network, Pencil, Plus, RefreshCw, Router, Search, Settings2, Tag, Trash2,
+  TriangleAlert, UserCheck, UserX, Wallet,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/auth/AuthContext";
 import { api, ApiError, messageFor, newIdempotencyKey } from "@/lib/api";
 import { formatDate, money, num, todayISO } from "@/lib/format";
+import { Link } from "@/lib/router";
+import { useSort } from "@/lib/sort";
 import type { OutstandingRow, Row } from "@/lib/types";
 import { PageHeader } from "@/components/PageHeader";
 import { KpiCard } from "@/components/KpiCard";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { QuickPaymentDialog } from "@/components/LedgerDialogs";
+import { CustomizeCustomerOptionsDialog } from "@/components/PortCustomizeDialog";
+import { deriveRechargeTiming, RechargeBadge, RechargeDialog } from "@/components/RechargeDialogs";
+import { SortableHead } from "@/components/SortableHead";
 import { StatusBadge } from "@/components/StatusBadge";
 import { EmptyState, ErrorState, Forbidden, Loading } from "@/components/states";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -33,6 +40,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 
 const ALL = "__all__";
+const CUSTOM = "__custom__";
 
 export function Customers() {
   const { can, meta } = useAuth();
@@ -50,6 +58,9 @@ export function Customers() {
   const [tab, setTab] = useState("all");
   const [search, setSearch] = useState("");
   const [segment, setSegment] = useState("all");
+  const [activeFilter, setActiveFilter] = useState("all");
+  const [distributorFilter, setDistributorFilter] = useState(ALL);
+  const [rechargeFilter, setRechargeFilter] = useState(ALL);
   const [includeVoided, setIncludeVoided] = useState(false);
 
   const [servicePortFilter, setServicePortFilter] = useState(ALL);
@@ -61,6 +72,8 @@ export function Customers() {
   const [editRow, setEditRow] = useState<Row | null>(null);
   const [voidTarget, setVoidTarget] = useState<Row | null>(null);
   const [migrateTarget, setMigrateTarget] = useState<Row | null>(null);
+  const [rechargeTarget, setRechargeTarget] = useState<Row | null>(null);
+  const [customizeOpen, setCustomizeOpen] = useState(false);
   const [payCustomerId, setPayCustomerId] = useState<string | undefined>(undefined);
   const [payOpen, setPayOpen] = useState(false);
 
@@ -87,44 +100,99 @@ export function Customers() {
   const balanceMap = useMemo(() => new Map(balances.map((b) => [b.customer_id, b])), [balances]);
 
   const stats = useMemo(() => {
-    const active = rows.filter((r) => !r.voided);
-    const totalAgreed = active.reduce((acc, r) => acc + num(r.agreed_bill_amount), 0);
-    const customUplift = active.reduce((acc, r) => {
+    const valid = rows.filter((r) => !r.voided);
+    const activeOnly = valid.filter((r) => r.is_active !== false);
+    const inactiveCount = valid.length - activeOnly.length;
+    const totalAgreed = activeOnly.reduce((acc, r) => acc + num(r.agreed_bill_amount), 0);
+    const customUplift = activeOnly.reduce((acc, r) => {
       const list = num(r.package_list_price);
       const agreed = num(r.agreed_bill_amount);
       return acc + (list > 0 && agreed > list ? agreed - list : 0);
     }, 0);
     const byServicePort: Record<string, number> = {};
     const byOlt: Record<string, number> = {};
-    for (const r of active) {
+    const byOltPort: Record<string, number> = {};
+    for (const r of valid) {
       const sp = String(r.service_port || "Unassigned");
       byServicePort[sp] = (byServicePort[sp] ?? 0) + 1;
       const ot = String(r.olt_type || "Unassigned");
       byOlt[ot] = (byOlt[ot] ?? 0) + 1;
+      const op = String(r.olt_port || "Unassigned");
+      byOltPort[op] = (byOltPort[op] ?? 0) + 1;
     }
     return {
-      total: active.length,
-      existing: active.filter((r) => (r.customer_kind || "Existing") === "Existing").length,
-      newCount: active.filter((r) => r.customer_kind === "New").length,
-      shifted: active.filter((r) => r.customer_kind === "Shifted").length,
+      total: activeOnly.length,
+      allValid: valid.length,
+      inactiveCount,
+      existing: activeOnly.filter((r) => (r.customer_kind || "Existing") === "Existing").length,
+      newCount: activeOnly.filter((r) => r.customer_kind === "New").length,
+      shifted: activeOnly.filter((r) => r.customer_kind === "Shifted").length,
       totalAgreed,
       customUplift,
       byServicePort,
       byOlt,
+      byOltPort,
     };
   }, [rows]);
+
+  const customerKinds = meta?.customer_kinds ?? ["Existing", "New", "Shifted"];
+  const servicePorts = useMemo(() => {
+    const set = new Set<string>(meta?.service_ports ?? ["Unassigned", "Port 1", "Port 2", "Port 3", "Port 4"]);
+    for (const r of rows) if (r.service_port) set.add(String(r.service_port));
+    return Array.from(set);
+  }, [meta?.service_ports, rows]);
+
+  const oltTypes = useMemo(() => {
+    const set = new Set<string>(meta?.olt_types ?? ["Unassigned", "GPON", "EPON"]);
+    for (const r of rows) if (r.olt_type) set.add(String(r.olt_type));
+    return Array.from(set);
+  }, [meta?.olt_types, rows]);
+
+  const oltPorts = useMemo(() => {
+    const set = new Set<string>(meta?.olt_ports ?? ["Unassigned", "Port 1", "Port 2", "Port 3"]);
+    for (const r of rows) if (r.olt_port) set.add(String(r.olt_port));
+    return Array.from(set);
+  }, [meta?.olt_ports, rows]);
+
+  const distributors = useMemo(() => {
+    const set = new Set<string>(meta?.distributors ?? []);
+    for (const r of rows) {
+      const d = String(r.distributor ?? "").trim();
+      if (d) set.add(d);
+    }
+    return Array.from(set);
+  }, [meta?.distributors, rows]);
 
   const visibleCollective = useMemo(() => {
     const q = search.trim().toLowerCase();
     return rows.filter((r) => {
       if (segment !== "all" && String(r.customer_kind || "Existing") !== segment) return false;
+      const isAct = r.is_active !== false;
+      if (activeFilter === "active" && !isAct) return false;
+      if (activeFilter === "inactive" && isAct) return false;
+      if (distributorFilter !== ALL && String(r.distributor ?? "") !== distributorFilter) return false;
+      if (rechargeFilter !== ALL && String(r.recharge_status || "On Time") !== rechargeFilter) return false;
       if (!q) return true;
       const text = [
-        r.code, r.name, r.phone, r.address, r.package_speed, r.router_model, r.service_port, r.olt_type, r.notes,
+        r.code, r.name, r.phone, r.address, r.distributor, r.package_speed,
+        r.router_model, r.service_port, r.olt_type, r.recharge_status, r.notes,
       ].map((v) => String(v ?? "")).join(" ").toLowerCase();
       return text.includes(q);
     });
-  }, [rows, segment, search]);
+  }, [rows, segment, activeFilter, distributorFilter, rechargeFilter, search]);
+
+  const collectiveSort = useSort(visibleCollective, {
+    code: (r) => r.code,
+    name: (r) => r.name,
+    is_active: (r) => (r.is_active !== false ? 1 : 0),
+    distributor: (r) => r.distributor,
+    package_speed: (r) => r.package_speed,
+    installation_date: (r) => r.installation_date,
+    agreed_billing_date: (r) => r.agreed_billing_date,
+    recharge_date: (r) => r.recharge_date,
+    agreed_bill_amount: (r) => num(r.agreed_bill_amount),
+    pending: (r) => balanceMap.get(r.id)?.outstanding ?? 0,
+  });
 
   const visiblePorts = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -134,18 +202,25 @@ export function Customers() {
       if (oltPortFilter !== ALL && String(r.olt_port || "Unassigned") !== oltPortFilter) return false;
       if (!q) return true;
       const text = [
-        r.code, r.name, r.phone, r.package_speed, r.router_model, r.service_port, r.olt_type, r.olt_port,
+        r.code, r.name, r.phone, r.distributor, r.package_speed, r.router_model,
+        r.service_port, r.olt_type, r.olt_port,
       ].map((v) => String(v ?? "")).join(" ").toLowerCase();
       return text.includes(q);
     });
   }, [rows, servicePortFilter, oltTypeFilter, oltPortFilter, search]);
 
-  if (!canView) return <Forbidden section="Customers" />;
+  const portsSort = useSort(visiblePorts, {
+    code: (r) => r.code,
+    name: (r) => r.name,
+    is_active: (r) => (r.is_active !== false ? 1 : 0),
+    package_speed: (r) => r.package_speed,
+    service_port: (r) => r.service_port,
+    router_model: (r) => r.router_model,
+    olt_type: (r) => r.olt_type,
+    olt_port: (r) => r.olt_port,
+  });
 
-  const customerKinds = meta?.customer_kinds ?? ["Existing", "New", "Shifted"];
-  const servicePorts = meta?.service_ports ?? ["Unassigned", "Port 1", "Port 2", "Port 3", "Port 4"];
-  const oltTypes = meta?.olt_types ?? ["Unassigned", "GPON", "EPON"];
-  const oltPorts = meta?.olt_ports ?? ["Unassigned", "Port 1", "Port 2", "Port 3"];
+  if (!canView) return <Forbidden section="Customers" />;
 
   function openCreate() {
     setEditRow(null);
@@ -157,6 +232,17 @@ export function Customers() {
     setFormMode("edit");
     setFormOpen(true);
   }
+  async function toggleActive(row: Row) {
+    if (!canEdit) return;
+    try {
+      const next = row.is_active === false;
+      await api.update("customers", row.id, { version: row.version, is_active: next });
+      toast.success(`${String(row.name)} marked ${next ? "Active" : "Inactive"}.`);
+      await load();
+    } catch (err) {
+      toast.error(messageFor(err));
+    }
+  }
   async function confirmVoid() {
     if (!voidTarget) return;
     await api.voidRow("customers", voidTarget.id);
@@ -165,17 +251,28 @@ export function Customers() {
     await load();
   }
 
+  const assignedPortsSummary = servicePorts
+    .filter((p) => p !== "Unassigned" && (stats.byServicePort[p] ?? 0) > 0)
+    .slice(0, 4)
+    .map((p) => `${p}:${stats.byServicePort[p]}`)
+    .join(" · ");
+
   return (
     <div className="space-y-5">
       <PageHeader
         title="Customers"
-        badge={`${stats.total} active`}
-        description="Collective customer directory, billing dates, package rates, and OLT / service port assignments."
+        badge={`${stats.total} active${stats.inactiveCount > 0 ? ` · ${stats.inactiveCount} inactive` : ""}`}
+        description="Collective customer profiles, Active/Inactive status, distributor tags, recharge tracking, and custom OLT/service ports."
         actions={
           <>
             <Button variant="outline" size="icon" onClick={() => void load()} aria-label="Refresh" title="Refresh">
               <RefreshCw />
             </Button>
+            {canEdit ? (
+              <Button variant="outline" onClick={() => setCustomizeOpen(true)}>
+                <Settings2 /> Customize Ports &amp; Tags
+              </Button>
+            ) : null}
             {canCreate ? <Button onClick={openCreate}><Plus /> Add customer</Button> : null}
           </>
         }
@@ -187,7 +284,7 @@ export function Customers() {
           value={String(stats.total)}
           icon={Contact}
           loading={loading}
-          hint={`Existing ${stats.existing} · New ${stats.newCount} · Shifted ${stats.shifted}`}
+          hint={`Existing ${stats.existing} · New ${stats.newCount} · Shifted ${stats.shifted}${stats.inactiveCount > 0 ? ` · ${stats.inactiveCount} inactive` : ""}`}
         />
         <KpiCard
           label="Monthly Agreed Billing"
@@ -195,7 +292,7 @@ export function Customers() {
           icon={Wallet}
           tone="positive"
           loading={loading}
-          hint={stats.customUplift > 0 ? `Includes +${money(stats.customUplift)} dedicated uplift` : "Standard agreed billing"}
+          hint={stats.customUplift > 0 ? `Includes +${money(stats.customUplift)} dedicated uplift` : "Active customers agreed billing"}
         />
         <KpiCard
           label="GPON / EPON Split"
@@ -206,12 +303,12 @@ export function Customers() {
           hint={`${stats.byOlt.Unassigned ?? 0} unassigned OLT`}
         />
         <KpiCard
-          label="Service Ports (1–4)"
-          value={`${stats.total - (stats.byServicePort.Unassigned ?? 0)} Assigned`}
+          label="Service Ports Assigned"
+          value={`${stats.allValid - (stats.byServicePort.Unassigned ?? 0)} Assigned`}
           icon={Router}
           tone="info"
           loading={loading}
-          hint={`P1:${stats.byServicePort["Port 1"] ?? 0} · P2:${stats.byServicePort["Port 2"] ?? 0} · P3:${stats.byServicePort["Port 3"] ?? 0} · P4:${stats.byServicePort["Port 4"] ?? 0}`}
+          hint={assignedPortsSummary || "No ports assigned yet"}
         />
       </div>
 
@@ -227,7 +324,7 @@ export function Customers() {
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search ID, name, phone, address, router…"
+              placeholder="Search ID, name, phone, distributor, port…"
               className="pl-9"
               aria-label="Search customers"
             />
@@ -236,7 +333,7 @@ export function Customers() {
 
         <TabsContent value="all" className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <Button size="sm" variant={segment === "all" ? "secondary" : "outline"} className="h-8" onClick={() => setSegment("all")}>
                 All ({rows.length})
               </Button>
@@ -249,7 +346,35 @@ export function Customers() {
                   {kind}
                 </Button>
               ))}
+
+              <Select value={activeFilter} onValueChange={setActiveFilter}>
+                <SelectTrigger className="h-8 w-[125px]"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Status</SelectItem>
+                  <SelectItem value="active">Active Only</SelectItem>
+                  <SelectItem value="inactive">Inactive Only</SelectItem>
+                </SelectContent>
+              </Select>
+
+              <Select value={distributorFilter} onValueChange={setDistributorFilter}>
+                <SelectTrigger className="h-8 w-[160px]"><SelectValue placeholder="Distributor" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={ALL}>All Distributors</SelectItem>
+                  {distributors.map((d) => <SelectItem key={d} value={d}>{d}</SelectItem>)}
+                </SelectContent>
+              </Select>
+
+              <Select value={rechargeFilter} onValueChange={setRechargeFilter}>
+                <SelectTrigger className="h-8 w-[145px]"><SelectValue placeholder="Recharge" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={ALL}>All Recharge</SelectItem>
+                  <SelectItem value="Advance">Advance</SelectItem>
+                  <SelectItem value="On Time">On Time</SelectItem>
+                  <SelectItem value="Late">Late</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
+
             {canDelete ? (
               <Button
                 variant={includeVoided ? "secondary" : "outline"} size="sm" className="h-8"
@@ -265,10 +390,10 @@ export function Customers() {
               <Loading />
             ) : error ? (
               <ErrorState message={error} onRetry={() => void load()} />
-            ) : visibleCollective.length === 0 ? (
+            ) : collectiveSort.rows.length === 0 ? (
               <EmptyState
-                title={search || segment !== "all" ? "No matching customers" : "No customers yet"}
-                description={search || segment !== "all" ? "Try clearing your search or filter." : "Add your first customer to start billing."}
+                title={search || segment !== "all" || activeFilter !== "all" || distributorFilter !== ALL || rechargeFilter !== ALL ? "No matching customers" : "No customers yet"}
+                description={search || segment !== "all" || activeFilter !== "all" ? "Try clearing your search or filters." : "Add your first customer to start billing."}
                 action={canCreate && !search && segment === "all" ? <Button size="sm" onClick={openCreate}><Plus /> Add customer</Button> : undefined}
               />
             ) : (
@@ -276,39 +401,58 @@ export function Customers() {
                 <Table>
                   <TableHeader className="bg-muted/40">
                     <TableRow className="hover:bg-transparent">
-                      <TableHead>Customer ID</TableHead>
-                      <TableHead>Client Name &amp; Phone</TableHead>
-                      <TableHead className="hidden md:table-cell">Address</TableHead>
-                      <TableHead>Package</TableHead>
-                      <TableHead className="hidden md:table-cell">Installed</TableHead>
-                      <TableHead className="hidden md:table-cell">Agreed Billing</TableHead>
-                      <TableHead className="hidden sm:table-cell">Due Date</TableHead>
-                      <TableHead className="text-right">Agreed Bill</TableHead>
-                      <TableHead className="text-right">Pending</TableHead>
+                      <SortableHead label="Customer ID" sortKey="code" sort={collectiveSort.sort} onSort={collectiveSort.onSort} />
+                      <SortableHead label="Client Name & Phone" sortKey="name" sort={collectiveSort.sort} onSort={collectiveSort.onSort} />
+                      <SortableHead label="Status" sortKey="is_active" sort={collectiveSort.sort} onSort={collectiveSort.onSort} />
+                      <SortableHead label="Distributor" sortKey="distributor" sort={collectiveSort.sort} onSort={collectiveSort.onSort} className="hidden lg:table-cell" />
+                      <SortableHead label="Package" sortKey="package_speed" sort={collectiveSort.sort} onSort={collectiveSort.onSort} />
+                      <SortableHead label="Installed" sortKey="installation_date" sort={collectiveSort.sort} onSort={collectiveSort.onSort} className="hidden xl:table-cell" />
+                      <SortableHead label="Agreed Billing" sortKey="agreed_billing_date" sort={collectiveSort.sort} onSort={collectiveSort.onSort} className="hidden md:table-cell" />
+                      <SortableHead label="Recharge" sortKey="recharge_date" sort={collectiveSort.sort} onSort={collectiveSort.onSort} className="hidden sm:table-cell" />
+                      <SortableHead label="Agreed Bill" sortKey="agreed_bill_amount" sort={collectiveSort.sort} onSort={collectiveSort.onSort} align="right" />
+                      <SortableHead label="Pending" sortKey="pending" sort={collectiveSort.sort} onSort={collectiveSort.onSort} align="right" />
                       <TableHead className="w-px"><span className="sr-only">Actions</span></TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {visibleCollective.map((r) => {
+                    {collectiveSort.rows.map((r) => {
                       const bal = balanceMap.get(r.id);
                       const listPrice = num(r.package_list_price);
                       const agreed = num(r.agreed_bill_amount);
                       const uplift = listPrice > 0 && agreed > listPrice ? agreed - listPrice : 0;
                       const pendingAmt = bal?.outstanding ?? 0;
+                      const isAct = r.is_active !== false;
 
                       return (
-                        <TableRow key={r.id} className={cn(Boolean(r.voided) && "opacity-55")}>
+                        <TableRow key={r.id} className={cn((Boolean(r.voided) || !isAct) && "opacity-65")}>
                           <TableCell className="align-top">
-                            <span className="block font-medium">{String(r.code ?? "")}</span>
+                            <Link to={`/customers/${r.id}`} className="block font-medium text-primary underline-offset-4 hover:underline">
+                              {String(r.code ?? "")}
+                            </Link>
                             <StatusBadge value={String(r.customer_kind || "Existing")} className="mt-1 text-[11px]" />
                           </TableCell>
                           <TableCell className="align-top">
-                            <span className="block font-medium">{String(r.name ?? "")}</span>
+                            <Link to={`/customers/${r.id}`} className="block font-medium underline-offset-4 hover:text-primary hover:underline">
+                              {String(r.name ?? "")}
+                            </Link>
                             <span className="block text-xs text-muted-foreground">{String(r.phone || "—")}</span>
-                            <span className="mt-0.5 block text-xs text-muted-foreground md:hidden">{String(r.address || "")}</span>
+                            {r.address ? (
+                              <span className="mt-0.5 block max-w-[22ch] truncate text-xs text-muted-foreground" title={String(r.address)}>
+                                {String(r.address)}
+                              </span>
+                            ) : null}
                           </TableCell>
-                          <TableCell className="hidden max-w-[24ch] truncate align-top text-sm text-muted-foreground md:table-cell" title={String(r.address ?? "")}>
-                            {String(r.address || "—")}
+                          <TableCell className="align-top">
+                            <StatusBadge value={isAct ? "Active" : "Inactive"} className="text-[11px]" />
+                            {r.voided ? <StatusBadge value="voided" className="ml-1 text-[11px]" /> : null}
+                          </TableCell>
+                          <TableCell className="hidden align-top lg:table-cell">
+                            {r.distributor ? (
+                              <Badge variant="outline" className="gap-1 font-normal">
+                                <Tag className="size-3 text-muted-foreground" />
+                                {String(r.distributor)}
+                              </Badge>
+                            ) : <span className="text-xs text-muted-foreground">—</span>}
                           </TableCell>
                           <TableCell className="align-top">
                             <span className="block font-medium">{String(r.package_speed || "—")}</span>
@@ -320,14 +464,14 @@ export function Customers() {
                               <span className="block text-xs text-muted-foreground">List {money(listPrice)}</span>
                             ) : null}
                           </TableCell>
-                          <TableCell className="hidden whitespace-nowrap align-top text-sm md:table-cell">
+                          <TableCell className="hidden whitespace-nowrap align-top text-sm xl:table-cell">
                             {formatDate(r.installation_date)}
                           </TableCell>
                           <TableCell className="hidden whitespace-nowrap align-top text-sm md:table-cell">
                             {formatDate(r.agreed_billing_date)}
                           </TableCell>
-                          <TableCell className="hidden whitespace-nowrap align-top text-sm sm:table-cell">
-                            {formatDate(r.due_date)}
+                          <TableCell className="hidden align-top sm:table-cell">
+                            <RechargeBadge date={r.recharge_date} status={r.recharge_status} days={r.recharge_days} />
                           </TableCell>
                           <TableCell className="text-right align-top font-medium tabular-nums">
                             {money(r.agreed_bill_amount)}
@@ -342,27 +486,44 @@ export function Customers() {
                             )}
                           </TableCell>
                           <TableCell className="text-right align-top">
-                            {!r.voided && (canEdit || canDelete || canLedgerCreate) ? (
-                              <DropdownMenu>
-                                <DropdownMenuTrigger asChild>
-                                  <Button variant="ghost" size="icon-sm" aria-label="Customer actions"><MoreHorizontal /></Button>
-                                </DropdownMenuTrigger>
-                                <DropdownMenuContent align="end">
-                                  {canEdit ? <DropdownMenuItem onClick={() => openEdit(r)}><Pencil /> Edit customer</DropdownMenuItem> : null}
-                                  {canEdit && canLedgerCreate ? (
-                                    <DropdownMenuItem onClick={() => setMigrateTarget(r)}><ArrowUpRight /> Migrate package</DropdownMenuItem>
-                                  ) : null}
-                                  {canLedgerCreate ? (
-                                    <DropdownMenuItem onClick={() => { setPayCustomerId(r.id); setPayOpen(true); }}>
-                                      <Wallet /> Receive payment
-                                    </DropdownMenuItem>
-                                  ) : null}
-                                  {canDelete ? (
-                                    <DropdownMenuItem variant="destructive" onClick={() => setVoidTarget(r)}><Trash2 /> Void</DropdownMenuItem>
-                                  ) : null}
-                                </DropdownMenuContent>
-                              </DropdownMenu>
-                            ) : null}
+                            <DropdownMenu>
+                              <DropdownMenuTrigger asChild>
+                                <Button variant="ghost" size="icon-sm" aria-label="Customer actions"><MoreHorizontal /></Button>
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="end">
+                                <DropdownMenuItem asChild>
+                                  <Link to={`/customers/${r.id}`} className="flex cursor-pointer items-center gap-2">
+                                    <Contact className="size-4" /> View profile
+                                  </Link>
+                                </DropdownMenuItem>
+                                {!r.voided ? (
+                                  <>
+                                    {canEdit ? <DropdownMenuItem onClick={() => setRechargeTarget(r)}><CalendarClock /> Record recharge</DropdownMenuItem> : null}
+                                    {canLedgerCreate ? (
+                                      <DropdownMenuItem onClick={() => { setPayCustomerId(r.id); setPayOpen(true); }}>
+                                        <Wallet /> Receive payment
+                                      </DropdownMenuItem>
+                                    ) : null}
+                                    {canEdit ? <DropdownMenuItem onClick={() => openEdit(r)}><Pencil /> Edit customer</DropdownMenuItem> : null}
+                                    {canEdit && canLedgerCreate ? (
+                                      <DropdownMenuItem onClick={() => setMigrateTarget(r)}><ArrowUpRight /> Migrate package</DropdownMenuItem>
+                                    ) : null}
+                                    {canEdit ? (
+                                      <DropdownMenuItem onClick={() => void toggleActive(r)}>
+                                        {isAct ? <UserX /> : <UserCheck />}
+                                        {isAct ? "Mark Inactive" : "Mark Active"}
+                                      </DropdownMenuItem>
+                                    ) : null}
+                                    {canDelete ? (
+                                      <>
+                                        <DropdownMenuSeparator />
+                                        <DropdownMenuItem variant="destructive" onClick={() => setVoidTarget(r)}><Trash2 /> Void</DropdownMenuItem>
+                                      </>
+                                    ) : null}
+                                  </>
+                                ) : null}
+                              </DropdownMenuContent>
+                            </DropdownMenu>
                           </TableCell>
                         </TableRow>
                       );
@@ -375,31 +536,38 @@ export function Customers() {
         </TabsContent>
 
         <TabsContent value="ports" className="space-y-4">
-          <div className="flex flex-wrap gap-2">
-            {servicePorts.filter((p) => p !== "Unassigned").map((port) => {
-              const count = stats.byServicePort[port] ?? 0;
-              const active = servicePortFilter === port;
-              return (
-                <Button
-                  key={port} size="sm" variant={active ? "secondary" : "outline"} className="h-8"
-                  onClick={() => setServicePortFilter(active ? ALL : port)}
-                >
-                  Service {port}: <span className="ml-1 font-semibold">{count}</span>
-                </Button>
-              );
-            })}
-            {oltTypes.filter((t) => t !== "Unassigned").map((olt) => {
-              const count = stats.byOlt[olt] ?? 0;
-              const active = oltTypeFilter === olt;
-              return (
-                <Button
-                  key={olt} size="sm" variant={active ? "secondary" : "outline"} className="h-8"
-                  onClick={() => setOltTypeFilter(active ? ALL : olt)}
-                >
-                  {olt}: <span className="ml-1 font-semibold">{count}</span>
-                </Button>
-              );
-            })}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap gap-2">
+              {servicePorts.filter((p) => p !== "Unassigned").map((port) => {
+                const count = stats.byServicePort[port] ?? 0;
+                const active = servicePortFilter === port;
+                return (
+                  <Button
+                    key={port} size="sm" variant={active ? "secondary" : "outline"} className="h-8"
+                    onClick={() => setServicePortFilter(active ? ALL : port)}
+                  >
+                    {port}: <span className="ml-1 font-semibold">{count}</span>
+                  </Button>
+                );
+              })}
+              {oltTypes.filter((t) => t !== "Unassigned").map((olt) => {
+                const count = stats.byOlt[olt] ?? 0;
+                const active = oltTypeFilter === olt;
+                return (
+                  <Button
+                    key={olt} size="sm" variant={active ? "secondary" : "outline"} className="h-8"
+                    onClick={() => setOltTypeFilter(active ? ALL : olt)}
+                  >
+                    {olt}: <span className="ml-1 font-semibold">{count}</span>
+                  </Button>
+                );
+              })}
+            </div>
+            {canEdit ? (
+              <Button size="sm" variant="outline" className="h-8" onClick={() => setCustomizeOpen(true)}>
+                <Settings2 /> Customize Ports
+              </Button>
+            ) : null}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -411,7 +579,7 @@ export function Customers() {
               </SelectContent>
             </Select>
             <Select value={oltTypeFilter} onValueChange={setOltTypeFilter}>
-              <SelectTrigger className="h-8 w-40"><SelectValue placeholder="GPON / EPON" /></SelectTrigger>
+              <SelectTrigger className="h-8 w-40"><SelectValue placeholder="OLT Type" /></SelectTrigger>
               <SelectContent>
                 <SelectItem value={ALL}>All Service Types</SelectItem>
                 {oltTypes.map((t) => <SelectItem key={t} value={t}>{t}</SelectItem>)}
@@ -420,7 +588,7 @@ export function Customers() {
             <Select value={oltPortFilter} onValueChange={setOltPortFilter}>
               <SelectTrigger className="h-8 w-40"><SelectValue placeholder="OLT port" /></SelectTrigger>
               <SelectContent>
-                <SelectItem value={ALL}>All OLT Ports (1–3)</SelectItem>
+                <SelectItem value={ALL}>All OLT Ports</SelectItem>
                 {oltPorts.map((p) => <SelectItem key={p} value={p}>{p}</SelectItem>)}
               </SelectContent>
             </Select>
@@ -434,31 +602,39 @@ export function Customers() {
           <Card className="gap-0 overflow-hidden py-0 shadow-xs">
             {loading ? (
               <Loading />
-            ) : visiblePorts.length === 0 ? (
+            ) : portsSort.rows.length === 0 ? (
               <EmptyState title="No matching port assignments" description="Try adjusting the port or OLT filters." />
             ) : (
               <div className="overflow-x-auto">
                 <Table>
                   <TableHeader className="bg-muted/40">
                     <TableRow className="hover:bg-transparent">
-                      <TableHead>Customer ID</TableHead>
-                      <TableHead>Client Name &amp; Phone</TableHead>
-                      <TableHead>Package</TableHead>
-                      <TableHead>Service Port (1–4)</TableHead>
-                      <TableHead>Client Router</TableHead>
-                      <TableHead>Service On (GPON / EPON)</TableHead>
-                      <TableHead>OLT Port (1–3)</TableHead>
+                      <SortableHead label="Customer ID" sortKey="code" sort={portsSort.sort} onSort={portsSort.onSort} />
+                      <SortableHead label="Client Name & Phone" sortKey="name" sort={portsSort.sort} onSort={portsSort.onSort} />
+                      <SortableHead label="Status" sortKey="is_active" sort={portsSort.sort} onSort={portsSort.onSort} />
+                      <SortableHead label="Package" sortKey="package_speed" sort={portsSort.sort} onSort={portsSort.onSort} />
+                      <SortableHead label="Service Port" sortKey="service_port" sort={portsSort.sort} onSort={portsSort.onSort} />
+                      <SortableHead label="Client Router" sortKey="router_model" sort={portsSort.sort} onSort={portsSort.onSort} />
+                      <SortableHead label="Service On" sortKey="olt_type" sort={portsSort.sort} onSort={portsSort.onSort} />
+                      <SortableHead label="OLT Port" sortKey="olt_port" sort={portsSort.sort} onSort={portsSort.onSort} />
                       {canEdit ? <TableHead className="w-px"><span className="sr-only">Actions</span></TableHead> : null}
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {visiblePorts.map((r) => (
-                      <TableRow key={r.id}>
-                        <TableCell className="font-medium">{String(r.code ?? "")}</TableCell>
+                    {portsSort.rows.map((r) => (
+                      <TableRow key={r.id} className={cn(r.is_active === false && "opacity-65")}>
+                        <TableCell className="font-medium">
+                          <Link to={`/customers/${r.id}`} className="text-primary underline-offset-4 hover:underline">
+                            {String(r.code ?? "")}
+                          </Link>
+                        </TableCell>
                         <TableCell>
-                          <span className="block font-medium">{String(r.name ?? "")}</span>
+                          <Link to={`/customers/${r.id}`} className="block font-medium underline-offset-4 hover:text-primary hover:underline">
+                            {String(r.name ?? "")}
+                          </Link>
                           <span className="block text-xs text-muted-foreground">{String(r.phone || "—")}</span>
                         </TableCell>
+                        <TableCell><StatusBadge value={r.is_active !== false ? "Active" : "Inactive"} className="text-[11px]" /></TableCell>
                         <TableCell>{String(r.package_speed || "—")}</TableCell>
                         <TableCell><StatusBadge value={String(r.service_port || "Unassigned")} /></TableCell>
                         <TableCell className="font-medium">{String(r.router_model || "—")}</TableCell>
@@ -487,6 +663,23 @@ export function Customers() {
           onOpenChange={setFormOpen}
           mode={formMode}
           row={editRow}
+          onSaved={() => void load()}
+        />
+      ) : null}
+
+      {canEdit ? (
+        <CustomizeCustomerOptionsDialog
+          open={customizeOpen}
+          onOpenChange={setCustomizeOpen}
+          onSaved={() => void load()}
+        />
+      ) : null}
+
+      {rechargeTarget ? (
+        <RechargeDialog
+          open={Boolean(rechargeTarget)}
+          onOpenChange={(o) => { if (!o) setRechargeTarget(null); }}
+          customer={rechargeTarget}
           onSaved={() => void load()}
         />
       ) : null}
@@ -523,7 +716,64 @@ export function Customers() {
   );
 }
 
-function CustomerDialog({
+function CustomOptionSelect({
+  id,
+  label,
+  value,
+  options,
+  placeholder,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  options: string[];
+  placeholder: string;
+  onChange: (val: string) => void;
+}) {
+  const inList = options.includes(value);
+  const [customMode, setCustomMode] = useState(false);
+  const selectVal = customMode || (!inList && value !== "") ? CUSTOM : (value || options[0] || "Unassigned");
+
+  useEffect(() => {
+    setCustomMode(!options.includes(value) && value !== "");
+  }, [value, options]);
+
+  return (
+    <div className="space-y-1.5">
+      <Label htmlFor={id}>{label}</Label>
+      <Select
+        value={selectVal}
+        onValueChange={(v) => {
+          if (v === CUSTOM) {
+            setCustomMode(true);
+            onChange("");
+          } else {
+            setCustomMode(false);
+            onChange(v);
+          }
+        }}
+      >
+        <SelectTrigger id={id} className="w-full"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          {options.map((p) => <SelectItem key={p} value={p}>{p}</SelectItem>)}
+          <SelectItem value={CUSTOM}>Custom value…</SelectItem>
+        </SelectContent>
+      </Select>
+      {customMode ? (
+        <Input
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={placeholder}
+          maxLength={80}
+          className="mt-1.5"
+        />
+      ) : null}
+    </div>
+  );
+}
+
+export function CustomerDialog({
   open,
   onOpenChange,
   mode,
@@ -541,24 +791,28 @@ function CustomerDialog({
   const servicePorts = meta?.service_ports ?? ["Unassigned", "Port 1", "Port 2", "Port 3", "Port 4"];
   const oltTypes = meta?.olt_types ?? ["Unassigned", "GPON", "EPON"];
   const oltPorts = meta?.olt_ports ?? ["Unassigned", "Port 1", "Port 2", "Port 3"];
-  const followups = meta?.followup_statuses ?? ["Pending", "Contacted", "Promised", "Cleared"];
+  const distributors = meta?.distributors ?? ["Direct ConnecTEL"];
+  const rechargeStatuses = meta?.recharge_statuses ?? ["On Time", "Advance", "Late"];
 
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [address, setAddress] = useState("");
   const [customerKind, setCustomerKind] = useState("Existing");
+  const [isActive, setIsActive] = useState(true);
+  const [distributor, setDistributor] = useState("");
   const [packageSpeed, setPackageSpeed] = useState("");
   const [packageListPrice, setPackageListPrice] = useState("");
   const [agreedBill, setAgreedBill] = useState("");
   const [installDate, setInstallDate] = useState("");
   const [agreedBillingDate, setAgreedBillingDate] = useState("");
-  const [dueDate, setDueDate] = useState("");
+  const [rechargeDate, setRechargeDate] = useState("");
+  const [rechargeStatus, setRechargeStatus] = useState("On Time");
+  const [rechargeDays, setRechargeDays] = useState("0");
   const [servicePort, setServicePort] = useState("Unassigned");
   const [routerModel, setRouterModel] = useState("");
   const [oltType, setOltType] = useState("Unassigned");
   const [oltPort, setOltPort] = useState("Unassigned");
-  const [followup, setFollowup] = useState("Pending");
   const [notes, setNotes] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -574,17 +828,20 @@ function CustomerDialog({
       setPhone(String(row.phone ?? ""));
       setAddress(String(row.address ?? ""));
       setCustomerKind(String(row.customer_kind || "Existing"));
+      setIsActive(row.is_active !== false);
+      setDistributor(String(row.distributor ?? ""));
       setPackageSpeed(String(row.package_speed ?? ""));
       setPackageListPrice(num(row.package_list_price) > 0 ? String(row.package_list_price) : "");
       setAgreedBill(num(row.agreed_bill_amount) > 0 ? String(row.agreed_bill_amount) : "");
       setInstallDate(String(row.installation_date ?? ""));
       setAgreedBillingDate(String(row.agreed_billing_date ?? ""));
-      setDueDate(String(row.due_date ?? ""));
+      setRechargeDate(String(row.recharge_date ?? ""));
+      setRechargeStatus(String(row.recharge_status || "On Time"));
+      setRechargeDays(String(num(row.recharge_days)));
       setServicePort(String(row.service_port || "Unassigned"));
       setRouterModel(String(row.router_model ?? ""));
       setOltType(String(row.olt_type || "Unassigned"));
       setOltPort(String(row.olt_port || "Unassigned"));
-      setFollowup(String(row.followup_status || "Pending"));
       setNotes(String(row.notes ?? ""));
     } else {
       const today = todayISO();
@@ -593,20 +850,32 @@ function CustomerDialog({
       setPhone("");
       setAddress("");
       setCustomerKind("Existing");
+      setIsActive(true);
+      setDistributor("");
       setPackageSpeed("");
       setPackageListPrice("");
       setAgreedBill("");
       setInstallDate(today);
       setAgreedBillingDate(today);
-      setDueDate(today);
+      setRechargeDate(today);
+      setRechargeStatus("On Time");
+      setRechargeDays("0");
       setServicePort("Unassigned");
       setRouterModel("");
       setOltType("Unassigned");
       setOltPort("Unassigned");
-      setFollowup("Pending");
       setNotes("");
     }
   }, [open, mode, row]);
+
+  function onRechargeDateChange(next: string) {
+    setRechargeDate(next);
+    if (next && agreedBillingDate) {
+      const derived = deriveRechargeTiming(next, agreedBillingDate);
+      setRechargeStatus(derived.status);
+      setRechargeDays(String(derived.days));
+    }
+  }
 
   const listNum = num(packageListPrice);
   const agreedNum = num(agreedBill);
@@ -626,17 +895,20 @@ function CustomerDialog({
       phone: phone.trim(),
       address: address.trim(),
       customer_kind: customerKind,
+      is_active: isActive,
+      distributor: distributor.trim(),
       package_speed: packageSpeed.trim(),
       package_list_price: packageListPrice === "" ? 0 : Number(packageListPrice),
       agreed_bill_amount: agreedBill === "" ? 0 : Number(agreedBill),
       installation_date: installDate || null,
       agreed_billing_date: agreedBillingDate || null,
-      due_date: dueDate || null,
-      service_port: servicePort,
+      recharge_date: rechargeDate || null,
+      recharge_status: rechargeStatus,
+      recharge_days: rechargeStatus === "On Time" ? 0 : Math.max(0, Math.trunc(Number(rechargeDays || 0))),
+      service_port: servicePort.trim() || "Unassigned",
       router_model: routerModel.trim(),
-      olt_type: oltType,
-      olt_port: oltPort,
-      followup_status: followup,
+      olt_type: oltType.trim() || "Unassigned",
+      olt_port: oltPort.trim() || "Unassigned",
       notes: notes.trim(),
     };
 
@@ -668,7 +940,7 @@ function CustomerDialog({
       <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{mode === "create" ? "Add customer" : `Edit ${String(row?.name ?? "customer")}`}</DialogTitle>
-          <DialogDescription>Collective customer profile, package billing, dates, and OLT / service port details.</DialogDescription>
+          <DialogDescription>Customer profile, distributor tag, package billing, recharge timing, and custom OLT/port assignment.</DialogDescription>
         </DialogHeader>
 
         {error ? (
@@ -701,6 +973,26 @@ function CustomerDialog({
               <Label htmlFor="c-phone">Client Phone Number</Label>
               <Input id="c-phone" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="03xx-xxxxxxx" />
             </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="c-dist">Distributor Tag / Label (Custom)</Label>
+              <Input
+                id="c-dist"
+                value={distributor}
+                list="distributor-suggestions"
+                maxLength={120}
+                onChange={(e) => setDistributor(e.target.value)}
+                placeholder="e.g. Direct ConnecTEL or Sub-Dealer"
+              />
+              <datalist id="distributor-suggestions">
+                {distributors.map((d) => <option key={d} value={d} />)}
+              </datalist>
+            </div>
+            <div className="flex items-end">
+              <label className="flex w-full cursor-pointer items-center gap-2 rounded-md border bg-muted/20 px-3 py-2 text-sm">
+                <Checkbox checked={isActive} onCheckedChange={(v) => setIsActive(Boolean(v))} />
+                Active Customer Connection
+              </label>
+            </div>
             <div className="space-y-1.5 sm:col-span-2">
               <Label htmlFor="c-addr">Client Address</Label>
               <Textarea id="c-addr" value={address} maxLength={300} onChange={(e) => setAddress(e.target.value)} />
@@ -708,7 +1000,7 @@ function CustomerDialog({
           </div>
 
           <div className="space-y-3 rounded-lg border bg-muted/20 p-3">
-            <p className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Package, Billing &amp; Dates</p>
+            <p className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Package, Billing &amp; Recharge</p>
             <div className="grid gap-3 sm:grid-cols-3">
               <div className="space-y-1.5">
                 <Label htmlFor="c-pkg">Bandwidth / Package</Label>
@@ -728,7 +1020,7 @@ function CustomerDialog({
                 Dedicated / Random sale uplift: +{money(uplift)} above standard package rate.
               </p>
             ) : null}
-            <div className="grid gap-3 sm:grid-cols-3">
+            <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label htmlFor="c-inst">Date of Installation</Label>
                 <Input id="c-inst" type="date" value={installDate} onChange={(e) => setInstallDate(e.target.value)} />
@@ -737,56 +1029,68 @@ function CustomerDialog({
                 <Label htmlFor="c-abd">Agreed Billing Date</Label>
                 <Input id="c-abd" type="date" value={agreedBillingDate} onChange={(e) => setAgreedBillingDate(e.target.value)} />
               </div>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3">
               <div className="space-y-1.5">
-                <Label htmlFor="c-due">Due Date</Label>
-                <Input id="c-due" type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
+                <Label htmlFor="c-rdate">Recharge Date</Label>
+                <Input id="c-rdate" type="date" value={rechargeDate} onChange={(e) => onRechargeDateChange(e.target.value)} />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="c-rstat">Recharge Timing</Label>
+                <Select value={rechargeStatus} onValueChange={setRechargeStatus}>
+                  <SelectTrigger id="c-rstat" className="w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent>{rechargeStatuses.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}</SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="c-rdays">{rechargeStatus === "Advance" ? "Advance Days" : rechargeStatus === "Late" ? "Late Days" : "Days Offset"}</Label>
+                <Input
+                  id="c-rdays" type="number" min="0" max="365"
+                  disabled={rechargeStatus === "On Time"}
+                  value={rechargeDays}
+                  onChange={(e) => setRechargeDays(e.target.value)}
+                />
               </div>
             </div>
           </div>
 
           <div className="space-y-3 rounded-lg border bg-muted/20 p-3">
-            <p className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Ports, Router &amp; OLT Assignment</p>
+            <p className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Ports, Router &amp; OLT Assignment (Customizable)</p>
             <div className="grid gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="c-sp">Service Port (1–4)</Label>
-                <Select value={servicePort} onValueChange={setServicePort}>
-                  <SelectTrigger id="c-sp" className="w-full"><SelectValue /></SelectTrigger>
-                  <SelectContent>{servicePorts.map((p) => <SelectItem key={p} value={p}>{p}</SelectItem>)}</SelectContent>
-                </Select>
-              </div>
+              <CustomOptionSelect
+                id="c-sp"
+                label="Service Port"
+                value={servicePort}
+                options={servicePorts}
+                placeholder="Type custom service port…"
+                onChange={setServicePort}
+              />
               <div className="space-y-1.5">
                 <Label htmlFor="c-router">Router at Client</Label>
                 <Input id="c-router" value={routerModel} onChange={(e) => setRouterModel(e.target.value)} placeholder="e.g. Huawei HG8145" />
               </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="c-olt">Service On (GPON / EPON)</Label>
-                <Select value={oltType} onValueChange={setOltType}>
-                  <SelectTrigger id="c-olt" className="w-full"><SelectValue /></SelectTrigger>
-                  <SelectContent>{oltTypes.map((t) => <SelectItem key={t} value={t}>{t}</SelectItem>)}</SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="c-oltp">OLT Port (1–3)</Label>
-                <Select value={oltPort} onValueChange={setOltPort}>
-                  <SelectTrigger id="c-oltp" className="w-full"><SelectValue /></SelectTrigger>
-                  <SelectContent>{oltPorts.map((p) => <SelectItem key={p} value={p}>{p}</SelectItem>)}</SelectContent>
-                </Select>
-              </div>
+              <CustomOptionSelect
+                id="c-olt"
+                label="Service On (OLT Type)"
+                value={oltType}
+                options={oltTypes}
+                placeholder="Type custom OLT type…"
+                onChange={setOltType}
+              />
+              <CustomOptionSelect
+                id="c-oltp"
+                label="OLT Port"
+                value={oltPort}
+                options={oltPorts}
+                placeholder="Type custom OLT port…"
+                onChange={setOltPort}
+              />
             </div>
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="c-fup">Follow-up Status</Label>
-              <Select value={followup} onValueChange={setFollowup}>
-                <SelectTrigger id="c-fup" className="w-full"><SelectValue /></SelectTrigger>
-                <SelectContent>{followups.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}</SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="c-notes">Notes</Label>
-              <Input id="c-notes" value={notes} maxLength={500} onChange={(e) => setNotes(e.target.value)} />
-            </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="c-notes">Notes</Label>
+            <Input id="c-notes" value={notes} maxLength={500} onChange={(e) => setNotes(e.target.value)} />
           </div>
 
           <DialogFooter>
@@ -859,7 +1163,7 @@ function MigratePackageDialog({
         customer_id: customer.id,
         entry_type: "Invoice",
         charge_kind: "Package Migration",
-        due_date: customer.due_date ?? customer.agreed_billing_date ?? date,
+        due_date: customer.agreed_billing_date ?? date,
         bill_amount: invoiceNow === "" ? 0 : Number(invoiceNow),
         payment_amount: 0,
         package_from: oldPackage || "Previous",

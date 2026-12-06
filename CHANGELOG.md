@@ -2,6 +2,18 @@
 
 All notable changes to ConnecTEL Business Manager are documented in this file.
 
+## [0.2.0] - 2026-12-06
+
+- **Customers — Active/Inactive, Recharge, Custom Ports & Distributor Tags**:
+  - Added **Active / Inactive** connection status on Customers (`is_active`), status filters, and quick Activate / Deactivate actions.
+  - Added the **Recharge System** (`recharge_date`, `recharge_status` `Advance | On Time | Late`, `recharge_days`), auto-computing Advance/Late days against Agreed Billing Date, plus a **Record Recharge** dialog that optionally posts collection directly to Customer Ledger & Income.
+  - Added custom **Distributor Tag / Label** (`distributor`), persistent **Service Port / OLT Type / OLT Port / Distributor** customization (`/api/settings/customer-options` + **Customize Ports & Tags** dialog), and inline custom values.
+  - Removed Customer **Due Date** and **Follow-up Status** across forms, tables, and API outputs.
+- **Dedicated Customer Profile (`/customers/:id`)**: Full profile view showing KPIs (Agreed Bill, Pending Balance, Total Paid, Recharge Status), Distributor/Port/Setup details, quick Recharge / Receive Payment / Migrate / Active toggle actions, and sortable Ledger History.
+- **Employees Module (`/employees`)**: Re-enabled Employees under Operations & Team with phone, designation, agreed monthly salary, joining date, active/inactive toggle, and KPI cards.
+- **Permission-Based RBAC**: Upgraded `app.users` (`permissions` JSONB + `edit_own_only`) and all API/UI gates (`functions/rbac.mjs`, `Users.tsx`) so module/action permissions and row ownership checks are stored and editable per user rather than hardcoded by role name.
+- **Pak Dates (`DD-MM-YYYY`) & Universal Table Sorting**: Switched displayed dates globally (`src/lib/format.ts`) to `DD-MM-YYYY` and added clickable column sorting (`src/lib/sort.ts`, `SortableHead`, `DataTable`) across every table in the app.
+
 ## [0.1.1] - 2026-12-02
 
 - Enabled **Expenses** (`/expenses`) and **Salaries** (`/salaries`) modules with Light & Dark KPI cards, category/kind/payment method filters, date ranges, and Add/Edit/Void actions while keeping unrequested modules gated under **Coming Soon**.

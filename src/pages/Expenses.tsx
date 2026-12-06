@@ -9,6 +9,7 @@ import { DateRangeFilter } from "@/components/DateRangeFilter";
 import { KpiCard } from "@/components/KpiCard";
 import { PageHeader } from "@/components/PageHeader";
 import { ResourceFormDialog } from "@/components/ResourceFormDialog";
+import { SortableHead } from "@/components/SortableHead";
 import { StatusBadge } from "@/components/StatusBadge";
 import { EmptyState, ErrorState, Forbidden, Loading } from "@/components/states";
 import { Badge } from "@/components/ui/badge";
@@ -21,11 +22,13 @@ import {
 } from "@/components/ui/table";
 import { api, messageFor } from "@/lib/api";
 import { amount, formatDate, num } from "@/lib/format";
+import { canEditRecord } from "@/lib/roles";
+import { useSort } from "@/lib/sort";
 import { cn } from "@/lib/utils";
 import type { Row } from "@/lib/types";
 
 export function Expenses() {
-  const { can, meta } = useAuth();
+  const { user, can, meta } = useAuth();
   const allowed = can("expenses", "view");
   const canCreate = can("expenses", "create");
   const canEdit = can("expenses", "edit");
@@ -114,6 +117,16 @@ export function Expenses() {
 
     return { count: active.length, total, cash, bank, topCategory, topCategoryTotal };
   }, [filtered]);
+
+  const { sort, onSort, rows: sortedRows } = useSort(filtered, {
+    date: (r) => r.date,
+    description: (r) => r.description,
+    category: (r) => r.category,
+    payment_method: (r) => r.payment_method,
+    voucher_ref: (r) => r.voucher_ref,
+    approved_by: (r) => r.approved_by,
+    amount: (r) => num(r.amount),
+  });
 
   if (!allowed) return <Forbidden section="expenses" />;
 
@@ -235,7 +248,7 @@ export function Expenses() {
         <Loading label="Loading expenses…" />
       ) : error ? (
         <ErrorState message={error} onRetry={() => void load()} />
-      ) : filtered.length === 0 ? (
+      ) : sortedRows.length === 0 ? (
         <Card className="shadow-xs">
           <EmptyState
             title="No expenses found"
@@ -254,18 +267,18 @@ export function Expenses() {
           <Table>
             <TableHeader className="bg-muted/40">
               <TableRow className="hover:bg-transparent">
-                <TableHead>Date</TableHead>
-                <TableHead>Description</TableHead>
-                <TableHead>Category</TableHead>
-                <TableHead>Method</TableHead>
-                <TableHead className="hidden md:table-cell">Voucher Ref</TableHead>
-                <TableHead className="hidden lg:table-cell">Entered By</TableHead>
-                <TableHead className="text-right">Amount</TableHead>
+                <SortableHead label="Date" sortKey="date" sort={sort} onSort={onSort} />
+                <SortableHead label="Description" sortKey="description" sort={sort} onSort={onSort} />
+                <SortableHead label="Category" sortKey="category" sort={sort} onSort={onSort} />
+                <SortableHead label="Method" sortKey="payment_method" sort={sort} onSort={onSort} />
+                <SortableHead label="Voucher Ref" sortKey="voucher_ref" sort={sort} onSort={onSort} className="hidden md:table-cell" />
+                <SortableHead label="Entered By" sortKey="approved_by" sort={sort} onSort={onSort} className="hidden lg:table-cell" />
+                <SortableHead label="Amount" sortKey="amount" sort={sort} onSort={onSort} align="right" />
                 {(canEdit || canVoid) ? <TableHead className="w-px text-right"><span className="sr-only">Actions</span></TableHead> : null}
               </TableRow>
             </TableHeader>
             <TableBody>
-              {filtered.map((row) => (
+              {sortedRows.map((row) => (
                 <TableRow key={row.id} className={cn(row.voided && "opacity-55")}>
                   <TableCell className="whitespace-nowrap text-sm">{formatDate(row.date)}</TableCell>
                   <TableCell>
@@ -311,7 +324,7 @@ export function Expenses() {
                   {(canEdit || canVoid) ? (
                     <TableCell className="text-right">
                       <div className="inline-flex items-center gap-1">
-                        {canEdit && !row.voided ? (
+                        {canEditRecord(user, row, canEdit) ? (
                           <Button
                             variant="ghost"
                             size="icon-xs"

@@ -14,7 +14,7 @@ import { rows } from './http.mjs';
 import { sha256Hex } from './sessions.mjs';
 import { hashPassword } from './passwords.mjs';
 import { RESOURCES, validateFields, serializeFields } from './domain.mjs';
-import { isRole } from './rbac.mjs';
+import { isRole, permissionsFor } from './rbac.mjs';
 
 // Deterministic UUID-shaped id from a stable natural key (Postgres uuid accepts any 32 hex).
 export async function detId(key) {
@@ -27,18 +27,18 @@ const D = { nov1: '2026-11-01', nov2: '2026-11-02', nov4: '2026-11-04', nov5: '2
 // ---- Demo rows (synthetic; amounts mirror the source workbook's shape) ----
 export const SHEET_DATA = {
   customers: [
-    { code: '1001_alpha', name: 'Alpha Traders', phone: '0300-1110001', address: 'Block A, Demo Colony', package_speed: '10 Mbps', package_list_price: 3000, agreed_bill_amount: 3000, customer_kind: 'Existing', service_port: 'Port 1', router_model: 'Huawei HG8145', olt_type: 'GPON', olt_port: 'Port 1', installation_date: '2025-06-01', agreed_billing_date: '2026-11-05', due_date: '2026-11-05' },
-    { code: '1002_beta', name: 'Beta Electronics', phone: '0300-1110002', address: 'Shop 12, Tech Market', package_speed: '10 Mbps', package_list_price: 3000, agreed_bill_amount: 4000, customer_kind: 'Existing', service_port: 'Port 2', router_model: 'TP-Link XC220', olt_type: 'GPON', olt_port: 'Port 2', installation_date: '2025-08-12', agreed_billing_date: '2026-11-07', due_date: '2026-11-07' },
-    { code: 'gamma-store', name: 'Gamma Store', phone: '0300-1110003', address: 'Main Bazaar', package_speed: '4 Mbps', package_list_price: 1500, agreed_bill_amount: 1500, customer_kind: 'Existing', service_port: 'Port 3', router_model: 'ZTE F660', olt_type: 'EPON', olt_port: 'Port 1', installation_date: '2024-11-20', agreed_billing_date: '2026-11-10', due_date: '2026-11-10' },
-    { code: 'delta-collection', name: 'Delta Collection', phone: '0300-1110004', address: 'Street 4', package_speed: '8 Mbps', package_list_price: 2500, agreed_bill_amount: 2500, customer_kind: 'Existing', service_port: 'Port 1', router_model: 'Nokia G-140W', olt_type: 'GPON', olt_port: 'Port 3', installation_date: '2025-01-15', agreed_billing_date: '2026-11-08', due_date: '2026-11-08' },
-    { code: 'epsilon-textiles', name: 'Epsilon Textiles', phone: '0300-1110005', address: 'Industrial Area', package_speed: '20 Mbps', package_list_price: 5000, agreed_bill_amount: 5500, customer_kind: 'Existing', service_port: 'Port 4', router_model: 'Huawei EG8145V5', olt_type: 'GPON', olt_port: 'Port 1', installation_date: '2025-03-01', agreed_billing_date: '2026-11-12', due_date: '2026-11-12' },
-    { code: 'zeta-enterprises', name: 'Zeta Enterprises', phone: '0300-1110006', address: 'Phase 2', package_speed: '10 Mbps', package_list_price: 3000, agreed_bill_amount: 3000, customer_kind: 'Shifted', service_port: 'Port 2', router_model: 'FiberHome AN5506', olt_type: 'EPON', olt_port: 'Port 2', installation_date: '2026-10-01', agreed_billing_date: '2026-11-15', due_date: '2026-11-15' },
-    { code: 'eta-mart', name: 'Eta Mart', phone: '0300-1110007', address: 'New Town', package_speed: '4 Mbps', package_list_price: 1500, agreed_bill_amount: 1500, customer_kind: 'New', service_port: 'Port 1', router_model: 'Huawei HG8145', olt_type: 'GPON', olt_port: 'Port 2', installation_date: '2026-11-04', agreed_billing_date: '2026-12-04', due_date: '2026-12-04' },
-    { code: 'theta-co', name: 'Theta Co', phone: '0300-1110008', address: 'Canal Road', package_speed: '8 Mbps', package_list_price: 2500, agreed_bill_amount: 2500, customer_kind: 'Existing', service_port: 'Port 3', router_model: 'TP-Link XC220', olt_type: 'GPON', olt_port: 'Port 1', installation_date: '2025-09-09', agreed_billing_date: '2026-11-06', due_date: '2026-11-06' },
-    { code: 'iota-mills', name: 'Iota Mills', phone: '0300-1110009', address: 'Mill Road', package_speed: '10 Mbps', package_list_price: 3000, agreed_bill_amount: 3000, customer_kind: 'Existing', service_port: 'Port 2', router_model: 'ZTE F660', olt_type: 'EPON', olt_port: 'Port 3', installation_date: '2025-05-18', agreed_billing_date: '2026-11-09', due_date: '2026-11-09' },
+    { code: '1001_alpha', name: 'Alpha Traders', phone: '0300-1110001', address: 'Block A, Demo Colony', package_speed: '10 Mbps', package_list_price: 3000, agreed_bill_amount: 3000, customer_kind: 'Existing', is_active: true, distributor: 'Direct ConnecTEL', recharge_date: '2026-11-02', recharge_status: 'Advance', recharge_days: 3, service_port: 'Port 1', router_model: 'Huawei HG8145', olt_type: 'GPON', olt_port: 'Port 1', installation_date: '2025-06-01', agreed_billing_date: '2026-11-05' },
+    { code: '1002_beta', name: 'Beta Electronics', phone: '0300-1110002', address: 'Shop 12, Tech Market', package_speed: '10 Mbps', package_list_price: 3000, agreed_bill_amount: 4000, customer_kind: 'Existing', is_active: true, distributor: 'Main Market Dealer', recharge_date: '2026-11-07', recharge_status: 'On Time', recharge_days: 0, service_port: 'Port 2', router_model: 'TP-Link XC220', olt_type: 'GPON', olt_port: 'Port 2', installation_date: '2025-08-12', agreed_billing_date: '2026-11-07' },
+    { code: 'gamma-store', name: 'Gamma Store', phone: '0300-1110003', address: 'Main Bazaar', package_speed: '4 Mbps', package_list_price: 1500, agreed_bill_amount: 1500, customer_kind: 'Existing', is_active: true, distributor: 'Main Market Dealer', recharge_date: '2026-11-12', recharge_status: 'Late', recharge_days: 2, service_port: 'Port 3', router_model: 'ZTE F660', olt_type: 'EPON', olt_port: 'Port 1', installation_date: '2024-11-20', agreed_billing_date: '2026-11-10' },
+    { code: 'delta-collection', name: 'Delta Collection', phone: '0300-1110004', address: 'Street 4', package_speed: '8 Mbps', package_list_price: 2500, agreed_bill_amount: 2500, customer_kind: 'Existing', is_active: true, distributor: 'Direct ConnecTEL', recharge_date: '2026-11-08', recharge_status: 'On Time', recharge_days: 0, service_port: 'Port 1', router_model: 'Nokia G-140W', olt_type: 'GPON', olt_port: 'Port 3', installation_date: '2025-01-15', agreed_billing_date: '2026-11-08' },
+    { code: 'epsilon-textiles', name: 'Epsilon Textiles', phone: '0300-1110005', address: 'Industrial Area', package_speed: '20 Mbps', package_list_price: 5000, agreed_bill_amount: 5500, customer_kind: 'Existing', is_active: true, distributor: 'Industrial Zone', recharge_date: '2026-11-10', recharge_status: 'Advance', recharge_days: 2, service_port: 'Port 4', router_model: 'Huawei EG8145V5', olt_type: 'GPON', olt_port: 'Port 1', installation_date: '2025-03-01', agreed_billing_date: '2026-11-12' },
+    { code: 'zeta-enterprises', name: 'Zeta Enterprises', phone: '0300-1110006', address: 'Phase 2', package_speed: '10 Mbps', package_list_price: 3000, agreed_bill_amount: 3000, customer_kind: 'Shifted', is_active: true, distributor: 'Direct ConnecTEL', recharge_date: '2026-11-15', recharge_status: 'On Time', recharge_days: 0, service_port: 'Port 2', router_model: 'FiberHome AN5506', olt_type: 'EPON', olt_port: 'Port 2', installation_date: '2026-10-01', agreed_billing_date: '2026-11-15' },
+    { code: 'eta-mart', name: 'Eta Mart', phone: '0300-1110007', address: 'New Town', package_speed: '4 Mbps', package_list_price: 1500, agreed_bill_amount: 1500, customer_kind: 'New', is_active: true, distributor: 'Direct ConnecTEL', recharge_date: '2026-11-04', recharge_status: 'On Time', recharge_days: 0, service_port: 'Port 1', router_model: 'Huawei HG8145', olt_type: 'GPON', olt_port: 'Port 2', installation_date: '2026-11-04', agreed_billing_date: '2026-12-04' },
+    { code: 'theta-co', name: 'Theta Co', phone: '0300-1110008', address: 'Canal Road', package_speed: '8 Mbps', package_list_price: 2500, agreed_bill_amount: 2500, customer_kind: 'Existing', is_active: true, distributor: 'Canal Sub-ISP', recharge_date: '2026-11-06', recharge_status: 'On Time', recharge_days: 0, service_port: 'Port 3', router_model: 'TP-Link XC220', olt_type: 'GPON', olt_port: 'Port 1', installation_date: '2025-09-09', agreed_billing_date: '2026-11-06' },
+    { code: 'iota-mills', name: 'Iota Mills', phone: '0300-1110009', address: 'Mill Road', package_speed: '10 Mbps', package_list_price: 3000, agreed_bill_amount: 3000, customer_kind: 'Existing', is_active: true, distributor: 'Industrial Zone', recharge_date: '2026-11-09', recharge_status: 'On Time', recharge_days: 0, service_port: 'Port 2', router_model: 'ZTE F660', olt_type: 'EPON', olt_port: 'Port 3', installation_date: '2025-05-18', agreed_billing_date: '2026-11-09' },
   ],
   items: [{ code: 'cable-6mm', name: 'Cable 6mm', unit: '', reorder_level: 0 }],
-  employees: [{ code: 'staff-001', name: 'Demo Employee' }],
+  employees: [{ code: 'staff-001', name: 'Demo Employee', phone: '0300-0000001', role_title: 'Fiber Technician', monthly_salary: 30000, joining_date: '2026-01-01', is_active: true }],
   income: [
     { date: D.nov2, receipt_ref: '1001_alpha', customer_name: 'Alpha Traders', income_type: 'Monthly Bill', payment_method: 'Cash', service_amount: 1500, other_amount: 0, notes: '' },
     { date: D.nov2, receipt_ref: '1002_beta', customer_name: 'Beta Electronics', income_type: 'Monthly Bill', payment_method: 'Cash', service_amount: 1800, other_amount: 0, notes: '' },
@@ -109,7 +109,7 @@ export async function seedBusinessData(db, actorId, now = new Date().toISOString
     counts[resource] = (counts[resource] ?? 0) + (await insertBusinessRow(db, resource, raw, actorId, idKey, now) ? 1 : 0);
   };
 
-  for (const c of SHEET_DATA.customers) await add('customers', { ...c, followup_status: 'Pending', notes: '' }, `customer:${c.code}`);
+  for (const c of SHEET_DATA.customers) await add('customers', { ...c, notes: '' }, `customer:${c.code}`);
   for (const it of SHEET_DATA.items) await add('items', { ...it, notes: '' }, `item:${it.code}`);
   for (const e of SHEET_DATA.employees) await add('employees', { ...e, notes: '' }, `employee:${e.code}`);
 
@@ -157,6 +157,8 @@ async function createUser(db, account, password, now) {
   const id = await detId(`user:${account.username}`);
   const row = {
     id, username: account.username, display_name: account.display_name, role: account.role,
+    permissions: account.permissions ?? permissionsFor(account.role),
+    edit_own_only: account.edit_own_only ?? (account.role === 'cashier'),
     password_salt: derived.salt, password_hash: derived.hash, password_iterations: derived.iterations,
     is_active: true, created_at: now, updated_at: now, version: 1,
   };

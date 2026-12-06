@@ -57,6 +57,15 @@ async function main() {
 
     // Idempotent column upgrades for existing deployments (schema.sql only runs on first boot).
     const alters = [
+      `CREATE TABLE IF NOT EXISTS app.app_settings (
+        key text PRIMARY KEY,
+        value jsonb NOT NULL,
+        updated_by uuid,
+        updated_at timestamptz NOT NULL,
+        version integer NOT NULL
+      )`,
+      `ALTER TABLE app.users ADD COLUMN IF NOT EXISTS permissions jsonb`,
+      `ALTER TABLE app.users ADD COLUMN IF NOT EXISTS edit_own_only boolean NOT NULL DEFAULT false`,
       `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS phone text NOT NULL DEFAULT ''`,
       `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS address text NOT NULL DEFAULT ''`,
       `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS package_speed text NOT NULL DEFAULT ''`,
@@ -66,10 +75,21 @@ async function main() {
       `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS agreed_billing_date text`,
       `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS due_date text`,
       `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS customer_kind text NOT NULL DEFAULT 'Existing'`,
+      `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS is_active boolean NOT NULL DEFAULT true`,
+      `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS distributor text NOT NULL DEFAULT ''`,
+      `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS recharge_date text`,
+      `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS recharge_status text NOT NULL DEFAULT 'On Time'`,
+      `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS recharge_days integer NOT NULL DEFAULT 0`,
       `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS service_port text NOT NULL DEFAULT 'Unassigned'`,
       `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS router_model text NOT NULL DEFAULT ''`,
       `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS olt_type text NOT NULL DEFAULT 'Unassigned'`,
       `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS olt_port text NOT NULL DEFAULT 'Unassigned'`,
+      `ALTER TABLE app.customers ALTER COLUMN followup_status SET DEFAULT ''`,
+      `ALTER TABLE app.employees ADD COLUMN IF NOT EXISTS phone text NOT NULL DEFAULT ''`,
+      `ALTER TABLE app.employees ADD COLUMN IF NOT EXISTS role_title text NOT NULL DEFAULT ''`,
+      `ALTER TABLE app.employees ADD COLUMN IF NOT EXISTS monthly_salary text NOT NULL DEFAULT '0'`,
+      `ALTER TABLE app.employees ADD COLUMN IF NOT EXISTS joining_date text`,
+      `ALTER TABLE app.employees ADD COLUMN IF NOT EXISTS is_active boolean NOT NULL DEFAULT true`,
       `ALTER TABLE app.customer_ledger ADD COLUMN IF NOT EXISTS charge_kind text NOT NULL DEFAULT 'Monthly Billing'`,
       `ALTER TABLE app.customer_ledger ADD COLUMN IF NOT EXISTS payment_method text NOT NULL DEFAULT 'Cash'`,
       `ALTER TABLE app.customer_ledger ADD COLUMN IF NOT EXISTS received_by text NOT NULL DEFAULT ''`,

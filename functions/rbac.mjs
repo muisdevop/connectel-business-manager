@@ -1,8 +1,9 @@
-// Role-based access control. Single source of truth for permissions.
-// The server enforces this on every route; /api/me returns permissionsFor(role)
-// so the frontend gates UI from the same matrix (no duplicated logic).
+// Permission-based RBAC. Single source of truth for module actions and presets.
+// Effective user permissions live on app.users (permissions JSON + edit_own_only flag)
+// with role preset templates as fallback defaults. /api/me returns the resolved matrix.
 
 export const ROLES = ['admin', 'accountant', 'cashier', 'viewer'];
+export const USER_ROLE_LABELS = [...ROLES, 'custom'];
 export const ACTIONS = ['view', 'create', 'edit', 'delete'];
 
 export const MODULES = [
@@ -42,24 +43,68 @@ export function isRole(value) {
   return typeof value === 'string' && ROLES.includes(value);
 }
 
+export function isValidUserRole(value) {
+  return typeof value === 'string' && USER_ROLE_LABELS.includes(value);
+}
+
 export function permissionsFor(role) {
   const base = MATRIX[role];
   if (!base) return Object.fromEntries(MODULES.map((m) => [m, []]));
   return Object.fromEntries(MODULES.map((m) => [m, [...(base[m] ?? [])]]));
 }
 
-export function can(role, module, action) {
-  return (MATRIX[role]?.[module] ?? []).includes(action);
+export function normalizePermissions(raw) {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const out = {};
+  for (const key of Object.keys(raw)) {
+    if (!MODULES.includes(key)) return null;
+    const list = raw[key];
+    if (!Array.isArray(list)) return null;
+    for (const a of list) {
+      if (!ACTIONS.includes(a)) return null;
+    }
+  }
+  for (const mod of MODULES) {
+    const list = Array.isArray(raw[mod]) ? raw[mod] : [];
+    out[mod] = ACTIONS.filter((a) => list.includes(a));
+  }
+  return out;
 }
 
-// Cashier may edit only rows they created; accountant/admin edit any; viewer none.
+export function resolvePermissions(subject) {
+  if (!subject) return permissionsFor(null);
+  if (typeof subject === 'string') return permissionsFor(subject);
+  if (subject.permissions && typeof subject.permissions === 'object') {
+    const normalized = normalizePermissions(subject.permissions);
+    if (normalized) return normalized;
+  }
+  return permissionsFor(subject.role);
+}
+
+export function resolveEditOwnOnly(subject) {
+  if (!subject || typeof subject === 'string') return subject === 'cashier';
+  if (typeof subject.edit_own_only === 'boolean') return subject.edit_own_only;
+  return subject.role === 'cashier';
+}
+
+export function can(subject, module, action) {
+  const perms = resolvePermissions(subject);
+  return Boolean(perms?.[module]?.includes(action));
+}
+
+// Ownership constraint driven by user's edit_own_only permission flag.
 export function canEditRow(user, row) {
   if (!user) return false;
-  if (user.role === 'admin' || user.role === 'accountant') return true;
-  if (user.role === 'cashier') return row.created_by === user.id;
-  return false;
+  if (resolveEditOwnOnly(user)) return row.created_by === user.id;
+  return true;
 }
 
 export function roleLabel(role) {
-  return { admin: 'Admin / Owner', accountant: 'Accountant', cashier: 'Cashier / Entry', viewer: 'Viewer' }[role] ?? role;
+  return {
+    admin: 'Admin / Owner',
+    accountant: 'Accountant',
+    cashier: 'Cashier / Entry',
+    viewer: 'Viewer',
+    custom: 'Custom Permissions',
+  }[role] ?? role;
 }

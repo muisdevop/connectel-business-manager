@@ -5,7 +5,8 @@ import { useAuth } from "@/auth/AuthContext";
 import { api, messageFor } from "@/lib/api";
 import { money } from "@/lib/format";
 import { RESOURCES, refLabel } from "@/lib/resources";
-import type { Row, User } from "@/lib/types";
+import { canEditRecord } from "@/lib/roles";
+import type { Row } from "@/lib/types";
 import { PageHeader } from "@/components/PageHeader";
 import { DataTable, type RefMaps } from "@/components/DataTable";
 import { DateRangeFilter } from "@/components/DateRangeFilter";
@@ -27,13 +28,6 @@ const SUMMARY: Record<string, { key: string; label: string }[]> = {
   stock: [{ key: "total_purchase", label: "Purchases" }],
   cashbook: [{ key: "cash_received", label: "Cash in" }, { key: "cash_paid", label: "Cash out" }],
 };
-
-function rowEditable(user: User | null, row: Row, canEdit: boolean): boolean {
-  if (!canEdit || !user || row.voided) return false;
-  if (user.role === "admin" || user.role === "accountant") return true;
-  if (user.role === "cashier") return row.created_by === user.id;
-  return false;
-}
 
 export function ResourcePage({ resource }: { resource: string }) {
   const config = RESOURCES[resource];
@@ -222,7 +216,7 @@ export function ResourcePage({ resource }: { resource: string }) {
             rows={visible}
             refMaps={refMaps}
             actions={showActions ? (row) => {
-              const editable = rowEditable(user, row, canEdit);
+              const editable = canEditRecord(user, row, canEdit);
               const voidable = canDelete && !row.voided;
               if (!editable && !voidable) return null;
               return (

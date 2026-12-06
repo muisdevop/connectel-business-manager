@@ -11,14 +11,15 @@ export const STOCK_TX_TYPES = ['Purchase', 'Issued', 'Returned'];
 export const LEDGER_ENTRY_TYPES = ['Invoice', 'Payment'];
 export const CHARGE_KINDS = [
   'Monthly Billing', 'Installation', 'Wire Charge', 'Router Charge',
-  'Shifting Charge', 'Package Migration', 'Other',
+  'Shifting Charge', 'Package Migration', 'Recharge', 'Other',
 ];
 export const CUSTOMER_KINDS = ['Existing', 'New', 'Shifted'];
-export const SERVICE_PORTS = ['Unassigned', 'Port 1', 'Port 2', 'Port 3', 'Port 4'];
-export const OLT_TYPES = ['Unassigned', 'GPON', 'EPON'];
-export const OLT_PORTS = ['Unassigned', 'Port 1', 'Port 2', 'Port 3'];
+export const RECHARGE_STATUSES = ['On Time', 'Advance', 'Late'];
+export const DEFAULT_SERVICE_PORTS = ['Unassigned', 'Port 1', 'Port 2', 'Port 3', 'Port 4'];
+export const DEFAULT_OLT_TYPES = ['Unassigned', 'GPON', 'EPON'];
+export const DEFAULT_OLT_PORTS = ['Unassigned', 'Port 1', 'Port 2', 'Port 3'];
+export const DEFAULT_DISTRIBUTORS = ['Direct ConnecTEL'];
 export const SALARY_KINDS = ['Monthly Salary', 'Advance'];
-export const FOLLOWUP_STATUSES = ['Pending', 'Contacted', 'Promised', 'Cleared'];
 
 const isUuid = (v) => typeof v === 'string'
   && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
@@ -45,6 +46,12 @@ function cleanValue(name, spec, raw) {
       if (!Number.isFinite(n) || n < 0) fail(name);
       return round2(n);
     }
+    case 'int': {
+      if (!present) return spec.default ?? 0;
+      const n = Number(raw);
+      if (!Number.isFinite(n) || n < 0 || !Number.isInteger(n) || n > (spec.max ?? 3650)) fail(name);
+      return n;
+    }
     case 'signed': {
       if (!present) return 0;
       const n = Number(raw);
@@ -58,12 +65,12 @@ function cleanValue(name, spec, raw) {
       return round2(n);
     }
     case 'text': {
-      if (!present) { if (spec.required) fail(name); return ''; }
+      if (!present) { if (spec.required) fail(name); return spec.default ?? ''; }
       if (typeof raw !== 'string') fail(name);
       const t = raw.trim();
       if (spec.required && !t) fail(name);
       if ([...t].length > (spec.max ?? 300)) fail(name);
-      return t;
+      return t || (spec.default ?? '');
     }
     case 'enum': {
       if (!present) { if (spec.required) fail(name); return spec.values[0]; }
@@ -76,7 +83,7 @@ function cleanValue(name, spec, raw) {
       return raw;
     }
     case 'bool': {
-      if (raw === undefined || raw === null || raw === '') return false;
+      if (raw === undefined || raw === null || raw === '') return spec.default ?? false;
       if (typeof raw !== 'boolean') fail(name);
       return raw;
     }
@@ -99,7 +106,7 @@ export function validateFields(resource, body, { partial = false } = {}) {
   return out;
 }
 
-const T = (max) => ({ type: 'text', max });
+const T = (max, def = '') => ({ type: 'text', max, default: def });
 export const RESOURCES = {
   income: {
     table: 'income', module: 'income', byField: 'received_by',
@@ -167,13 +174,18 @@ export const RESOURCES = {
       code: { ...T(80), required: true }, name: { ...T(160), required: true },
       phone: T(40), address: T(300),
       package_speed: T(80), package_list_price: { type: 'money' }, agreed_bill_amount: { type: 'money' },
-      installation_date: { type: 'date' }, agreed_billing_date: { type: 'date' }, due_date: { type: 'date' },
+      installation_date: { type: 'date' }, agreed_billing_date: { type: 'date' },
       customer_kind: { type: 'enum', values: CUSTOMER_KINDS },
-      service_port: { type: 'enum', values: SERVICE_PORTS },
+      is_active: { type: 'bool', default: true },
+      distributor: T(120),
+      recharge_date: { type: 'date' },
+      recharge_status: { type: 'enum', values: RECHARGE_STATUSES },
+      recharge_days: { type: 'int', max: 365, default: 0 },
+      service_port: T(80, 'Unassigned'),
       router_model: T(120),
-      olt_type: { type: 'enum', values: OLT_TYPES },
-      olt_port: { type: 'enum', values: OLT_PORTS },
-      followup_status: { type: 'enum', values: FOLLOWUP_STATUSES }, notes: T(500),
+      olt_type: T(80, 'Unassigned'),
+      olt_port: T(80, 'Unassigned'),
+      notes: T(500),
     },
   },
   items: {
@@ -185,7 +197,16 @@ export const RESOURCES = {
   },
   employees: {
     table: 'employees', module: 'employees', byField: null, uniqueField: 'code',
-    fields: { code: T(80), name: { ...T(160), required: true }, notes: T(500) },
+    fields: {
+      code: T(80),
+      name: { ...T(160), required: true },
+      phone: T(40),
+      role_title: T(120),
+      monthly_salary: { type: 'money' },
+      joining_date: { type: 'date' },
+      is_active: { type: 'bool', default: true },
+      notes: T(500),
+    },
   },
   salary_liabilities: {
     table: 'salary_liabilities', module: 'salary_liabilities', byField: null,
@@ -217,6 +238,7 @@ export const RESOURCE_NAMES = Object.keys(RESOURCES);
 export function incomeTypeForCharge(chargeKind) {
   switch (chargeKind) {
     case 'Monthly Billing': return 'Monthly Bill';
+    case 'Recharge': return 'Monthly Bill';
     case 'Installation':
     case 'Wire Charge':
     case 'Router Charge': return 'Installation';
@@ -245,22 +267,56 @@ export function deserializeFields(resource, row) {
   const spec = RESOURCES[resource];
   const out = {};
   for (const name of Object.keys(spec.fields)) {
-    const type = spec.fields[name].type;
+    const f = spec.fields[name];
+    const type = f.type;
     const numeric = type === 'money' || type === 'qty' || type === 'signed' || type === 'money?';
     const value = row?.[name];
-    if (type === 'bool') out[name] = Boolean(value);
+    if (type === 'bool') out[name] = value === undefined || value === null ? (f.default ?? false) : Boolean(value);
+    else if (type === 'int') out[name] = value == null || value === '' ? (f.default ?? 0) : Math.trunc(Number(value));
     else if (numeric) out[name] = value == null || value === '' ? (type === 'money?' ? null : 0) : Number(value);
-    else out[name] = value ?? '';
+    else out[name] = value ?? (f.default ?? '');
   }
   return out;
 }
 
-export function meta() {
+export function cleanOptionList(raw, { ensureUnassigned = false, fallback = [] } = {}) {
+  if (!Array.isArray(raw)) return [...fallback];
+  const seen = new Set();
+  const out = [];
+  if (ensureUnassigned) {
+    seen.add('Unassigned');
+    out.push('Unassigned');
+  }
+  for (const item of raw) {
+    if (typeof item !== 'string') throw new AppError('invalid_input', 400);
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    if ([...trimmed].length > 80) throw new AppError('invalid_input', 400);
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+    if (out.length >= 60) break;
+  }
+  return out.length > 0 ? out : [...fallback];
+}
+
+export function meta(customOptions = null) {
+  const opts = customOptions && typeof customOptions === 'object' ? customOptions : {};
   return {
     app_version: APP_VERSION,
-    payment_methods: PAYMENT_METHODS, income_types: INCOME_TYPES, expense_categories: EXPENSE_CATEGORIES,
-    stock_tx_types: STOCK_TX_TYPES, ledger_entry_types: LEDGER_ENTRY_TYPES, charge_kinds: CHARGE_KINDS,
-    customer_kinds: CUSTOMER_KINDS, service_ports: SERVICE_PORTS, olt_types: OLT_TYPES, olt_ports: OLT_PORTS,
-    salary_kinds: SALARY_KINDS, followup_statuses: FOLLOWUP_STATUSES,
+    payment_methods: PAYMENT_METHODS,
+    income_types: INCOME_TYPES,
+    expense_categories: EXPENSE_CATEGORIES,
+    stock_tx_types: STOCK_TX_TYPES,
+    ledger_entry_types: LEDGER_ENTRY_TYPES,
+    charge_kinds: CHARGE_KINDS,
+    customer_kinds: CUSTOMER_KINDS,
+    recharge_statuses: RECHARGE_STATUSES,
+    service_ports: opts.service_ports ?? DEFAULT_SERVICE_PORTS,
+    olt_types: opts.olt_types ?? DEFAULT_OLT_TYPES,
+    olt_ports: opts.olt_ports ?? DEFAULT_OLT_PORTS,
+    distributors: opts.distributors ?? DEFAULT_DISTRIBUTORS,
+    salary_kinds: SALARY_KINDS,
   };
 }
