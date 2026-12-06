@@ -44,6 +44,7 @@ function dueBadge(dueDate: string | null) {
 
 export function CustomerLedger() {
   const { user, can, meta } = useAuth();
+  const limited = Boolean(user?.limited_visibility);
   const canView = can("ledger", "view");
   const canCreate = can("ledger", "create");
   const canEdit = can("ledger", "edit");
@@ -306,6 +307,7 @@ export function CustomerLedger() {
             onRetry={() => void load()}
             mode="old"
             canCreate={canCreate}
+            limited={limited}
             quickBillingId={quickBillingId}
             onBillMonthly={(b) => void billMonthlyNow(b)}
             onAddCharge={(b) => openCreateEntry("monthly", b.customer_id)}
@@ -332,6 +334,7 @@ export function CustomerLedger() {
             onRetry={() => void load()}
             mode="new"
             canCreate={canCreate}
+            limited={limited}
             quickBillingId={quickBillingId}
             onBillMonthly={(b) => void billMonthlyNow(b)}
             onAddCharge={(b) => openCreateEntry("new_install", b.customer_id)}
@@ -368,6 +371,7 @@ export function CustomerLedger() {
             onRetry={() => void load()}
             mode="shifted"
             canCreate={canCreate}
+            limited={limited}
             quickBillingId={quickBillingId}
             onBillMonthly={(b) => void billMonthlyNow(b)}
             onAddCharge={(b) => openCreateEntry("shifted", b.customer_id)}
@@ -403,6 +407,7 @@ export function CustomerLedger() {
                   key={group.label}
                   group={group}
                   canCreate={canCreate}
+                  limited={limited}
                   onReceive={openReceivePayment}
                 />
               ))}
@@ -495,10 +500,12 @@ export function CustomerLedger() {
 function LedgerPendingGroupCard({
   group,
   canCreate,
+  limited,
   onReceive,
 }: {
   group: PendingDueGroup;
   canCreate: boolean;
+  limited: boolean;
   onReceive: (customerId: string) => void;
 }) {
   const { sort, onSort, rows } = useSort<OutstandingRow>(group.rows, {
@@ -531,7 +538,7 @@ function LedgerPendingGroupCard({
               <TableRow className="hover:bg-transparent">
                 <SortableHead label="Customer" sortKey="name" sort={sort} onSort={onSort} />
                 <SortableHead label="Package & Section" sortKey="package_speed" sort={sort} onSort={onSort} className="hidden md:table-cell" />
-                <SortableHead label="Installed" sortKey="installation_date" sort={sort} onSort={onSort} className="hidden md:table-cell" />
+                {!limited ? <SortableHead label="Installed" sortKey="installation_date" sort={sort} onSort={onSort} className="hidden md:table-cell" /> : null}
                 <SortableHead label="Billed" sortKey="bills" sort={sort} onSort={onSort} align="right" />
                 <SortableHead label="Received" sortKey="payments" sort={sort} onSort={onSort} align="right" />
                 <SortableHead label="Pending" sortKey="outstanding" sort={sort} onSort={onSort} align="right" />
@@ -552,7 +559,7 @@ function LedgerPendingGroupCard({
                     <span className="block text-sm">{b.package_speed || "—"}</span>
                     <StatusBadge value={b.customer_kind || "Existing"} className="mt-0.5 text-[11px]" />
                   </TableCell>
-                  <TableCell className="hidden whitespace-nowrap text-sm md:table-cell">{formatDate(b.installation_date)}</TableCell>
+                  {!limited ? <TableCell className="hidden whitespace-nowrap text-sm md:table-cell">{formatDate(b.installation_date)}</TableCell> : null}
                   <TableCell className="text-right tabular-nums">{money(b.bills)}</TableCell>
                   <TableCell className="text-right tabular-nums text-emerald-600 dark:text-emerald-400">{money(b.payments)}</TableCell>
                   <TableCell className="text-right font-semibold tabular-nums text-amber-600 dark:text-amber-400">{money(b.outstanding)}</TableCell>
@@ -583,6 +590,7 @@ function CustomerSectionTable({
   onRetry,
   mode,
   canCreate,
+  limited,
   quickBillingId,
   onBillMonthly,
   onAddCharge,
@@ -594,6 +602,7 @@ function CustomerSectionTable({
   onRetry: () => void;
   mode: "old" | "new" | "shifted";
   canCreate: boolean;
+  limited: boolean;
   quickBillingId: string | null;
   onBillMonthly: (b: OutstandingRow) => void;
   onAddCharge: (b: OutstandingRow) => void;
@@ -628,9 +637,9 @@ function CustomerSectionTable({
               <TableRow className="hover:bg-transparent">
                 <SortableHead label="Customer" sortKey="name" sort={sort} onSort={onSort} />
                 <SortableHead label="Package" sortKey="package_speed" sort={sort} onSort={onSort} className="hidden md:table-cell" />
-                <SortableHead label="Installed / Billing" sortKey="installation_date" sort={sort} onSort={onSort} className="hidden md:table-cell" />
-                {mode === "new" ? <TableHead>Wire / Router</TableHead> : null}
-                {mode === "shifted" ? <TableHead>Shift Work Details</TableHead> : null}
+                <SortableHead label={limited ? "Agreed Billing" : "Installed / Billing"} sortKey="installation_date" sort={sort} onSort={onSort} className="hidden md:table-cell" />
+                {mode === "new" && !limited ? <TableHead>Wire / Router</TableHead> : null}
+                {mode === "shifted" && !limited ? <TableHead>Shift Work Details</TableHead> : null}
                 {mode === "old" ? <SortableHead label="Agreed Bill" sortKey="agreed_bill_amount" sort={sort} onSort={onSort} align="right" /> : null}
                 <SortableHead label="Billed" sortKey="bills" sort={sort} onSort={onSort} align="right" />
                 <SortableHead label="Received" sortKey="payments" sort={sort} onSort={onSort} align="right" />
@@ -658,16 +667,16 @@ function CustomerSectionTable({
                     ) : null}
                   </TableCell>
                   <TableCell className="hidden whitespace-nowrap align-top text-xs md:table-cell">
-                    <span className="block">Inst: {formatDate(b.installation_date)}</span>
-                    <span className="block text-muted-foreground">Billing: {formatDate(b.agreed_billing_date)}</span>
+                    {!limited ? <span className="block">Inst: {formatDate(b.installation_date)}</span> : null}
+                    <span className={cn("block", !limited && "text-muted-foreground")}>{!limited ? "Billing: " : ""}{formatDate(b.agreed_billing_date)}</span>
                   </TableCell>
-                  {mode === "new" ? (
+                  {mode === "new" && !limited ? (
                     <TableCell className="align-top text-xs">
                       <span className="block">Wire: <span className="font-medium tabular-nums">{money(b.wire_charges)}</span></span>
                       <span className="block text-muted-foreground">Router: <span className="font-medium tabular-nums text-foreground">{money(b.router_charges)}</span></span>
                     </TableCell>
                   ) : null}
-                  {mode === "shifted" ? (
+                  {mode === "shifted" && !limited ? (
                     <TableCell className="align-top text-xs">
                       <div className="flex flex-wrap gap-1">
                         {b.wire_installed ? <Badge variant="outline" className="text-[11px]">New Wire ({money(b.wire_charges)})</Badge> : null}

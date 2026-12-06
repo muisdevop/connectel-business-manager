@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft, CalendarClock, CheckCircle2, Coins, Network, Pencil, Plus,
-  Receipt, RefreshCw, Router, Tag, Trash2, UserCheck, UserX, Wallet,
+  Receipt, RefreshCw, Router, Tag, Trash2, UserCheck, Users, UserX, Wallet,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/auth/AuthContext";
@@ -34,11 +34,14 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
   const canLedgerCreate = can("ledger", "create");
   const canLedgerEdit = can("ledger", "edit");
   const canLedgerDelete = can("ledger", "delete");
+  const showCollectorAdmin = can("employees", "view") && !user?.assigned_customers_only;
+  const limited = Boolean(user?.limited_visibility);
 
   const [customer, setCustomer] = useState<Row | null>(null);
   const [balance, setBalance] = useState<OutstandingRow | null>(null);
   const [ledgerRows, setLedgerRows] = useState<Row[]>([]);
   const [allBalances, setAllBalances] = useState<OutstandingRow[]>([]);
+  const [collectorName, setCollectorName] = useState<string>("");
   const [showVoided, setShowVoided] = useState(false);
 
   const [loading, setLoading] = useState(true);
@@ -58,23 +61,28 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
     setLoading(true);
     setError(null);
     try {
-      const [cust, out, led] = await Promise.all([
+      const [cust, out, led, emps] = await Promise.all([
         api.get("customers", customerId),
         api.outstanding().catch(() => ({ rows: [] as OutstandingRow[], total: 0 })),
         canViewLedger
           ? api.list("ledger", { include_voided: canLedgerDelete && showVoided ? true : undefined })
           : Promise.resolve([] as Row[]),
+        showCollectorAdmin ? api.list("employees").catch(() => [] as Row[]) : Promise.resolve([] as Row[]),
       ]);
       setCustomer(cust);
       setAllBalances(out.rows);
       setBalance(out.rows.find((r) => r.customer_id === customerId) ?? null);
       setLedgerRows(led.filter((r) => r.customer_id === customerId));
+      const matched = cust.assigned_employee_id
+        ? emps.find((e) => e.id === cust.assigned_employee_id && !e.voided)
+        : null;
+      setCollectorName(matched ? String(matched.name ?? "") : "");
     } catch (err) {
       setError(messageFor(err));
     } finally {
       setLoading(false);
     }
-  }, [customerId, canView, canViewLedger, canLedgerDelete, showVoided]);
+  }, [customerId, canView, canViewLedger, canLedgerDelete, showVoided, showCollectorAdmin]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -114,9 +122,9 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
   }
 
   const isActive = customer.is_active !== false;
-  const listPrice = num(customer.package_list_price);
+  const listPrice = limited ? 0 : num(customer.package_list_price);
   const agreedBill = num(customer.agreed_bill_amount);
-  const uplift = listPrice > 0 && agreedBill > listPrice ? agreedBill - listPrice : 0;
+  const uplift = !limited && listPrice > 0 && agreedBill > listPrice ? agreedBill - listPrice : 0;
   const pending = balance?.outstanding ?? Math.max(0, totals.billed - totals.paid);
 
   async function toggleActive() {
@@ -142,7 +150,12 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
             <Badge variant="outline" className="font-mono text-xs">{String(customer.code)}</Badge>
             <StatusBadge value={isActive ? "Active" : "Inactive"} />
             <StatusBadge value={String(customer.customer_kind || "Existing")} />
-            {customer.distributor ? (
+            {collectorName ? (
+              <Badge variant="secondary" className="gap-1 text-xs font-normal">
+                <Users className="size-3" /> Collector: {collectorName}
+              </Badge>
+            ) : null}
+            {!limited && customer.distributor ? (
               <Badge variant="secondary" className="gap-1 text-xs font-normal">
                 <Tag className="size-3" /> {String(customer.distributor)}
               </Badge>
@@ -169,7 +182,7 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
                 <Wallet /> Receive Payment
               </Button>
             ) : null}
-            {canLedgerCreate ? (
+            {canLedgerCreate && !limited ? (
               <Button variant="outline" size="sm" onClick={() => { setEditLedgerRow(null); setChargeMode("create"); setChargeOpen(true); }}>
                 <Plus /> Add Charge
               </Button>
@@ -227,7 +240,7 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
       </div>
 
       {/* Account & Technical Detail Cards */}
-      <div className="grid gap-5 lg:grid-cols-2">
+      <div className={cn("grid gap-5", !limited && "lg:grid-cols-2")}>
         <Card className="gap-0 overflow-hidden py-0 shadow-xs">
           <CardHeader className="border-b bg-muted/35 py-3">
             <CardTitle className="text-sm font-semibold">Account, Billing &amp; Recharge Details</CardTitle>
@@ -238,13 +251,21 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
               <div className="mt-1"><StatusBadge value={isActive ? "Active" : "Inactive"} /></div>
             </div>
             <div>
-              <p className="text-xs text-muted-foreground">Distributor Label</p>
-              <p className="mt-1 font-medium">{String(customer.distributor || "—")}</p>
+              <p className="text-xs text-muted-foreground">Bandwidth / Package</p>
+              <p className="mt-1 font-semibold">{String(customer.package_speed || "—")}</p>
             </div>
-            <div>
-              <p className="text-xs text-muted-foreground">Date of Installation</p>
-              <p className="mt-1 font-medium">{formatDate(customer.installation_date)}</p>
-            </div>
+            {!limited ? (
+              <>
+                <div>
+                  <p className="text-xs text-muted-foreground">Distributor Label</p>
+                  <p className="mt-1 font-medium">{String(customer.distributor || "—")}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-muted-foreground">Date of Installation</p>
+                  <p className="mt-1 font-medium">{formatDate(customer.installation_date)}</p>
+                </div>
+              </>
+            ) : null}
             <div>
               <p className="text-xs text-muted-foreground">Agreed Billing Date</p>
               <p className="mt-1 font-medium">{formatDate(customer.agreed_billing_date)}</p>
@@ -259,7 +280,7 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
               <p className="text-xs text-muted-foreground">Customer Section</p>
               <div className="mt-1"><StatusBadge value={String(customer.customer_kind || "Existing")} /></div>
             </div>
-            {customer.notes ? (
+            {!limited && customer.notes ? (
               <div className="col-span-2 border-t pt-2.5">
                 <p className="text-xs text-muted-foreground">Notes</p>
                 <p className="mt-0.5 text-sm">{String(customer.notes)}</p>
@@ -268,52 +289,54 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
           </CardContent>
         </Card>
 
-        <Card className="gap-0 overflow-hidden py-0 shadow-xs">
-          <CardHeader className="border-b bg-muted/35 py-3">
-            <CardTitle className="flex items-center gap-2 text-sm font-semibold">
-              <Network className="size-4 text-primary" />
-              Ports, Router, OLT &amp; Setup Charges
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="grid grid-cols-2 gap-x-4 gap-y-3 p-4 text-sm">
-            <div>
-              <p className="text-xs text-muted-foreground">Bandwidth / Package</p>
-              <p className="mt-1 font-semibold">{String(customer.package_speed || "—")}</p>
-            </div>
-            <div>
-              <p className="text-xs text-muted-foreground">Client Router</p>
-              <p className="mt-1 flex items-center gap-1.5 font-medium">
-                <Router className="size-3.5 text-muted-foreground" />
-                {String(customer.router_model || "—")}
-              </p>
-            </div>
-            <div>
-              <p className="text-xs text-muted-foreground">Service Port</p>
-              <div className="mt-1"><StatusBadge value={String(customer.service_port || "Unassigned")} /></div>
-            </div>
-            <div>
-              <p className="text-xs text-muted-foreground">OLT Type &amp; Port</p>
-              <div className="mt-1 flex flex-wrap gap-1.5">
-                <StatusBadge value={String(customer.olt_type || "Unassigned")} />
-                <StatusBadge value={String(customer.olt_port || "Unassigned")} />
-              </div>
-            </div>
-            <div className="col-span-2 grid grid-cols-3 gap-2 border-t pt-2.5">
+        {!limited ? (
+          <Card className="gap-0 overflow-hidden py-0 shadow-xs">
+            <CardHeader className="border-b bg-muted/35 py-3">
+              <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+                <Network className="size-4 text-primary" />
+                Ports, Router, OLT &amp; Setup Charges
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="grid grid-cols-2 gap-x-4 gap-y-3 p-4 text-sm">
               <div>
-                <p className="text-xs text-muted-foreground">Wire Charges</p>
-                <p className="font-medium tabular-nums">{money(totals.wire)}</p>
+                <p className="text-xs text-muted-foreground">Bandwidth / Package</p>
+                <p className="mt-1 font-semibold">{String(customer.package_speed || "—")}</p>
               </div>
               <div>
-                <p className="text-xs text-muted-foreground">Router Charges</p>
-                <p className="font-medium tabular-nums">{money(totals.router)}</p>
+                <p className="text-xs text-muted-foreground">Client Router</p>
+                <p className="mt-1 flex items-center gap-1.5 font-medium">
+                  <Router className="size-3.5 text-muted-foreground" />
+                  {String(customer.router_model || "—")}
+                </p>
               </div>
               <div>
-                <p className="text-xs text-muted-foreground">Shifting Fees</p>
-                <p className="font-medium tabular-nums">{money(totals.shifting)}</p>
+                <p className="text-xs text-muted-foreground">Service Port</p>
+                <div className="mt-1"><StatusBadge value={String(customer.service_port || "Unassigned")} /></div>
               </div>
-            </div>
-          </CardContent>
-        </Card>
+              <div>
+                <p className="text-xs text-muted-foreground">OLT Type &amp; Port</p>
+                <div className="mt-1 flex flex-wrap gap-1.5">
+                  <StatusBadge value={String(customer.olt_type || "Unassigned")} />
+                  <StatusBadge value={String(customer.olt_port || "Unassigned")} />
+                </div>
+              </div>
+              <div className="col-span-2 grid grid-cols-3 gap-2 border-t pt-2.5">
+                <div>
+                  <p className="text-xs text-muted-foreground">Wire Charges</p>
+                  <p className="font-medium tabular-nums">{money(totals.wire)}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-muted-foreground">Router Charges</p>
+                  <p className="font-medium tabular-nums">{money(totals.router)}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-muted-foreground">Shifting Fees</p>
+                  <p className="font-medium tabular-nums">{money(totals.shifting)}</p>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        ) : null}
       </div>
 
       {/* Ledger History Table */}

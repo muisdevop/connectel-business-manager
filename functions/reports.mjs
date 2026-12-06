@@ -1,7 +1,7 @@
 // Report endpoints. All aggregation is pure (calc.mjs); this layer only loads rows
 // and gates access by module. Money/qty arrive as text and calc parses with Number().
 import { AppError, json, rows } from './http.mjs';
-import { can } from './rbac.mjs';
+import { can, redactOutstandingRow, resolveAssignedOnly } from './rbac.mjs';
 import {
   dashboard, pnlForRange, groupedPnl, customerBalances, totalOutstanding, pendingsByDueDate,
   stockBalances, salaryLiabilityComputed, totalSalaryOutstanding, reconciliationRange, monthEnd,
@@ -30,6 +30,10 @@ function gate(user, module) {
   if (!can(user, module, 'view')) throw new AppError('forbidden', 403);
 }
 
+function assertUnscopedReport(user) {
+  if (resolveAssignedOnly(user)) throw new AppError('forbidden', 403);
+}
+
 function rangeParams(url, fallbackFrom, fallbackTo) {
   const from = url.searchParams.get('from') ?? fallbackFrom;
   const to = url.searchParams.get('to') ?? fallbackTo;
@@ -40,6 +44,7 @@ function rangeParams(url, fallbackFrom, fallbackTo) {
 export async function dashboardReport(ctx) {
   const { db, user, url } = ctx;
   gate(user, 'dashboard');
+  assertUnscopedReport(user);
   const month = url.searchParams.get('month') ?? currentMonth();
   if (!isMonth(month)) throw new AppError('invalid_input', 400);
   const data = await loadData(db);
@@ -49,6 +54,7 @@ export async function dashboardReport(ctx) {
 export async function pnlReport(ctx) {
   const { db, user, url } = ctx;
   gate(user, 'pnl');
+  assertUnscopedReport(user);
   const month = currentMonth();
   const { from, to } = rangeParams(url, `${month}-01`, monthEnd(month));
   const group = url.searchParams.get('group') ?? 'day';
@@ -61,18 +67,31 @@ export async function outstandingReport(ctx) {
   const { db, user } = ctx;
   gate(user, 'customers');
   const data = await loadData(db);
-  const rows = customerBalances(data.ledger, data.customers);
-  const pendings = pendingsByDueDate(data.ledger, data.customers);
+  let customers = data.customers;
+  let ledger = data.ledger;
+  if (resolveAssignedOnly(user)) {
+    const empId = user.employee_id;
+    customers = empId ? customers.filter((c) => !c.voided && c.assigned_employee_id === empId) : [];
+    const allowed = new Set(customers.map((c) => c.id));
+    ledger = ledger.filter((l) => l.customer_id && allowed.has(l.customer_id));
+  }
+  const rawRows = customerBalances(ledger, customers);
+  const pendings = pendingsByDueDate(ledger, customers);
+  const rowsOut = rawRows.map((r) => redactOutstandingRow(user, r));
+  const byDueOut = pendings.by_due.map((g) => ({
+    ...g,
+    rows: g.rows.map((r) => redactOutstandingRow(user, r)),
+  }));
   const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
   return json({
-    rows,
-    total: totalOutstanding(data.ledger, data.customers),
-    by_due: pendings.by_due,
+    rows: rowsOut,
+    total: totalOutstanding(ledger, customers),
+    by_due: byDueOut,
     summary: {
-      total_billed: round2(rows.reduce((a, r) => a + r.bills, 0)),
-      total_received: round2(rows.reduce((a, r) => a + r.payments, 0)),
-      total_cash: round2(rows.reduce((a, r) => a + r.cash_received, 0)),
-      total_bank: round2(rows.reduce((a, r) => a + r.bank_received, 0)),
+      total_billed: round2(rawRows.reduce((a, r) => a + r.bills, 0)),
+      total_received: round2(rawRows.reduce((a, r) => a + r.payments, 0)),
+      total_cash: round2(rawRows.reduce((a, r) => a + r.cash_received, 0)),
+      total_bank: round2(rawRows.reduce((a, r) => a + r.bank_received, 0)),
       pending_count: pendings.rows.length,
     },
   });
@@ -81,6 +100,7 @@ export async function outstandingReport(ctx) {
 export async function stockReport(ctx) {
   const { db, user } = ctx;
   gate(user, 'stock');
+  assertUnscopedReport(user);
   const data = await loadData(db);
   return json({ rows: stockBalances(data.stock, data.items) });
 }
@@ -88,6 +108,7 @@ export async function stockReport(ctx) {
 export async function salaryLiabilitiesReport(ctx) {
   const { db, user } = ctx;
   gate(user, 'salary_liabilities');
+  assertUnscopedReport(user);
   const [liabilities, employees] = await Promise.all([table(db, 'salary_liabilities'), table(db, 'employees')]);
   const nameOf = new Map(employees.map((e) => [e.id, e.name]));
   const rowsOut = liabilities.filter((r) => !r.voided)
@@ -103,6 +124,7 @@ export async function salaryLiabilitiesReport(ctx) {
 export async function reconciliationReport(ctx) {
   const { db, user, url } = ctx;
   gate(user, 'reconciliation');
+  assertUnscopedReport(user);
   const month = currentMonth();
   const { from, to } = rangeParams(url, `${month}-01`, monthEnd(month));
   const data = await loadData(db);
@@ -120,6 +142,7 @@ const AUDIT_TABLES = [
 export async function auditReport(ctx) {
   const { db, user, url } = ctx;
   gate(user, 'audit');
+  assertUnscopedReport(user);
   const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 100));
   const users = await table(db, 'users');
   const nameOf = new Map(users.map((u) => [u.id, u.display_name || u.username]));

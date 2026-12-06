@@ -30,6 +30,7 @@ export function customerBalances(ledgerRows, customers) {
     const latestPay = paymentRows[0] ?? null;
     return {
       customer_id: c.id,
+      assigned_employee_id: c.assigned_employee_id ?? null,
       code: c.code,
       name: c.name,
       phone: c.phone ?? '',

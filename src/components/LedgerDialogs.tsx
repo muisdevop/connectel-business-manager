@@ -569,7 +569,7 @@ export function LedgerEntryDialog({
             </Select>
             {selectedCust ? (
               <p className="text-xs text-muted-foreground">
-                Installed: {formatDate(selectedCust.installation_date)} · Agreed bill: {money(selectedCust.agreed_bill_amount)} ·{" "}
+                {!user?.limited_visibility ? `Installed: ${formatDate(selectedCust.installation_date)} · ` : ""}Agreed bill: {money(selectedCust.agreed_bill_amount)} ·{" "}
                 <span className={selectedBal && selectedBal.outstanding > 0 ? "font-medium text-amber-600 dark:text-amber-400" : ""}>
                   Current pending: {money(selectedBal?.outstanding ?? 0)}
                 </span>

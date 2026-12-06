@@ -6,7 +6,9 @@ import { AppError, errorJson, json, readJson, rows } from './http.mjs';
 import {
   RESOURCES, validateFields, serializeFields, deserializeFields, incomeTypeForCharge,
 } from './domain.mjs';
-import { can, canEditRow } from './rbac.mjs';
+import {
+  can, canEditRow, redactCustomerRow, redactIncomeRow, redactLedgerRow, resolveAssignedOnly,
+} from './rbac.mjs';
 import { inRange } from './calc.mjs';
 import { sha256Hex } from './sessions.mjs';
 
@@ -25,6 +27,43 @@ function dateFieldOf(spec) {
 function present(row) {
   const { fingerprint, ...rest } = row;
   return rest;
+}
+
+async function allowedCustomerSet(db, user) {
+  if (!resolveAssignedOnly(user)) return null;
+  if (!user.employee_id) return new Set();
+  const customers = rows(await db.from('customers').select('id,assigned_employee_id,voided').limit(FETCH_LIMIT));
+  return new Set(
+    customers.filter((c) => !c.voided && c.assigned_employee_id === user.employee_id).map((c) => c.id),
+  );
+}
+
+function isRowAllowedForScopedUser(resource, row, allowed, user) {
+  if (!allowed) return true;
+  if (resource === 'customers') return !row.voided && allowed.has(row.id);
+  if (resource === 'ledger') return Boolean(row.customer_id && allowed.has(row.customer_id));
+  if (resource === 'income') {
+    return Boolean((row.customer_id && allowed.has(row.customer_id)) || (!row.customer_id && row.created_by === user.id));
+  }
+  return true;
+}
+
+function applyVisibility(user, resource, row) {
+  const clean = present(row);
+  if (resource === 'customers') return redactCustomerRow(user, clean);
+  if (resource === 'ledger') return redactLedgerRow(user, clean);
+  if (resource === 'income') return redactIncomeRow(user, clean);
+  return clean;
+}
+
+async function verifyEmployeeIfPresent(db, employeeId) {
+  if (!employeeId) return;
+  const emp = await loadRow(db, 'employees', employeeId);
+  if (!emp || emp.voided) {
+    const err = new AppError('invalid_input', 400);
+    err.field = 'assigned_employee_id';
+    throw err;
+  }
 }
 
 async function fetchAll(db, table) {
@@ -120,9 +159,10 @@ async function list(ctx, resource) {
   const { db, user, url } = ctx;
   const spec = RESOURCES[resource];
   requireAction(user, spec, 'view');
-  const all = await fetchAll(db, spec.table);
+  const [all, allowed] = await Promise.all([fetchAll(db, spec.table), allowedCustomerSet(db, user)]);
   const includeVoided = url.searchParams.get('include_voided') === 'true' && can(user, spec.module, 'delete');
   let out = all.filter((r) => (includeVoided ? true : !r.voided));
+  if (allowed) out = out.filter((r) => isRowAllowedForScopedUser(resource, r, allowed, user));
   const df = dateFieldOf(spec);
   const from = url.searchParams.get('from');
   const to = url.searchParams.get('to');
@@ -131,7 +171,7 @@ async function list(ctx, resource) {
   if (df && from && to) out = out.filter((r) => inRange(r[df], from, to));
   if (df) out.sort((a, b) => String(b[df] ?? '').localeCompare(String(a[df] ?? '')) || String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')));
   else out.sort((a, b) => String(a.code ?? a.name ?? '').localeCompare(String(b.code ?? b.name ?? '')));
-  return json(out.map(present));
+  return json(out.map((r) => applyVisibility(user, resource, r)));
 }
 
 async function getOne(ctx, resource, id) {
@@ -139,9 +179,10 @@ async function getOne(ctx, resource, id) {
   const spec = RESOURCES[resource];
   requireAction(user, spec, 'view');
   if (!isUuid(id)) throw new AppError('not_found', 404);
-  const row = await loadRow(db, spec.table, id);
+  const [row, allowed] = await Promise.all([loadRow(db, spec.table, id), allowedCustomerSet(db, user)]);
   if (!row) throw new AppError('not_found', 404);
-  return json(present(row));
+  if (allowed && !isRowAllowedForScopedUser(resource, row, allowed, user)) throw new AppError('forbidden', 403);
+  return json(applyVisibility(user, resource, row));
 }
 
 async function create(ctx, resource) {
@@ -150,6 +191,18 @@ async function create(ctx, resource) {
   requireAction(user, spec, 'create');
   const body = await readJson(request);
   const cleaned = validateFields(resource, body, { partial: false });
+  const allowed = await allowedCustomerSet(db, user);
+  if (allowed) {
+    if (resource === 'customers') {
+      if (!user.employee_id) throw new AppError('forbidden', 403);
+      cleaned.assigned_employee_id = user.employee_id;
+    } else if (resource === 'ledger') {
+      if (!cleaned.customer_id || !allowed.has(cleaned.customer_id)) throw new AppError('forbidden', 403);
+    } else if (resource === 'income') {
+      if (cleaned.customer_id && !allowed.has(cleaned.customer_id)) throw new AppError('forbidden', 403);
+    }
+  }
+  if (resource === 'customers') await verifyEmployeeIfPresent(db, cleaned.assigned_employee_id);
   const fingerprint = await sha256Hex(JSON.stringify(cleaned));
   const now = new Date().toISOString();
 
@@ -174,14 +227,14 @@ async function create(ctx, resource) {
   const inserted = rows(await db.from(spec.table).insertIfAbsent(row, { onConflict: conflictCol }).select('*'));
   if (inserted.length === 1) {
     if (resource === 'ledger') await syncIncomeFromLedger(db, user, inserted[0]);
-    return json(present(inserted[0]), 201);
+    return json(applyVisibility(user, resource, inserted[0]), 201);
   }
 
   const existing = rows(await db.from(spec.table).select('*').eq(conflictCol, row[conflictCol]).limit(1));
   if (existing.length !== 1) return errorJson('create_unconfirmed', 503);
   if (spec.uniqueField) return errorJson(spec.uniqueField === 'code' ? 'code_taken' : 'date_exists', 409);
   if (existing[0].fingerprint !== fingerprint) return errorJson('idempotency_conflict', 409);
-  return json(present(existing[0]), 200);
+  return json(applyVisibility(user, resource, existing[0]), 200);
 }
 
 async function update(ctx, resource, id) {
@@ -189,14 +242,29 @@ async function update(ctx, resource, id) {
   const spec = RESOURCES[resource];
   requireAction(user, spec, 'edit');
   if (!isUuid(id)) throw new AppError('not_found', 404);
-  const current = await loadRow(db, spec.table, id);
+  const [current, allowed] = await Promise.all([loadRow(db, spec.table, id), allowedCustomerSet(db, user)]);
   if (!current || current.voided) throw new AppError('not_found', 404);
   if (!canEditRow(user, current)) throw new AppError('forbidden', 403);
+  if (allowed && !isRowAllowedForScopedUser(resource, current, allowed, user)) throw new AppError('forbidden', 403);
 
   const body = await readJson(request);
   const version = body?.version;
   if (!Number.isInteger(version) || version < 1 || version >= 2147483647) throw new AppError('invalid_input', 400);
   const cleaned = validateFields(resource, body, { partial: true });
+  if (allowed) {
+    if (resource === 'customers' && cleaned.assigned_employee_id !== undefined && cleaned.assigned_employee_id !== user.employee_id) {
+      throw new AppError('forbidden', 403);
+    }
+    if (resource === 'ledger' && cleaned.customer_id !== undefined && (!cleaned.customer_id || !allowed.has(cleaned.customer_id))) {
+      throw new AppError('forbidden', 403);
+    }
+    if (resource === 'income' && cleaned.customer_id !== undefined && cleaned.customer_id && !allowed.has(cleaned.customer_id)) {
+      throw new AppError('forbidden', 403);
+    }
+  }
+  if (resource === 'customers' && cleaned.assigned_employee_id) {
+    await verifyEmployeeIfPresent(db, cleaned.assigned_employee_id);
+  }
 
   const merged = { ...deserializeFields(resource, current), ...cleaned };
   const fingerprint = await sha256Hex(JSON.stringify(merged));
@@ -206,7 +274,7 @@ async function update(ctx, resource, id) {
     .eq('id', id).eq('version', version).select('*'));
   if (updated.length !== 1) return errorJson('write_conflict', 409);
   if (resource === 'ledger') await syncIncomeFromLedger(db, user, updated[0]);
-  return json(present(updated[0]));
+  return json(applyVisibility(user, resource, updated[0]));
 }
 
 async function voidRow(ctx, resource, id) {
@@ -214,16 +282,17 @@ async function voidRow(ctx, resource, id) {
   const spec = RESOURCES[resource];
   requireAction(user, spec, 'delete');
   if (!isUuid(id)) throw new AppError('not_found', 404);
-  const current = await loadRow(db, spec.table, id);
+  const [current, allowed] = await Promise.all([loadRow(db, spec.table, id), allowedCustomerSet(db, user)]);
   if (!current) throw new AppError('not_found', 404);
-  if (current.voided) return json(present(current));
+  if (allowed && !isRowAllowedForScopedUser(resource, current, allowed, user)) throw new AppError('forbidden', 403);
+  if (current.voided) return json(applyVisibility(user, resource, current));
   const now = new Date().toISOString();
   const updated = rows(await db.from(spec.table)
     .update({ voided: true, voided_by: user.id, voided_at: now, version: current.version + 1, updated_by: user.id, updated_at: now })
     .eq('id', id).eq('version', current.version).select('*'));
   if (updated.length !== 1) return errorJson('write_conflict', 409);
   if (resource === 'ledger') await syncIncomeFromLedger(db, user, updated[0]);
-  return json(present(updated[0]));
+  return json(applyVisibility(user, resource, updated[0]));
 }
 
 // Dispatch a matched resource path. id is null for the collection route.

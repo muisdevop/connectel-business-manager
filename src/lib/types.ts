@@ -1,7 +1,7 @@
 // Shared frontend types. Permissions come from the server (/api/me); the UI never
 // re-derives them. Register rows store money/qty as text, so row values are loose.
 
-export type Role = "admin" | "accountant" | "cashier" | "viewer" | "custom";
+export type Role = "admin" | "accountant" | "cashier" | "collector" | "viewer" | "custom";
 export type Action = "view" | "create" | "edit" | "delete";
 export type Module =
   | "dashboard" | "income" | "expenses" | "cashbook" | "ledger" | "customers"
@@ -16,11 +16,19 @@ export interface User {
   display_name: string;
   role: Role;
   edit_own_only?: boolean;
+  employee_id?: string | null;
+  assigned_customers_only?: boolean;
+  limited_visibility?: boolean;
+  mask_phone?: boolean;
 }
 
 export interface PublicUser extends User {
   permissions: Permissions;
   edit_own_only: boolean;
+  employee_id: string | null;
+  assigned_customers_only: boolean;
+  limited_visibility: boolean;
+  mask_phone: boolean;
   is_active: boolean;
   created_at: string;
   version: number;
@@ -160,6 +168,7 @@ export interface PnlReport {
 
 export interface OutstandingRow {
   customer_id: string;
+  assigned_employee_id?: string | null;
   code: string;
   name: string;
   phone?: string;

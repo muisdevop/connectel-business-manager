@@ -14,7 +14,10 @@ import { rows } from './http.mjs';
 import { sha256Hex } from './sessions.mjs';
 import { hashPassword } from './passwords.mjs';
 import { RESOURCES, validateFields, serializeFields } from './domain.mjs';
-import { isRole, permissionsFor } from './rbac.mjs';
+import {
+  isRole, permissionsFor, resolveAssignedOnly, resolveEditOwnOnly,
+  resolveLimitedVisibility, resolveMaskPhone,
+} from './rbac.mjs';
 
 // Deterministic UUID-shaped id from a stable natural key (Postgres uuid accepts any 32 hex).
 export async function detId(key) {
@@ -158,7 +161,11 @@ async function createUser(db, account, password, now) {
   const row = {
     id, username: account.username, display_name: account.display_name, role: account.role,
     permissions: account.permissions ?? permissionsFor(account.role),
-    edit_own_only: account.edit_own_only ?? (account.role === 'cashier'),
+    edit_own_only: account.edit_own_only ?? resolveEditOwnOnly(account.role),
+    employee_id: account.employee_id ?? null,
+    assigned_customers_only: account.assigned_customers_only ?? resolveAssignedOnly(account.role),
+    limited_visibility: account.limited_visibility ?? resolveLimitedVisibility(account.role),
+    mask_phone: account.mask_phone ?? resolveMaskPhone(account.role),
     password_salt: derived.salt, password_hash: derived.hash, password_iterations: derived.iterations,
     is_active: true, created_at: now, updated_at: now, version: 1,
   };

@@ -431,13 +431,19 @@ export function refLabel(row: Record<string, unknown>): string {
   return code && name ? `${code} — ${name}` : name || code || "Untitled";
 }
 
+const REPORT_MODULES_BLOCKED_WHEN_SCOPED: Module[] = [
+  "dashboard", "reconciliation", "pnl", "salary_liabilities", "audit", "stock",
+];
+
 // First active nav route the role is allowed to view. Drives post-login landing and
-// "home" so limited roles (e.g. cashier) never land on a forbidden or coming-soon route.
-export function firstAccessibleRoute(permissions: Permissions | null): string {
+// "home" so limited roles (e.g. cashier, collector) never land on a forbidden or coming-soon route.
+export function firstAccessibleRoute(permissions: Permissions | null, assignedCustomersOnly = false): string {
   for (const group of NAV) {
     for (const item of group.items) {
-      if (!item.comingSoon && permissions?.[item.module]?.includes("view")) return item.path;
+      if (item.comingSoon) continue;
+      if (assignedCustomersOnly && REPORT_MODULES_BLOCKED_WHEN_SCOPED.includes(item.module)) continue;
+      if (permissions?.[item.module]?.includes("view")) return item.path;
     }
   }
-  return "/dashboard";
+  return "/customers";
 }

@@ -14,6 +14,10 @@ CREATE TABLE app.users (
   role text NOT NULL,
   permissions jsonb,
   edit_own_only boolean NOT NULL DEFAULT false,
+  employee_id uuid,
+  assigned_customers_only boolean NOT NULL DEFAULT false,
+  limited_visibility boolean NOT NULL DEFAULT false,
+  mask_phone boolean NOT NULL DEFAULT false,
   password_salt text NOT NULL,
   password_hash text NOT NULL,
   password_iterations integer NOT NULL,
@@ -60,6 +64,7 @@ CREATE TABLE app.customers (
   due_date text,
   customer_kind text NOT NULL,
   is_active boolean NOT NULL DEFAULT true,
+  assigned_employee_id uuid,
   distributor text NOT NULL DEFAULT '',
   recharge_date text,
   recharge_status text NOT NULL DEFAULT 'On Time',
@@ -80,6 +85,7 @@ CREATE TABLE app.customers (
   voided_at timestamptz,
   fingerprint text NOT NULL
 );
+CREATE INDEX customers_assigned_employee_idx ON app.customers (assigned_employee_id);
 
 CREATE TABLE app.items (
   id uuid PRIMARY KEY,

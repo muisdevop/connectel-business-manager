@@ -122,11 +122,40 @@ export const api = {
   audit: (limit = 100) => request<AuditReport>(`/api/audit${qs({ limit })}`),
 
   listUsers: () => request<{ users: PublicUser[]; roles: string[]; templates: Record<string, Permissions> }>("/api/users"),
-  createUser: (body: { username: string; password: string; role: string; display_name?: string; permissions?: Permissions; edit_own_only?: boolean }) =>
-    request<{ user: PublicUser }>("/api/users", { method: "POST", body }),
-  updateUser: (id: string, body: { version: number; role?: string; is_active?: boolean; display_name?: string; password?: string; permissions?: Permissions; edit_own_only?: boolean }) =>
-    request<{ user: PublicUser }>(`/api/users/${id}`, { method: "PATCH", body }),
+  createUser: (body: {
+    username: string;
+    password: string;
+    role: string;
+    display_name?: string;
+    permissions?: Permissions;
+    edit_own_only?: boolean;
+    employee_id?: string | null;
+    assigned_customers_only?: boolean;
+    limited_visibility?: boolean;
+    mask_phone?: boolean;
+  }) => request<{ user: PublicUser }>("/api/users", { method: "POST", body }),
+  updateUser: (
+    id: string,
+    body: {
+      version: number;
+      role?: string;
+      is_active?: boolean;
+      display_name?: string;
+      password?: string;
+      permissions?: Permissions;
+      edit_own_only?: boolean;
+      employee_id?: string | null;
+      assigned_customers_only?: boolean;
+      limited_visibility?: boolean;
+      mask_phone?: boolean;
+    },
+  ) => request<{ user: PublicUser }>(`/api/users/${id}`, { method: "PATCH", body }),
   deactivateUser: (id: string) => request<{ user: PublicUser }>(`/api/users/${id}`, { method: "DELETE" }),
+  assignCustomers: (body: { employee_id: string | null; customer_ids: string[]; replace?: boolean }) =>
+    request<{ ok: boolean; updated: number; employee_id: string | null; customer_ids: string[] }>("/api/customers/assign", {
+      method: "POST",
+      body,
+    }),
   updateCustomerOptions: (body: { service_ports?: string[]; olt_types?: string[]; olt_ports?: string[]; distributors?: string[] }) =>
     request<Meta>("/api/settings/customer-options", { method: "PUT", body }),
 };

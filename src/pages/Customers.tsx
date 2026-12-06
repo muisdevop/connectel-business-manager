@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import {
   ArrowUpRight, CalendarClock, CheckCircle2, Contact, Eye, Loader2, MoreHorizontal,
   Network, Pencil, Plus, RefreshCw, Router, Search, Settings2, Tag, Trash2,
-  TriangleAlert, UserCheck, UserX, Wallet,
+  TriangleAlert, UserCheck, Users as UsersIcon, UserX, Wallet,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/auth/AuthContext";
@@ -43,15 +43,20 @@ const ALL = "__all__";
 const CUSTOM = "__custom__";
 
 export function Customers() {
-  const { can, meta } = useAuth();
+  const { user, can, meta } = useAuth();
   const canView = can("customers", "view");
   const canCreate = can("customers", "create");
   const canEdit = can("customers", "edit");
   const canDelete = can("customers", "delete");
   const canLedgerCreate = can("ledger", "create");
+  const canEmployeesView = can("employees", "view");
+  const limitedVisibility = Boolean(user?.limited_visibility);
+  const scopedOnly = Boolean(user?.assigned_customers_only);
+  const showCollectorAdmin = canEmployeesView && !scopedOnly;
 
   const [rows, setRows] = useState<Row[]>([]);
   const [balances, setBalances] = useState<OutstandingRow[]>([]);
+  const [employees, setEmployees] = useState<Row[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -61,7 +66,12 @@ export function Customers() {
   const [activeFilter, setActiveFilter] = useState("all");
   const [distributorFilter, setDistributorFilter] = useState(ALL);
   const [rechargeFilter, setRechargeFilter] = useState(ALL);
+  const [collectorFilter, setCollectorFilter] = useState(ALL);
   const [includeVoided, setIncludeVoided] = useState(false);
+
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkEmployeeId, setBulkEmployeeId] = useState("__unassigned__");
+  const [bulkPending, setBulkPending] = useState(false);
 
   const [servicePortFilter, setServicePortFilter] = useState(ALL);
   const [oltTypeFilter, setOltTypeFilter] = useState(ALL);
@@ -82,22 +92,27 @@ export function Customers() {
     setLoading(true);
     setError(null);
     try {
-      const [custs, out] = await Promise.all([
+      const [custs, out, emps] = await Promise.all([
         api.list("customers", { include_voided: includeVoided ? true : undefined }),
         api.outstanding().catch(() => ({ rows: [] as OutstandingRow[], total: 0 })),
+        showCollectorAdmin ? api.list("employees").catch(() => [] as Row[]) : Promise.resolve([] as Row[]),
       ]);
       setRows(custs);
       setBalances(out.rows);
+      setEmployees(emps.filter((e) => !e.voided));
+      setSelectedIds(new Set());
     } catch (err) {
       setError(messageFor(err));
     } finally {
       setLoading(false);
     }
-  }, [canView, includeVoided]);
+  }, [canView, includeVoided, showCollectorAdmin]);
 
   useEffect(() => { void load(); }, [load]);
 
   const balanceMap = useMemo(() => new Map(balances.map((b) => [b.customer_id, b])), [balances]);
+  const activeEmployees = useMemo(() => employees.filter((e) => e.is_active !== false), [employees]);
+  const employeeMap = useMemo(() => new Map(employees.map((e) => [e.id, String(e.name ?? "")])), [employees]);
 
   const stats = useMemo(() => {
     const valid = rows.filter((r) => !r.voided);
@@ -170,21 +185,28 @@ export function Customers() {
       const isAct = r.is_active !== false;
       if (activeFilter === "active" && !isAct) return false;
       if (activeFilter === "inactive" && isAct) return false;
-      if (distributorFilter !== ALL && String(r.distributor ?? "") !== distributorFilter) return false;
+      if (!limitedVisibility && distributorFilter !== ALL && String(r.distributor ?? "") !== distributorFilter) return false;
       if (rechargeFilter !== ALL && String(r.recharge_status || "On Time") !== rechargeFilter) return false;
+      if (showCollectorAdmin && collectorFilter !== ALL) {
+        const empId = String(r.assigned_employee_id ?? "");
+        if (collectorFilter === "__unassigned__" && empId !== "") return false;
+        if (collectorFilter !== "__unassigned__" && empId !== collectorFilter) return false;
+      }
       if (!q) return true;
+      const empName = employeeMap.get(String(r.assigned_employee_id ?? "")) ?? "";
       const text = [
         r.code, r.name, r.phone, r.address, r.distributor, r.package_speed,
-        r.router_model, r.service_port, r.olt_type, r.recharge_status, r.notes,
+        r.router_model, r.service_port, r.olt_type, r.recharge_status, empName, r.notes,
       ].map((v) => String(v ?? "")).join(" ").toLowerCase();
       return text.includes(q);
     });
-  }, [rows, segment, activeFilter, distributorFilter, rechargeFilter, search]);
+  }, [rows, segment, activeFilter, limitedVisibility, distributorFilter, rechargeFilter, showCollectorAdmin, collectorFilter, employeeMap, search]);
 
   const collectiveSort = useSort(visibleCollective, {
     code: (r) => r.code,
     name: (r) => r.name,
     is_active: (r) => (r.is_active !== false ? 1 : 0),
+    collector: (r) => employeeMap.get(String(r.assigned_employee_id ?? "")) ?? "",
     distributor: (r) => r.distributor,
     package_speed: (r) => r.package_speed,
     installation_date: (r) => r.installation_date,
@@ -251,6 +273,53 @@ export function Customers() {
     await load();
   }
 
+  async function handleBulkAssign() {
+    if (selectedIds.size === 0) return;
+    setBulkPending(true);
+    try {
+      const targetEmp = bulkEmployeeId === "__unassigned__" ? null : bulkEmployeeId;
+      await api.assignCustomers({
+        employee_id: targetEmp,
+        customer_ids: Array.from(selectedIds),
+        replace: false,
+      });
+      toast.success(
+        targetEmp
+          ? `Assigned ${selectedIds.size} customer(s) to ${employeeMap.get(targetEmp) || "collector"}.`
+          : `Unassigned ${selectedIds.size} customer(s).`,
+      );
+      await load();
+    } catch (err) {
+      toast.error(messageFor(err));
+    } finally {
+      setBulkPending(false);
+    }
+  }
+
+  function toggleRowSelection(id: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  const selectableRows = collectiveSort.rows.filter((r) => !r.voided);
+  const allVisibleSelected = selectableRows.length > 0 && selectableRows.every((r) => selectedIds.has(r.id));
+
+  function toggleSelectAllVisible() {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) {
+        for (const r of selectableRows) next.delete(r.id);
+      } else {
+        for (const r of selectableRows) next.add(r.id);
+      }
+      return next;
+    });
+  }
+
   const assignedPortsSummary = servicePorts
     .filter((p) => p !== "Unassigned" && (stats.byServicePort[p] ?? 0) > 0)
     .slice(0, 4)
@@ -262,23 +331,27 @@ export function Customers() {
       <PageHeader
         title="Customers"
         badge={`${stats.total} active${stats.inactiveCount > 0 ? ` · ${stats.inactiveCount} inactive` : ""}`}
-        description="Collective customer profiles, Active/Inactive status, distributor tags, recharge tracking, and custom OLT/service ports."
+        description={
+          scopedOnly || limitedVisibility
+            ? "Customer directory, monthly billing, recharge dates, and pending balances."
+            : "Collective customer profiles, collector assignment, distributor tags, recharge tracking, and custom OLT/service ports."
+        }
         actions={
           <>
             <Button variant="outline" size="icon" onClick={() => void load()} aria-label="Refresh" title="Refresh">
               <RefreshCw />
             </Button>
-            {canEdit ? (
+            {canEdit && !limitedVisibility ? (
               <Button variant="outline" onClick={() => setCustomizeOpen(true)}>
                 <Settings2 /> Customize Ports &amp; Tags
               </Button>
             ) : null}
-            {canCreate ? <Button onClick={openCreate}><Plus /> Add customer</Button> : null}
+            {canCreate && !scopedOnly ? <Button onClick={openCreate}><Plus /> Add customer</Button> : null}
           </>
         }
       />
 
-      <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
+      <div className={cn("grid grid-cols-2 gap-3.5", !limitedVisibility && "lg:grid-cols-4")}>
         <KpiCard
           label="Active Customers"
           value={String(stats.total)}
@@ -292,31 +365,35 @@ export function Customers() {
           icon={Wallet}
           tone="positive"
           loading={loading}
-          hint={stats.customUplift > 0 ? `Includes +${money(stats.customUplift)} dedicated uplift` : "Active customers agreed billing"}
+          hint={!limitedVisibility && stats.customUplift > 0 ? `Includes +${money(stats.customUplift)} dedicated uplift` : "Active customers agreed billing"}
         />
-        <KpiCard
-          label="GPON / EPON Split"
-          value={`${stats.byOlt.GPON ?? 0} GPON · ${stats.byOlt.EPON ?? 0} EPON`}
-          icon={Network}
-          tone="info"
-          loading={loading}
-          hint={`${stats.byOlt.Unassigned ?? 0} unassigned OLT`}
-        />
-        <KpiCard
-          label="Service Ports Assigned"
-          value={`${stats.allValid - (stats.byServicePort.Unassigned ?? 0)} Assigned`}
-          icon={Router}
-          tone="info"
-          loading={loading}
-          hint={assignedPortsSummary || "No ports assigned yet"}
-        />
+        {!limitedVisibility ? (
+          <>
+            <KpiCard
+              label="GPON / EPON Split"
+              value={`${stats.byOlt.GPON ?? 0} GPON · ${stats.byOlt.EPON ?? 0} EPON`}
+              icon={Network}
+              tone="info"
+              loading={loading}
+              hint={`${stats.byOlt.Unassigned ?? 0} unassigned OLT`}
+            />
+            <KpiCard
+              label="Service Ports Assigned"
+              value={`${stats.allValid - (stats.byServicePort.Unassigned ?? 0)} Assigned`}
+              icon={Router}
+              tone="info"
+              loading={loading}
+              hint={assignedPortsSummary || "No ports assigned yet"}
+            />
+          </>
+        ) : null}
       </div>
 
-      <Tabs value={tab} onValueChange={setTab} className="space-y-4">
+      <Tabs value={limitedVisibility ? "all" : tab} onValueChange={setTab} className="space-y-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <TabsList>
             <TabsTrigger value="all">All Customers ({rows.filter((r) => !r.voided).length})</TabsTrigger>
-            <TabsTrigger value="ports">Ports &amp; OLT / Router</TabsTrigger>
+            {!limitedVisibility ? <TabsTrigger value="ports">Ports &amp; OLT / Router</TabsTrigger> : null}
           </TabsList>
 
           <div className="relative w-full sm:max-w-xs">
@@ -356,13 +433,28 @@ export function Customers() {
                 </SelectContent>
               </Select>
 
-              <Select value={distributorFilter} onValueChange={setDistributorFilter}>
-                <SelectTrigger className="h-8 w-[160px]"><SelectValue placeholder="Distributor" /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={ALL}>All Distributors</SelectItem>
-                  {distributors.map((d) => <SelectItem key={d} value={d}>{d}</SelectItem>)}
-                </SelectContent>
-              </Select>
+              {!limitedVisibility ? (
+                <Select value={distributorFilter} onValueChange={setDistributorFilter}>
+                  <SelectTrigger className="h-8 w-[160px]"><SelectValue placeholder="Distributor" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={ALL}>All Distributors</SelectItem>
+                    {distributors.map((d) => <SelectItem key={d} value={d}>{d}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              ) : null}
+
+              {showCollectorAdmin ? (
+                <Select value={collectorFilter} onValueChange={setCollectorFilter}>
+                  <SelectTrigger className="h-8 w-[170px]"><SelectValue placeholder="Collector" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={ALL}>All Collectors</SelectItem>
+                    <SelectItem value="__unassigned__">Unassigned Only</SelectItem>
+                    {employees.map((e) => (
+                      <SelectItem key={e.id} value={e.id}>{String(e.name)}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : null}
 
               <Select value={rechargeFilter} onValueChange={setRechargeFilter}>
                 <SelectTrigger className="h-8 w-[145px]"><SelectValue placeholder="Recharge" /></SelectTrigger>
@@ -385,6 +477,35 @@ export function Customers() {
             ) : null}
           </div>
 
+          {canEdit && showCollectorAdmin && selectedIds.size > 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 text-sm">
+              <span className="font-medium">
+                <UsersIcon className="mr-1.5 inline size-4 text-primary" />
+                {selectedIds.size} {selectedIds.size === 1 ? "customer" : "customers"} selected
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <Select value={bulkEmployeeId} onValueChange={setBulkEmployeeId}>
+                  <SelectTrigger size="sm" className="h-8 w-[195px] bg-background">
+                    <SelectValue placeholder="Select employee" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__unassigned__">Unassigned (clear collector)</SelectItem>
+                    {activeEmployees.map((e) => (
+                      <SelectItem key={e.id} value={e.id}>{String(e.name)}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Button size="sm" className="h-8" onClick={() => void handleBulkAssign()} disabled={bulkPending}>
+                  {bulkPending ? <Loader2 className="animate-spin" /> : null}
+                  Apply Assignment
+                </Button>
+                <Button size="sm" variant="ghost" className="h-8" onClick={() => setSelectedIds(new Set())} disabled={bulkPending}>
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
           <Card className="gap-0 overflow-hidden py-0 shadow-xs">
             {loading ? (
               <Loading />
@@ -392,21 +513,37 @@ export function Customers() {
               <ErrorState message={error} onRetry={() => void load()} />
             ) : collectiveSort.rows.length === 0 ? (
               <EmptyState
-                title={search || segment !== "all" || activeFilter !== "all" || distributorFilter !== ALL || rechargeFilter !== ALL ? "No matching customers" : "No customers yet"}
-                description={search || segment !== "all" || activeFilter !== "all" ? "Try clearing your search or filters." : "Add your first customer to start billing."}
-                action={canCreate && !search && segment === "all" ? <Button size="sm" onClick={openCreate}><Plus /> Add customer</Button> : undefined}
+                title={search || segment !== "all" || activeFilter !== "all" || distributorFilter !== ALL || rechargeFilter !== ALL || collectorFilter !== ALL ? "No matching customers" : "No customers yet"}
+                description={scopedOnly ? "Ask your administrator to assign customers to your linked employee profile." : search || segment !== "all" || activeFilter !== "all" ? "Try clearing your search or filters." : "Add your first customer to start billing."}
+                action={canCreate && !scopedOnly && !search && segment === "all" ? <Button size="sm" onClick={openCreate}><Plus /> Add customer</Button> : undefined}
               />
             ) : (
               <div className="overflow-x-auto">
                 <Table>
                   <TableHeader className="bg-muted/40">
                     <TableRow className="hover:bg-transparent">
+                      {canEdit && showCollectorAdmin ? (
+                        <TableHead className="w-9 pr-0">
+                          <Checkbox
+                            checked={allVisibleSelected}
+                            onCheckedChange={toggleSelectAllVisible}
+                            aria-label="Select all visible customers"
+                          />
+                        </TableHead>
+                      ) : null}
                       <SortableHead label="Customer ID" sortKey="code" sort={collectiveSort.sort} onSort={collectiveSort.onSort} />
                       <SortableHead label="Client Name & Phone" sortKey="name" sort={collectiveSort.sort} onSort={collectiveSort.onSort} />
                       <SortableHead label="Status" sortKey="is_active" sort={collectiveSort.sort} onSort={collectiveSort.onSort} />
-                      <SortableHead label="Distributor" sortKey="distributor" sort={collectiveSort.sort} onSort={collectiveSort.onSort} className="hidden lg:table-cell" />
+                      {showCollectorAdmin ? (
+                        <SortableHead label="Collector" sortKey="collector" sort={collectiveSort.sort} onSort={collectiveSort.onSort} className="hidden md:table-cell" />
+                      ) : null}
+                      {!limitedVisibility ? (
+                        <SortableHead label="Distributor" sortKey="distributor" sort={collectiveSort.sort} onSort={collectiveSort.onSort} className="hidden lg:table-cell" />
+                      ) : null}
                       <SortableHead label="Package" sortKey="package_speed" sort={collectiveSort.sort} onSort={collectiveSort.onSort} />
-                      <SortableHead label="Installed" sortKey="installation_date" sort={collectiveSort.sort} onSort={collectiveSort.onSort} className="hidden xl:table-cell" />
+                      {!limitedVisibility ? (
+                        <SortableHead label="Installed" sortKey="installation_date" sort={collectiveSort.sort} onSort={collectiveSort.onSort} className="hidden xl:table-cell" />
+                      ) : null}
                       <SortableHead label="Agreed Billing" sortKey="agreed_billing_date" sort={collectiveSort.sort} onSort={collectiveSort.onSort} className="hidden md:table-cell" />
                       <SortableHead label="Recharge" sortKey="recharge_date" sort={collectiveSort.sort} onSort={collectiveSort.onSort} className="hidden sm:table-cell" />
                       <SortableHead label="Agreed Bill" sortKey="agreed_bill_amount" sort={collectiveSort.sort} onSort={collectiveSort.onSort} align="right" />
@@ -419,12 +556,24 @@ export function Customers() {
                       const bal = balanceMap.get(r.id);
                       const listPrice = num(r.package_list_price);
                       const agreed = num(r.agreed_bill_amount);
-                      const uplift = listPrice > 0 && agreed > listPrice ? agreed - listPrice : 0;
+                      const uplift = !limitedVisibility && listPrice > 0 && agreed > listPrice ? agreed - listPrice : 0;
                       const pendingAmt = bal?.outstanding ?? 0;
                       const isAct = r.is_active !== false;
+                      const collectorName = employeeMap.get(String(r.assigned_employee_id ?? "")) ?? "";
 
                       return (
                         <TableRow key={r.id} className={cn((Boolean(r.voided) || !isAct) && "opacity-65")}>
+                          {canEdit && showCollectorAdmin ? (
+                            <TableCell className="w-9 pr-0 align-top">
+                              {!r.voided ? (
+                                <Checkbox
+                                  checked={selectedIds.has(r.id)}
+                                  onCheckedChange={() => toggleRowSelection(r.id)}
+                                  aria-label={`Select ${String(r.name ?? r.code)}`}
+                                />
+                              ) : null}
+                            </TableCell>
+                          ) : null}
                           <TableCell className="align-top">
                             <Link to={`/customers/${r.id}`} className="block font-medium text-primary underline-offset-4 hover:underline">
                               {String(r.code ?? "")}
@@ -435,7 +584,7 @@ export function Customers() {
                             <Link to={`/customers/${r.id}`} className="block font-medium underline-offset-4 hover:text-primary hover:underline">
                               {String(r.name ?? "")}
                             </Link>
-                            <span className="block text-xs text-muted-foreground">{String(r.phone || "—")}</span>
+                            <span className="block font-mono text-xs text-muted-foreground">{String(r.phone || "—")}</span>
                             {r.address ? (
                               <span className="mt-0.5 block max-w-[22ch] truncate text-xs text-muted-foreground" title={String(r.address)}>
                                 {String(r.address)}
@@ -446,27 +595,40 @@ export function Customers() {
                             <StatusBadge value={isAct ? "Active" : "Inactive"} className="text-[11px]" />
                             {r.voided ? <StatusBadge value="voided" className="ml-1 text-[11px]" /> : null}
                           </TableCell>
-                          <TableCell className="hidden align-top lg:table-cell">
-                            {r.distributor ? (
-                              <Badge variant="outline" className="gap-1 font-normal">
-                                <Tag className="size-3 text-muted-foreground" />
-                                {String(r.distributor)}
-                              </Badge>
-                            ) : <span className="text-xs text-muted-foreground">—</span>}
-                          </TableCell>
+                          {showCollectorAdmin ? (
+                            <TableCell className="hidden align-top md:table-cell">
+                              {collectorName ? (
+                                <Badge variant="secondary" className="font-normal">{collectorName}</Badge>
+                              ) : (
+                                <span className="text-xs text-muted-foreground">Unassigned</span>
+                              )}
+                            </TableCell>
+                          ) : null}
+                          {!limitedVisibility ? (
+                            <TableCell className="hidden align-top lg:table-cell">
+                              {r.distributor ? (
+                                <Badge variant="outline" className="gap-1 font-normal">
+                                  <Tag className="size-3 text-muted-foreground" />
+                                  {String(r.distributor)}
+                                </Badge>
+                              ) : <span className="text-xs text-muted-foreground">—</span>}
+                            </TableCell>
+                          ) : null}
                           <TableCell className="align-top">
                             <span className="block font-medium">{String(r.package_speed || "—")}</span>
                             {uplift > 0 ? (
                               <Badge variant="outline" className="mt-1 border-emerald-500/25 bg-emerald-500/10 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
                                 +{money(uplift)} dedicated
                               </Badge>
-                            ) : listPrice > 0 ? (
+                            ) : !limitedVisibility && listPrice > 0 ? (
                               <span className="block text-xs text-muted-foreground">List {money(listPrice)}</span>
                             ) : null}
                           </TableCell>
-                          <TableCell className="hidden whitespace-nowrap align-top text-sm xl:table-cell">
-                            {formatDate(r.installation_date)}
-                          </TableCell>
+                          {!limitedVisibility ? (
+                            <TableCell className="hidden whitespace-nowrap align-top text-sm xl:table-cell">
+                              {formatDate(r.installation_date)}
+                            </TableCell>
+                          ) : null}
                           <TableCell className="hidden whitespace-nowrap align-top text-sm md:table-cell">
                             {formatDate(r.agreed_billing_date)}
                           </TableCell>
@@ -535,6 +697,7 @@ export function Customers() {
           </Card>
         </TabsContent>
 
+        {!limitedVisibility ? (
         <TabsContent value="ports" className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap gap-2">
@@ -655,6 +818,7 @@ export function Customers() {
             )}
           </Card>
         </TabsContent>
+        ) : null}
       </Tabs>
 
       {(canCreate || canEdit) ? (
@@ -663,6 +827,7 @@ export function Customers() {
           onOpenChange={setFormOpen}
           mode={formMode}
           row={editRow}
+          employees={employees}
           onSaved={() => void load()}
         />
       ) : null}
@@ -778,15 +943,18 @@ export function CustomerDialog({
   onOpenChange,
   mode,
   row,
+  employees: employeesProp,
   onSaved,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   mode: "create" | "edit";
   row: Row | null;
+  employees?: Row[];
   onSaved: () => void;
 }) {
-  const { meta } = useAuth();
+  const { user, can, meta } = useAuth();
+  const canEmployeesView = can("employees", "view") && !user?.assigned_customers_only;
   const customerKinds = meta?.customer_kinds ?? ["Existing", "New", "Shifted"];
   const servicePorts = meta?.service_ports ?? ["Unassigned", "Port 1", "Port 2", "Port 3", "Port 4"];
   const oltTypes = meta?.olt_types ?? ["Unassigned", "GPON", "EPON"];
@@ -794,12 +962,20 @@ export function CustomerDialog({
   const distributors = meta?.distributors ?? ["Direct ConnecTEL"];
   const rechargeStatuses = meta?.recharge_statuses ?? ["On Time", "Advance", "Late"];
 
+  const [fetchedEmployees, setFetchedEmployees] = useState<Row[]>([]);
+  useEffect(() => {
+    if (!open || employeesProp !== undefined || !canEmployeesView) return;
+    api.list("employees").then((rows) => setFetchedEmployees(rows.filter((e) => !e.voided))).catch(() => {});
+  }, [open, employeesProp, canEmployeesView]);
+  const employees = (employeesProp ?? fetchedEmployees).filter((e) => !e.voided && e.is_active !== false);
+
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [address, setAddress] = useState("");
   const [customerKind, setCustomerKind] = useState("Existing");
   const [isActive, setIsActive] = useState(true);
+  const [assignedEmployeeId, setAssignedEmployeeId] = useState("__unassigned__");
   const [distributor, setDistributor] = useState("");
   const [packageSpeed, setPackageSpeed] = useState("");
   const [packageListPrice, setPackageListPrice] = useState("");
@@ -829,6 +1005,7 @@ export function CustomerDialog({
       setAddress(String(row.address ?? ""));
       setCustomerKind(String(row.customer_kind || "Existing"));
       setIsActive(row.is_active !== false);
+      setAssignedEmployeeId(row.assigned_employee_id ? String(row.assigned_employee_id) : "__unassigned__");
       setDistributor(String(row.distributor ?? ""));
       setPackageSpeed(String(row.package_speed ?? ""));
       setPackageListPrice(num(row.package_list_price) > 0 ? String(row.package_list_price) : "");
@@ -851,6 +1028,7 @@ export function CustomerDialog({
       setAddress("");
       setCustomerKind("Existing");
       setIsActive(true);
+      setAssignedEmployeeId("__unassigned__");
       setDistributor("");
       setPackageSpeed("");
       setPackageListPrice("");
@@ -896,6 +1074,7 @@ export function CustomerDialog({
       address: address.trim(),
       customer_kind: customerKind,
       is_active: isActive,
+      ...(canEmployeesView ? { assigned_employee_id: assignedEmployeeId === "__unassigned__" ? null : assignedEmployeeId } : {}),
       distributor: distributor.trim(),
       package_speed: packageSpeed.trim(),
       package_list_price: packageListPrice === "" ? 0 : Number(packageListPrice),
@@ -993,6 +1172,22 @@ export function CustomerDialog({
                 Active Customer Connection
               </label>
             </div>
+            {canEmployeesView ? (
+              <div className="space-y-1.5 sm:col-span-2">
+                <Label htmlFor="c-collector">Assigned Collector (Employee)</Label>
+                <Select value={assignedEmployeeId} onValueChange={setAssignedEmployeeId}>
+                  <SelectTrigger id="c-collector" className="w-full"><SelectValue placeholder="Unassigned" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__unassigned__">Unassigned</SelectItem>
+                    {employees.map((emp) => (
+                      <SelectItem key={emp.id} value={emp.id}>
+                        {String(emp.name)}{emp.role_title ? ` — ${String(emp.role_title)}` : ""}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            ) : null}
             <div className="space-y-1.5 sm:col-span-2">
               <Label htmlFor="c-addr">Client Address</Label>
               <Textarea id="c-addr" value={address} maxLength={300} onChange={(e) => setAddress(e.target.value)} />

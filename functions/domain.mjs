@@ -177,6 +177,7 @@ export const RESOURCES = {
       installation_date: { type: 'date' }, agreed_billing_date: { type: 'date' },
       customer_kind: { type: 'enum', values: CUSTOMER_KINDS },
       is_active: { type: 'bool', default: true },
+      assigned_employee_id: { type: 'ref' },
       distributor: T(120),
       recharge_date: { type: 'date' },
       recharge_status: { type: 'enum', values: RECHARGE_STATUSES },

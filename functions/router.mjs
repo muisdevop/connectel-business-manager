@@ -3,12 +3,15 @@
 // ctx.user, platform identity, Host headers, or a browser-supplied owner/role.
 import { AppError, applicationPath, errorJson, json, readJson, requireTrustedOrigin, rows } from './http.mjs';
 import { hashPassword, verifyPassword, verifyPasswordAgainstDummy } from './passwords.mjs';
-import { SESSION_TTL_MS, clearSessionCookie, createSession, revokeSession, sessionCookie, validateSession } from './sessions.mjs';
+import { sha256Hex, SESSION_TTL_MS, clearSessionCookie, createSession, revokeSession, sessionCookie, validateSession } from './sessions.mjs';
 import { consume } from './limiter.mjs';
-import { can, resolveEditOwnOnly, resolvePermissions } from './rbac.mjs';
+import {
+  can, resolveAssignedOnly, resolveEditOwnOnly, resolveLimitedVisibility,
+  resolveMaskPhone, resolvePermissions,
+} from './rbac.mjs';
 import {
   cleanOptionList, DEFAULT_DISTRIBUTORS, DEFAULT_OLT_PORTS, DEFAULT_OLT_TYPES,
-  DEFAULT_SERVICE_PORTS, RESOURCE_NAMES, meta,
+  DEFAULT_SERVICE_PORTS, deserializeFields, meta, RESOURCE_NAMES,
 } from './domain.mjs';
 import { resourceRoute } from './registers.mjs';
 import { dashboardReport, pnlReport, outstandingReport, stockReport, salaryLiabilitiesReport, reconciliationReport, auditReport } from './reports.mjs';
@@ -47,7 +50,9 @@ async function requireSession(db, request) {
 
 // Load the application user + resolved permission matrix; deactivated fails closed.
 async function loadUser(db, userId) {
-  const found = rows(await db.from('users').select('id,username,display_name,role,permissions,edit_own_only,is_active').eq('id', userId).limit(1));
+  const found = rows(await db.from('users')
+    .select('id,username,display_name,role,permissions,edit_own_only,employee_id,assigned_customers_only,limited_visibility,mask_phone,is_active')
+    .eq('id', userId).limit(1));
   const row = found[0];
   if (found.length !== 1 || typeof row?.username !== 'string' || row.is_active !== true) throw new SessionRequired('invalid');
   return {
@@ -57,6 +62,10 @@ async function loadUser(db, userId) {
     role: row.role,
     permissions: resolvePermissions(row),
     edit_own_only: resolveEditOwnOnly(row),
+    employee_id: row.employee_id ?? null,
+    assigned_customers_only: resolveAssignedOnly(row),
+    limited_visibility: resolveLimitedVisibility(row),
+    mask_phone: resolveMaskPhone(row),
   };
 }
 
@@ -78,7 +87,9 @@ async function login(db, request) {
   const limit = await consume(db, 'login', username);
   if (!limit.allowed) return errorJson('rate_limited', 429, retryAfter(limit));
   const password = boundedPassword(body?.password);
-  const found = rows(await db.from('users').select('id,username,display_name,role,permissions,edit_own_only,is_active,password_salt,password_hash,password_iterations').eq('username', username).limit(1));
+  const found = rows(await db.from('users')
+    .select('id,username,display_name,role,permissions,edit_own_only,employee_id,assigned_customers_only,limited_visibility,mask_phone,is_active,password_salt,password_hash,password_iterations')
+    .eq('username', username).limit(1));
   if (found.length !== 1) {
     await verifyPasswordAgainstDummy(password);
     return errorJson('invalid_credentials', 401);
@@ -94,6 +105,10 @@ async function login(db, request) {
       display_name: user.display_name,
       role: user.role,
       edit_own_only: resolveEditOwnOnly(user),
+      employee_id: user.employee_id ?? null,
+      assigned_customers_only: resolveAssignedOnly(user),
+      limited_visibility: resolveLimitedVisibility(user),
+      mask_phone: resolveMaskPhone(user),
     },
   }, 200, { 'set-cookie': sessionCookie(token, SESSION_TTL_SECONDS) });
 }
@@ -210,6 +225,73 @@ async function updateCustomerOptionsRoute(ctx) {
   return json(meta(await loadCustomerOptions(db)));
 }
 
+// Bulk assign or sync customers to an employee collector (or unassign when replace=false & employee_id=null).
+async function assignCustomersRoute(ctx) {
+  const { db, user, request } = ctx;
+  if (!can(user, 'customers', 'edit') || resolveAssignedOnly(user)) throw new AppError('forbidden', 403);
+  const body = await readJson(request);
+  const replace = body?.replace === true;
+
+  let targetEmpId = null;
+  if (body?.employee_id !== undefined && body?.employee_id !== null && body?.employee_id !== '') {
+    if (typeof body.employee_id !== 'string' || !UUID_RE.test(body.employee_id)) throw new AppError('invalid_input', 400);
+    const emp = rows(await db.from('employees').select('id,voided').eq('id', body.employee_id).limit(1));
+    if (emp.length !== 1 || emp[0].voided) throw new AppError('invalid_input', 400);
+    targetEmpId = body.employee_id;
+  } else if (replace) {
+    throw new AppError('invalid_input', 400);
+  }
+
+  if (!Array.isArray(body?.customer_ids) || body.customer_ids.length > 2000) throw new AppError('invalid_input', 400);
+  const targetIds = [];
+  const targetSet = new Set();
+  for (const rawId of body.customer_ids) {
+    if (typeof rawId !== 'string' || !UUID_RE.test(rawId)) throw new AppError('invalid_input', 400);
+    if (!targetSet.has(rawId)) {
+      targetSet.add(rawId);
+      targetIds.push(rawId);
+    }
+  }
+  if (!replace && targetIds.length === 0) throw new AppError('invalid_input', 400);
+
+  const allCustomers = rows(await db.from('customers').select('*').limit(5000)).filter((c) => !c.voided);
+  const byId = new Map(allCustomers.map((c) => [c.id, c]));
+  for (const cid of targetIds) {
+    if (!byId.has(cid)) throw new AppError('not_found', 404);
+  }
+
+  const now = new Date().toISOString();
+  let updatedCount = 0;
+  for (const c of allCustomers) {
+    let nextEmpId = c.assigned_employee_id ?? null;
+    let shouldChange = false;
+    if (targetSet.has(c.id)) {
+      if (nextEmpId !== targetEmpId) {
+        nextEmpId = targetEmpId;
+        shouldChange = true;
+      }
+    } else if (replace && c.assigned_employee_id === targetEmpId) {
+      nextEmpId = null;
+      shouldChange = true;
+    }
+    if (!shouldChange) continue;
+
+    const merged = { ...deserializeFields('customers', c), assigned_employee_id: nextEmpId };
+    const fingerprint = await sha256Hex(JSON.stringify(merged));
+    const res = rows(await db.from('customers').update({
+      assigned_employee_id: nextEmpId,
+      version: (c.version || 1) + 1,
+      updated_by: user.id,
+      updated_at: now,
+      fingerprint,
+    }).eq('id', c.id).eq('version', c.version).select('id'));
+    if (res.length !== 1) return errorJson('write_conflict', 409);
+    updatedCount += 1;
+  }
+
+  return json({ ok: true, updated: updatedCount, employee_id: targetEmpId, customer_ids: targetIds });
+}
+
 const REPORTS = {
   '/api/dashboard': dashboardReport,
   '/api/pnl': pnlReport,
@@ -279,6 +361,10 @@ async function route(db, request, origin, enforceOrigin) {
   if (userItem && UUID_RE.test(userItem[1])) {
     if (method === 'PATCH') return updateUser(ctx, userItem[1]);
     if (method === 'DELETE') return deactivateUser(ctx, userItem[1]);
+    throw new AppError('method_not_allowed', 405);
+  }
+  if (path === '/api/customers/assign') {
+    if (method === 'POST') return assignCustomersRoute(ctx);
     throw new AppError('method_not_allowed', 405);
   }
 

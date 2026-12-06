@@ -26,8 +26,8 @@ function dueBadge(dueDate: string | null) {
 }
 
 export function Dashboard() {
-  const { can } = useAuth();
-  const allowed = can("dashboard", "view");
+  const { can, user } = useAuth();
+  const allowed = can("dashboard", "view") && !user?.assigned_customers_only;
   const [month, setMonth] = useState(currentMonth());
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);

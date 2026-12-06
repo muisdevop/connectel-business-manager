@@ -30,8 +30,12 @@ function Brand({ compact }: { compact?: boolean }) {
   );
 }
 
-function activeNavLabel(path: string, permissions: ReturnType<typeof useAuth>["permissions"]): string {
-  const resolved = path === "/" ? firstAccessibleRoute(permissions) : path;
+function activeNavLabel(
+  path: string,
+  permissions: ReturnType<typeof useAuth>["permissions"],
+  assignedCustomersOnly = false,
+): string {
+  const resolved = path === "/" ? firstAccessibleRoute(permissions, assignedCustomersOnly) : path;
   if (resolved.startsWith("/customers/")) return "Customer Profile";
   for (const g of NAV) {
     for (const item of g.items) {
@@ -43,14 +47,21 @@ function activeNavLabel(path: string, permissions: ReturnType<typeof useAuth>["p
 
 function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
   const path = useRoute();
-  const { can, permissions } = useAuth();
-  const active = path === "/" ? firstAccessibleRoute(permissions) : path;
+  const { can, permissions, user } = useAuth();
+  const scoped = Boolean(user?.assigned_customers_only);
+  const active = path === "/" ? firstAccessibleRoute(permissions, scoped) : path;
   const [soonOpen, setSoonOpen] = useState(false);
 
   return (
     <nav className="flex flex-col gap-5 px-3 py-4">
       {NAV.map((group) => {
-        const items = group.items.filter((item) => can(item.module, "view"));
+        const items = group.items.filter((item) => {
+          if (!can(item.module, "view")) return false;
+          if (scoped && ["dashboard", "reconciliation", "pnl", "salary_liabilities", "audit", "stock"].includes(item.module)) {
+            return false;
+          }
+          return true;
+        });
         if (items.length === 0) return null;
         const isSoonGroup = items.every((item) => item.comingSoon);
 
@@ -178,16 +189,17 @@ function UserMenu() {
 
 export function AppShell({ children }: { children: ReactNode }) {
   const [mobileOpen, setMobileOpen] = useState(false);
-  const { permissions } = useAuth();
+  const { permissions, user } = useAuth();
+  const scoped = Boolean(user?.assigned_customers_only);
   const path = useRoute();
-  const sectionName = activeNavLabel(path, permissions);
+  const sectionName = activeNavLabel(path, permissions, scoped);
 
   return (
     <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
       <div className="min-h-dvh bg-background">
         <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col border-r border-sidebar-border bg-sidebar md:flex">
           <div className="flex h-14 items-center border-b border-sidebar-border/80 px-4">
-            <Link to={firstAccessibleRoute(permissions)} className="outline-none">
+            <Link to={firstAccessibleRoute(permissions, scoped)} className="outline-none">
               <Brand />
             </Link>
           </div>

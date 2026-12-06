@@ -53,6 +53,7 @@ const ROLE_TONES: Record<string, string> = {
   admin: "bg-violet-500/12 text-violet-700 dark:text-violet-400 border-violet-500/20",
   accountant: "bg-sky-500/12 text-sky-700 dark:text-sky-400 border-sky-500/20",
   cashier: "bg-amber-500/12 text-amber-700 dark:text-amber-400 border-amber-500/20",
+  collector: "bg-indigo-500/12 text-indigo-700 dark:text-indigo-400 border-indigo-500/20",
   custom: "bg-teal-500/12 text-teal-700 dark:text-teal-400 border-teal-500/20",
   viewer: "bg-secondary text-secondary-foreground border-border",
 };

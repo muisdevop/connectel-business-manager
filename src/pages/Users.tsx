@@ -1,15 +1,15 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   Check, Loader2, MoreHorizontal, Pencil, Plus, RefreshCw, Shield,
-  Trash2, TriangleAlert, UserCheck, UserX,
+  Trash2, TriangleAlert, UserCheck, Users as UsersIcon, UserX,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/auth/AuthContext";
 import { api, ApiError, messageFor } from "@/lib/api";
 import { formatDate } from "@/lib/format";
-import { MODULE_LABELS, roleLabel, ROLE_DESCRIPTIONS, summarizePermissions } from "@/lib/roles";
+import { MODULE_LABELS, roleLabel, ROLE_DESCRIPTIONS, summarizePermissions, summarizeProtectionFlags } from "@/lib/roles";
 import { useSort } from "@/lib/sort";
-import type { Action, Module, Permissions, PublicUser, Role } from "@/lib/types";
+import type { Action, Module, Permissions, PublicUser, Role, Row } from "@/lib/types";
 import { PageHeader } from "@/components/PageHeader";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { SortableHead } from "@/components/SortableHead";
@@ -56,8 +56,10 @@ export function Users() {
   const canCreate = can("users", "create");
   const canEdit = can("users", "edit");
   const canDelete = can("users", "delete");
+  const canEmployeesView = can("employees", "view");
 
   const [users, setUsers] = useState<PublicUser[]>([]);
+  const [employees, setEmployees] = useState<Row[]>([]);
   const [roles, setRoles] = useState<string[]>([]);
   const [templates, setTemplates] = useState<Record<string, Permissions>>({});
   const [loading, setLoading] = useState(true);
@@ -74,8 +76,12 @@ export function Users() {
     setLoading(true);
     setError(null);
     try {
-      const data = await api.listUsers();
+      const [data, emps] = await Promise.all([
+        api.listUsers(),
+        canEmployeesView ? api.list("employees").catch(() => [] as Row[]) : Promise.resolve([] as Row[]),
+      ]);
       setUsers(data.users);
+      setEmployees(emps.filter((e) => !e.voided));
       setRoles(data.roles);
       setTemplates(data.templates ?? {});
     } catch (err) {
@@ -83,9 +89,14 @@ export function Users() {
     } finally {
       setLoading(false);
     }
-  }, [allowed]);
+  }, [allowed, canEmployeesView]);
 
   useEffect(() => { void load(); }, [load]);
+
+  const employeeNameById = useMemo(
+    () => new Map(employees.map((e) => [e.id, String(e.name ?? "")])),
+    [employees],
+  );
 
   const { sort, onSort, rows: sortedUsers } = useSort(users, {
     username: (u) => u.display_name || u.username,
@@ -161,15 +172,36 @@ export function Users() {
               <TableBody>
                 {sortedUsers.map((u) => {
                   const self = u.id === current?.id;
+                  const empName = u.employee_id ? employeeNameById.get(u.employee_id) : "";
+                  const protectionTags = summarizeProtectionFlags(u);
                   return (
                     <TableRow key={u.id} className={cn(!u.is_active && "opacity-60")}>
                       <TableCell>
                         <span className="block font-medium">{u.display_name || u.username}{self ? <span className="ml-1.5 text-xs text-muted-foreground">(you)</span> : null}</span>
                         <span className="block text-xs text-muted-foreground">@{u.username}</span>
                       </TableCell>
-                      <TableCell><RoleBadge role={u.role} label={roleLabel(u.role)} /></TableCell>
+                      <TableCell>
+                        <RoleBadge role={u.role} label={roleLabel(u.role)} />
+                        {empName ? (
+                          <div className="mt-1">
+                            <Badge variant="outline" className="gap-1 text-[11px] font-normal">
+                              <UsersIcon className="size-3 text-muted-foreground" />
+                              {empName}
+                            </Badge>
+                          </div>
+                        ) : u.assigned_customers_only ? (
+                          <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">No employee linked (0 visible)</p>
+                        ) : null}
+                      </TableCell>
                       <TableCell className="hidden text-xs text-muted-foreground md:table-cell">
-                        {summarizePermissions(u.permissions, u.edit_own_only)}
+                        <span className="block">{summarizePermissions(u.permissions, u.edit_own_only)}</span>
+                        {protectionTags.length > 0 ? (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {protectionTags.map((tag) => (
+                              <Badge key={tag} variant="secondary" className="px-1.5 py-0 text-[10px] font-normal">{tag}</Badge>
+                            ))}
+                          </div>
+                        ) : null}
                       </TableCell>
                       <TableCell>
                         <Badge variant="outline" className={cn("font-medium", u.is_active
@@ -226,6 +258,7 @@ export function Users() {
           target={target}
           roles={roles}
           templates={templates}
+          employees={employees}
           currentUserId={current?.id ?? ""}
           onSaved={async () => {
             await load();
@@ -343,7 +376,7 @@ function ClearDatabaseDialog({ open, onOpenChange }: { open: boolean; onOpenChan
 }
 
 function UserDialog({
-  open, onOpenChange, mode, target, roles, templates, currentUserId, onSaved, onStale,
+  open, onOpenChange, mode, target, roles, templates, employees, currentUserId, onSaved, onStale,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -351,6 +384,7 @@ function UserDialog({
   target: PublicUser | null;
   roles: string[];
   templates: Record<string, Permissions>;
+  employees: Row[];
   currentUserId: string;
   onSaved: () => void;
   onStale: () => void;
@@ -359,12 +393,17 @@ function UserDialog({
   const [displayName, setDisplayName] = useState("");
   const [role, setRole] = useState<string>("viewer");
   const [perms, setPerms] = useState<Permissions>(emptyPermissions);
+  const [employeeId, setEmployeeId] = useState<string>("__none__");
+  const [assignedCustomersOnly, setAssignedCustomersOnly] = useState(false);
+  const [limitedVisibility, setLimitedVisibility] = useState(false);
+  const [maskPhone, setMaskPhone] = useState(false);
   const [editOwnOnly, setEditOwnOnly] = useState(false);
   const [password, setPassword] = useState("");
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [banner, setBanner] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const self = mode === "edit" && target?.id === currentUserId;
+  const activeEmployees = employees.filter((e) => e.is_active !== false || e.id === employeeId);
 
   useEffect(() => {
     if (!open) return;
@@ -376,6 +415,10 @@ function UserDialog({
       setDisplayName(target.display_name ?? "");
       setRole(target.role);
       setPerms(clonePermissions(target.permissions));
+      setEmployeeId(target.employee_id || "__none__");
+      setAssignedCustomersOnly(Boolean(target.assigned_customers_only));
+      setLimitedVisibility(Boolean(target.limited_visibility));
+      setMaskPhone(Boolean(target.mask_phone));
       setEditOwnOnly(Boolean(target.edit_own_only));
     } else {
       const def = roles.includes("viewer") ? "viewer" : roles[0] ?? "viewer";
@@ -383,7 +426,11 @@ function UserDialog({
       setDisplayName("");
       setRole(def);
       setPerms(clonePermissions(templates[def]));
-      setEditOwnOnly(def === "cashier");
+      setEmployeeId("__none__");
+      setAssignedCustomersOnly(def === "collector");
+      setLimitedVisibility(def === "collector");
+      setMaskPhone(def === "collector");
+      setEditOwnOnly(def === "cashier" || def === "collector");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, mode, target?.id]);
@@ -393,7 +440,10 @@ function UserDialog({
     setErrors((p) => ({ ...p, role: "" }));
     if (templates[nextRole]) {
       setPerms(clonePermissions(templates[nextRole]));
-      setEditOwnOnly(nextRole === "cashier");
+      setEditOwnOnly(nextRole === "cashier" || nextRole === "collector");
+      setAssignedCustomersOnly(nextRole === "collector");
+      setLimitedVisibility(nextRole === "collector");
+      setMaskPhone(nextRole === "collector");
     }
   }
 
@@ -451,8 +501,12 @@ function UserDialog({
           display_name: displayName.trim() || undefined,
           permissions: perms,
           edit_own_only: editOwnOnly,
+          employee_id: employeeId === "__none__" ? null : employeeId,
+          assigned_customers_only: assignedCustomersOnly,
+          limited_visibility: limitedVisibility,
+          mask_phone: maskPhone,
         });
-        toast.success("User created with custom permissions.");
+        toast.success("User created with configured permissions & data protection.");
       } else if (target) {
         const body: {
           version: number;
@@ -461,16 +515,24 @@ function UserDialog({
           password?: string;
           permissions?: Permissions;
           edit_own_only?: boolean;
+          employee_id?: string | null;
+          assigned_customers_only?: boolean;
+          limited_visibility?: boolean;
+          mask_phone?: boolean;
         } = {
           version: target.version,
           display_name: displayName.trim(),
           permissions: perms,
           edit_own_only: editOwnOnly,
+          employee_id: employeeId === "__none__" ? null : employeeId,
+          assigned_customers_only: assignedCustomersOnly,
+          limited_visibility: limitedVisibility,
+          mask_phone: maskPhone,
         };
         if (!self) body.role = role;
         if (password) body.password = password;
         await api.updateUser(target.id, body);
-        toast.success("User & permissions updated.");
+        toast.success("User, permissions & protection rules updated.");
       }
       onSaved();
       onOpenChange(false);
@@ -537,15 +599,94 @@ function UserDialog({
                 onChange={(e) => { setPassword(e.target.value); setErrors((p) => ({ ...p, password: "" })); }} />
               {errors.password ? <p className="text-xs text-destructive">{errors.password}</p> : null}
             </div>
+
+            <div className="space-y-1.5 sm:col-span-2">
+              <Label htmlFor="u-employee">Linked Employee (Collector Scope)</Label>
+              <Select value={employeeId} onValueChange={(v) => { setEmployeeId(v); setErrors((p) => ({ ...p, employee_id: "" })); }}>
+                <SelectTrigger id="u-employee" className="w-full" aria-invalid={Boolean(errors.employee_id)}>
+                  <SelectValue placeholder="None (company-wide staff)" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__none__">None (unlinked account)</SelectItem>
+                  {activeEmployees.map((emp) => (
+                    <SelectItem key={emp.id} value={emp.id}>
+                      {String(emp.name)}{emp.role_title ? ` — ${String(emp.role_title)}` : ""}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {errors.employee_id ? <p className="text-xs text-destructive">{errors.employee_id}</p> : (
+                <p className="text-xs text-muted-foreground">
+                  Links this login to customers assigned to that employee in Employees / Customers.
+                </p>
+              )}
+            </div>
           </div>
 
-          <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border bg-muted/20 px-3 py-2.5 text-sm">
-            <Checkbox checked={editOwnOnly} onCheckedChange={(v) => setEditOwnOnly(Boolean(v))} />
-            <div>
-              <p className="font-medium">Restrict editing to own created entries only</p>
-              <p className="text-xs text-muted-foreground">When checked, this user can only edit rows they entered themselves.</p>
+          <div className="space-y-2.5 rounded-lg border bg-muted/20 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-xs font-semibold tracking-wider text-muted-foreground uppercase">
+                <Shield className="size-3.5 text-primary" /> Data Protection &amp; Collection Scope (Server-Enforced)
+              </span>
             </div>
-          </label>
+
+            <div className="grid gap-2 sm:grid-cols-2">
+              <label className={cn("flex cursor-pointer items-start gap-2.5 rounded-md border bg-background/70 px-3 py-2 text-sm", self && "opacity-60")}>
+                <Checkbox
+                  checked={assignedCustomersOnly}
+                  disabled={self}
+                  onCheckedChange={(v) => setAssignedCustomersOnly(Boolean(v))}
+                  className="mt-0.5"
+                />
+                <div>
+                  <p className="font-medium">Assigned customers only</p>
+                  <p className="text-xs text-muted-foreground">Shows only customers assigned to the linked Employee and blocks company reports.</p>
+                </div>
+              </label>
+
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-md border bg-background/70 px-3 py-2 text-sm">
+                <Checkbox
+                  checked={limitedVisibility}
+                  onCheckedChange={(v) => setLimitedVisibility(Boolean(v))}
+                  className="mt-0.5"
+                />
+                <div>
+                  <p className="font-medium">Limited data visibility</p>
+                  <p className="text-xs text-muted-foreground">Hides router/OLT/ports, distributor tags, install dates, wire/router costs &amp; notes.</p>
+                </div>
+              </label>
+
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-md border bg-background/70 px-3 py-2 text-sm">
+                <Checkbox
+                  checked={maskPhone}
+                  onCheckedChange={(v) => setMaskPhone(Boolean(v))}
+                  className="mt-0.5"
+                />
+                <div>
+                  <p className="font-medium">Mask phone numbers</p>
+                  <p className="text-xs text-muted-foreground">Masks customer phone numbers to last 4 digits (e.g. ********0001).</p>
+                </div>
+              </label>
+
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-md border bg-background/70 px-3 py-2 text-sm">
+                <Checkbox
+                  checked={editOwnOnly}
+                  onCheckedChange={(v) => setEditOwnOnly(Boolean(v))}
+                  className="mt-0.5"
+                />
+                <div>
+                  <p className="font-medium">Edit own entries only</p>
+                  <p className="text-xs text-muted-foreground">Prevents editing records entered by other staff.</p>
+                </div>
+              </label>
+            </div>
+
+            {assignedCustomersOnly && employeeId === "__none__" ? (
+              <p className="text-xs font-medium text-amber-600 dark:text-amber-400">
+                Note: &ldquo;Assigned customers only&rdquo; is enabled without a Linked Employee — this account will fail closed (0 customers visible) until linked.
+              </p>
+            ) : null}
+          </div>
 
           <div className="space-y-2 rounded-lg border">
             <div className="flex items-center justify-between border-b bg-muted/35 px-3 py-2">

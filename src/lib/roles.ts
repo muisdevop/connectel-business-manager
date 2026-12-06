@@ -4,6 +4,7 @@ export const ROLE_LABELS: Record<Role, string> = {
   admin: "Admin / Owner",
   accountant: "Accountant",
   cashier: "Cashier / Entry",
+  collector: "Collector / Field Staff",
   viewer: "Viewer",
   custom: "Custom Permissions",
 };
@@ -12,6 +13,7 @@ export const ROLE_DESCRIPTIONS: Record<Role, string> = {
   admin: "Full module access preset, including user & permission administration.",
   accountant: "Create/edit registers, customers, employees & day closing; view reports.",
   cashier: "Create/edit own Income, Expenses, Ledger & Day Closing entries; view customers.",
+  collector: "Collection-only scope: view assigned customers (masked phone, limited fields) & log payments.",
   viewer: "Read-only preset across business modules.",
   custom: "Granular module and action permissions configured specifically for this account.",
 };
@@ -42,6 +44,17 @@ export function roleLabel(role: string): string {
 export function canEditRecord(user: User | null, row: Row, hasEditPermission: boolean): boolean {
   if (!hasEditPermission || !user || row.voided) return false;
   return user.edit_own_only ? row.created_by === user.id : true;
+}
+
+export function summarizeProtectionFlags(
+  subject: Pick<User, "assigned_customers_only" | "limited_visibility" | "mask_phone" | "edit_own_only">,
+): string[] {
+  const tags: string[] = [];
+  if (subject.assigned_customers_only) tags.push("Assigned only");
+  if (subject.limited_visibility) tags.push("Limited data");
+  if (subject.mask_phone) tags.push("Masked phone");
+  if (subject.edit_own_only) tags.push("Own edits");
+  return tags;
 }
 
 export function summarizePermissions(perms: Permissions | undefined, editOwnOnly?: boolean): string {

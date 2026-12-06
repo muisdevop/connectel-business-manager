@@ -748,3 +748,144 @@ test('rbac: permission-driven access ignores hardcoded role names and honors edi
   }));
   assert.equal(blockedOther.status, 403);
 });
+
+test('collection scope: employee customer assignment + collector visibility, masking & fail-closed boundaries', async () => {
+  const { handle } = await fixture();
+  const admin = await authed(handle, 'admin');
+
+  // Create two collectors (Employee A & Employee B)
+  const empA = await call(handle, ctx('/api/employees', {
+    method: 'POST', cookie: admin,
+    body: { code: 'COL-A', name: 'Collector Ali', role_title: 'Field Collector', is_active: true },
+  }));
+  assert.equal(empA.status, 201);
+  const empB = await call(handle, ctx('/api/employees', {
+    method: 'POST', cookie: admin,
+    body: { code: 'COL-B', name: 'Collector Bilal', role_title: 'Field Collector', is_active: true },
+  }));
+  assert.equal(empB.status, 201);
+
+  const custs = (await call(handle, ctx('/api/customers', { cookie: admin }))).body;
+  assert.ok(custs.length >= 4);
+  const custA1 = custs[0];
+  const custA2 = custs[1];
+  const custB1 = custs[2];
+  const custUnassigned = custs[3];
+
+  // Assign custA1 & custA2 to empA via bulk assignment endpoint (replace: true)
+  const bulkA = await call(handle, ctx('/api/customers/assign', {
+    method: 'POST', cookie: admin,
+    body: { employee_id: empA.body.id, customer_ids: [custA1.id, custA2.id], replace: true },
+  }));
+  assert.equal(bulkA.status, 200);
+  assert.equal(bulkA.body.updated, 2);
+
+  // Assign custB1 to empB
+  const bulkB = await call(handle, ctx('/api/customers/assign', {
+    method: 'POST', cookie: admin,
+    body: { employee_id: empB.body.id, customer_ids: [custB1.id], replace: true },
+  }));
+  assert.equal(bulkB.status, 200);
+
+  // Create unlinked scoped collector first -> must fail closed (0 visible records!)
+  const unlinkedRes = await call(handle, ctx('/api/users', {
+    method: 'POST', cookie: admin,
+    body: {
+      username: 'unlinkedcol',
+      password: 'collector-secret-1',
+      role: 'collector',
+      display_name: 'Unlinked Collector',
+    },
+  }));
+  assert.equal(unlinkedRes.status, 201);
+  assert.equal(unlinkedRes.body.user.assigned_customers_only, true);
+  assert.equal(unlinkedRes.body.user.limited_visibility, true);
+  assert.equal(unlinkedRes.body.user.mask_phone, true);
+
+  const unlinkedCookie = await authed(handle, 'unlinkedcol', 'collector-secret-1');
+  assert.equal((await call(handle, ctx('/api/customers', { cookie: unlinkedCookie }))).body.length, 0);
+  assert.equal((await call(handle, ctx('/api/outstanding', { cookie: unlinkedCookie }))).body.rows.length, 0);
+
+  // Create Collector A linked to empA using collector preset
+  const userARes = await call(handle, ctx('/api/users', {
+    method: 'POST', cookie: admin,
+    body: {
+      username: 'ali_collector',
+      password: 'collector-secret-1',
+      role: 'collector',
+      display_name: 'Ali Collector',
+      employee_id: empA.body.id,
+    },
+  }));
+  assert.equal(userARes.status, 201);
+  assert.equal(userARes.body.user.employee_id, empA.body.id);
+
+  const aliCookie = await authed(handle, 'ali_collector', 'collector-secret-1');
+
+  // 1) Customers list: ONLY custA1 & custA2 returned, with masked phone and stripped technical/cost fields
+  const aliCusts = await call(handle, ctx('/api/customers', { cookie: aliCookie }));
+  assert.equal(aliCusts.status, 200);
+  assert.deepEqual(aliCusts.body.map((c) => c.id).sort(), [custA1.id, custA2.id].sort());
+  const sampleCust = aliCusts.body.find((c) => c.id === custA1.id);
+  assert.match(sampleCust.phone, /^\*+\d{4}$/, 'phone masked except last 4 chars');
+  assert.equal(sampleCust.router_model, '');
+  assert.equal(sampleCust.olt_type, '');
+  assert.equal(sampleCust.olt_port, '');
+  assert.equal(sampleCust.service_port, '');
+  assert.equal(sampleCust.distributor, '');
+  assert.equal(sampleCust.package_list_price, '0');
+  assert.equal(sampleCust.installation_date, null);
+
+  // 2) Direct customer get by ID for unassigned / other collector's customer is blocked 403!
+  assert.equal((await call(handle, ctx(`/api/customers/${custA1.id}`, { cookie: aliCookie }))).status, 200);
+  assert.equal((await call(handle, ctx(`/api/customers/${custB1.id}`, { cookie: aliCookie }))).status, 403);
+  assert.equal((await call(handle, ctx(`/api/customers/${custUnassigned.id}`, { cookie: aliCookie }))).status, 403);
+
+  // 3) Outstanding report scoped & redacted
+  const aliOut = await call(handle, ctx('/api/outstanding', { cookie: aliCookie }));
+  assert.equal(aliOut.status, 200);
+  assert.equal(aliOut.body.rows.length, 2);
+  assert.ok(aliOut.body.rows.every((r) => [custA1.id, custA2.id].includes(r.customer_id)));
+  assert.match(aliOut.body.rows[0].phone, /^\*+\d{4}$/);
+  assert.equal(aliOut.body.rows[0].router_model, '');
+  assert.equal(aliOut.body.rows[0].wire_charges, 0);
+
+  // 4) Ledger & Income scoped + collector cannot log payment on unassigned/other collector's customer
+  const blockedPay = await call(handle, ctx('/api/ledger', {
+    method: 'POST', cookie: aliCookie, headers: { 'idempotency-key': uuid() },
+    body: { date: '2026-12-06', customer_id: custB1.id, entry_type: 'Payment', charge_kind: 'Monthly Billing', payment_amount: 500, payment_method: 'Cash' },
+  }));
+  assert.equal(blockedPay.status, 403);
+
+  const allowedPay = await call(handle, ctx('/api/ledger', {
+    method: 'POST', cookie: aliCookie, headers: { 'idempotency-key': uuid() },
+    body: { date: '2026-12-06', customer_id: custA1.id, entry_type: 'Payment', charge_kind: 'Monthly Billing', payment_amount: 1000, payment_method: 'Cash', received_by: 'Ali Collector' },
+  }));
+  assert.equal(allowedPay.status, 201);
+
+  const aliLedger = await call(handle, ctx('/api/ledger', { cookie: aliCookie }));
+  assert.equal(aliLedger.status, 200);
+  assert.ok(aliLedger.body.every((l) => [custA1.id, custA2.id].includes(l.customer_id)));
+  assert.ok(aliLedger.body.every((l) => l.wire_charge === '0' && l.router_charge === '0'));
+
+  const aliIncome = await call(handle, ctx('/api/income', { cookie: aliCookie }));
+  assert.equal(aliIncome.status, 200);
+  assert.ok(aliIncome.body.every((inc) => [custA1.id, custA2.id].includes(inc.customer_id)));
+
+  // 5) Company-wide reports & bulk assignment blocked for collector
+  assert.equal((await call(handle, ctx('/api/dashboard', { cookie: aliCookie }))).status, 403);
+  assert.equal((await call(handle, ctx('/api/pnl', { cookie: aliCookie }))).status, 403);
+  assert.equal((await call(handle, ctx('/api/employees', { cookie: aliCookie }))).status, 403);
+  assert.equal((await call(handle, ctx('/api/customers/assign', {
+    method: 'POST', cookie: aliCookie, body: { employee_id: empA.body.id, customer_ids: [custB1.id], replace: false },
+  }))).status, 403);
+
+  // 6) Reassigning custA2 away from empA immediately removes Ali's access to custA2 (replace: true)
+  const shrink = await call(handle, ctx('/api/customers/assign', {
+    method: 'POST', cookie: admin,
+    body: { employee_id: empA.body.id, customer_ids: [custA1.id], replace: true },
+  }));
+  assert.equal(shrink.status, 200);
+  const aliAfter = await call(handle, ctx('/api/customers', { cookie: aliCookie }));
+  assert.deepEqual(aliAfter.body.map((c) => c.id), [custA1.id]);
+});

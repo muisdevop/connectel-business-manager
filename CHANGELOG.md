@@ -2,6 +2,17 @@
 
 All notable changes to ConnecTEL Business Manager are documented in this file.
 
+## [0.2.1] - 2026-12-06
+
+- **Employee-Customer Collector Assignment (`assigned_employee_id`, `POST /api/customers/assign`)**:
+  - Assign different customers to different Employees individually in the Customer dialog, in bulk from **Customers** (`Collector` filter, `Collector` column, multi-select checkboxes + assignment bar), or per employee from **Employees** (**Assign customers** modal with search & reassign preview).
+  - Display **Assigned Collector** badges directly inside Customer Profiles (`/customers/:id`) and **Customers** counts on **Employees**.
+- **Server-Enforced Data Protection & Scoped Collection (`collector` preset & policy flags)**:
+  - Added `employee_id`, `assigned_customers_only`, `limited_visibility`, and `mask_phone` per-user controls on `app.users` (`Users` modal & API `/api/users`), alongside a new **Collector / Field Staff** preset.
+  - **Assigned Customers Only** enforces fail-closed row scoping on the server across `customers`, `ledger`, `income`, and `/api/outstanding`, blocking unassigned/other-collector IDs (`403`) and blocking company-wide financial reports (`dashboard`, `pnl`, `reconciliation`, `salary_liabilities`, `audit`, `stock`).
+  - **Limited Data Visibility** strips infrastructure/cost internals (`router_model`, `olt_type`, `olt_port`, `service_port`, `distributor`, `package_list_price`, `installation_date`, wire/router/shifting charges, and notes) server-side and hides those tabs/panels cleanly in Customers, Customer Profile, Ledger, and Income.
+  - **Phone Masking** masks customer phone numbers server-side except the last 4 digits (`********0001`).
+
 ## [0.2.0] - 2026-12-06
 
 - **Customers — Active/Inactive, Recharge, Custom Ports & Distributor Tags**:

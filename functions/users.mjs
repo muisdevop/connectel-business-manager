@@ -3,7 +3,8 @@
 import { AppError, errorJson, json, readJson, rows } from './http.mjs';
 import {
   can, isRole, isValidUserRole, normalizePermissions, permissionsFor,
-  resolveEditOwnOnly, resolvePermissions, ROLES, USER_ROLE_LABELS,
+  resolveAssignedOnly, resolveEditOwnOnly, resolveLimitedVisibility, resolveMaskPhone,
+  resolvePermissions, roleDefaults, ROLES, USER_ROLE_LABELS,
 } from './rbac.mjs';
 import { hashPassword } from './passwords.mjs';
 import { consume } from './limiter.mjs';
@@ -37,10 +38,30 @@ function publicUser(row) {
     role: row.role,
     permissions: resolvePermissions(row),
     edit_own_only: resolveEditOwnOnly(row),
+    employee_id: row.employee_id ?? null,
+    assigned_customers_only: resolveAssignedOnly(row),
+    limited_visibility: resolveLimitedVisibility(row),
+    mask_phone: resolveMaskPhone(row),
     is_active: row.is_active,
     created_at: row.created_at,
     version: row.version,
   };
+}
+
+async function resolveEmployeeId(db, raw) {
+  if (raw === undefined || raw === null || raw === '') return null;
+  if (!isUuid(raw)) {
+    const err = new AppError('invalid_input', 400);
+    err.field = 'employee_id';
+    throw err;
+  }
+  const found = rows(await db.from('employees').select('id,voided').eq('id', raw).limit(1));
+  if (found.length !== 1 || found[0].voided) {
+    const err = new AppError('invalid_input', 400);
+    err.field = 'employee_id';
+    throw err;
+  }
+  return raw;
 }
 
 function gate(user, action) {
@@ -78,9 +99,16 @@ export async function createUser(ctx) {
   } else {
     perms = permissionsFor(role);
   }
-  const editOwnOnly = typeof body?.edit_own_only === 'boolean'
-    ? body.edit_own_only
-    : role === 'cashier';
+  const defaults = roleDefaults(role);
+  const editOwnOnly = typeof body?.edit_own_only === 'boolean' ? body.edit_own_only : defaults.edit_own_only;
+  const assignedCustomersOnly = typeof body?.assigned_customers_only === 'boolean'
+    ? body.assigned_customers_only
+    : defaults.assigned_customers_only;
+  const limitedVisibility = typeof body?.limited_visibility === 'boolean'
+    ? body.limited_visibility
+    : defaults.limited_visibility;
+  const maskPhone = typeof body?.mask_phone === 'boolean' ? body.mask_phone : defaults.mask_phone;
+  const employeeId = await resolveEmployeeId(db, body?.employee_id);
 
   const limit = await consume(db, 'register', username);
   if (!limit.allowed) return errorJson('rate_limited', 429, { 'retry-after': String(Math.max(1, Math.ceil(limit.retryAfterMs / 1000))) });
@@ -93,6 +121,8 @@ export async function createUser(ctx) {
   const now = new Date().toISOString();
   const created = rows(await db.from('users').insertIfAbsent({
     id, username, display_name: display, role, permissions: perms, edit_own_only: editOwnOnly,
+    employee_id: employeeId, assigned_customers_only: assignedCustomersOnly,
+    limited_visibility: limitedVisibility, mask_phone: maskPhone,
     password_salt: derived.salt, password_hash: derived.hash, password_iterations: derived.iterations,
     is_active: true, created_at: now, updated_at: now, version: 1,
   }, { onConflict: 'username' }).select('*'));
@@ -120,8 +150,12 @@ export async function updateUser(ctx, id) {
     if (id === user.id && body.role !== target.role) throw new AppError('cannot_modify_self', 403);
     patch.role = body.role;
     if (body.permissions === undefined && isRole(body.role)) {
+      const defaults = roleDefaults(body.role);
       patch.permissions = permissionsFor(body.role);
-      if (body.edit_own_only === undefined) patch.edit_own_only = body.role === 'cashier';
+      if (body.edit_own_only === undefined) patch.edit_own_only = defaults.edit_own_only;
+      if (body.assigned_customers_only === undefined) patch.assigned_customers_only = defaults.assigned_customers_only;
+      if (body.limited_visibility === undefined) patch.limited_visibility = defaults.limited_visibility;
+      if (body.mask_phone === undefined) patch.mask_phone = defaults.mask_phone;
     }
   }
   if (body.permissions !== undefined) {
@@ -135,6 +169,22 @@ export async function updateUser(ctx, id) {
   if (body.edit_own_only !== undefined) {
     if (typeof body.edit_own_only !== 'boolean') throw new AppError('invalid_input', 400);
     patch.edit_own_only = body.edit_own_only;
+  }
+  if (body.assigned_customers_only !== undefined) {
+    if (typeof body.assigned_customers_only !== 'boolean') throw new AppError('invalid_input', 400);
+    if (id === user.id && body.assigned_customers_only === true) throw new AppError('cannot_modify_self', 403);
+    patch.assigned_customers_only = body.assigned_customers_only;
+  }
+  if (body.limited_visibility !== undefined) {
+    if (typeof body.limited_visibility !== 'boolean') throw new AppError('invalid_input', 400);
+    patch.limited_visibility = body.limited_visibility;
+  }
+  if (body.mask_phone !== undefined) {
+    if (typeof body.mask_phone !== 'boolean') throw new AppError('invalid_input', 400);
+    patch.mask_phone = body.mask_phone;
+  }
+  if (body.employee_id !== undefined) {
+    patch.employee_id = await resolveEmployeeId(db, body.employee_id);
   }
   if (body.is_active !== undefined) {
     if (typeof body.is_active !== 'boolean') throw new AppError('invalid_input', 400);

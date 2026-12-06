@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
-  Banknote, Eye, Loader2, MoreHorizontal, Pencil, Plus, RefreshCw, Search,
-  Trash2, TriangleAlert, UserCheck, Users as UsersIcon, UserX,
+  Banknote, CheckSquare, Eye, Loader2, MoreHorizontal, Pencil, Plus, RefreshCw,
+  Search, Trash2, TriangleAlert, UserCheck, Users as UsersIcon, UserX,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/auth/AuthContext";
@@ -20,7 +20,7 @@ import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -34,13 +34,16 @@ import type { Row } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 export function Employees() {
-  const { can } = useAuth();
+  const { can, user } = useAuth();
   const allowed = can("employees", "view");
   const canCreate = can("employees", "create");
   const canEdit = can("employees", "edit");
   const canDelete = can("employees", "delete");
+  const canViewCustomers = can("customers", "view");
+  const canAssignCustomers = can("customers", "edit") && !user?.assigned_customers_only;
 
   const [rows, setRows] = useState<Row[]>([]);
+  const [customers, setCustomers] = useState<Row[]>([]);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("active");
   const [showVoided, setShowVoided] = useState(false);
@@ -50,6 +53,7 @@ export function Employees() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [dialogMode, setDialogMode] = useState<"create" | "edit">("create");
   const [editing, setEditing] = useState<Row | null>(null);
+  const [assignTarget, setAssignTarget] = useState<Row | null>(null);
   const [voidTarget, setVoidTarget] = useState<Row | null>(null);
 
   const load = useCallback(async () => {
@@ -57,16 +61,34 @@ export function Employees() {
     setLoading(true);
     setError(null);
     try {
-      const list = await api.list("employees", { include_voided: canDelete && showVoided ? true : undefined });
-      setRows(list);
+      const [empList, custList] = await Promise.all([
+        api.list("employees", { include_voided: canDelete && showVoided ? true : undefined }),
+        canViewCustomers ? api.list("customers").catch(() => [] as Row[]) : Promise.resolve([] as Row[]),
+      ]);
+      setRows(empList);
+      setCustomers(custList.filter((c) => !c.voided));
     } catch (err) {
       setError(messageFor(err));
     } finally {
       setLoading(false);
     }
-  }, [allowed, canDelete, showVoided]);
+  }, [allowed, canDelete, showVoided, canViewCustomers]);
 
   useEffect(() => { void load(); }, [load]);
+
+  const assignedCountByEmp = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const c of customers) {
+      const empId = String(c.assigned_employee_id ?? "");
+      if (empId) map.set(empId, (map.get(empId) ?? 0) + 1);
+    }
+    return map;
+  }, [customers]);
+
+  const employeeNameById = useMemo(
+    () => new Map(rows.filter((r) => !r.voided).map((r) => [r.id, String(r.name ?? "")])),
+    [rows],
+  );
 
   const stats = useMemo(() => {
     const valid = rows.filter((r) => !r.voided);
@@ -93,6 +115,7 @@ export function Employees() {
     name: (r) => r.name,
     role_title: (r) => r.role_title,
     phone: (r) => r.phone,
+    assigned_count: (r) => assignedCountByEmp.get(r.id) ?? 0,
     joining_date: (r) => r.joining_date,
     monthly_salary: (r) => num(r.monthly_salary),
     is_active: (r) => (r.is_active !== false ? 1 : 0),
@@ -197,15 +220,17 @@ export function Employees() {
                   <SortableHead label="Employee Name" sortKey="name" sort={sort} onSort={onSort} />
                   <SortableHead label="Designation" sortKey="role_title" sort={sort} onSort={onSort} className="hidden md:table-cell" />
                   <SortableHead label="Phone" sortKey="phone" sort={sort} onSort={onSort} className="hidden md:table-cell" />
+                  <SortableHead label="Customers" sortKey="assigned_count" sort={sort} onSort={onSort} />
                   <SortableHead label="Joined" sortKey="joining_date" sort={sort} onSort={onSort} className="hidden lg:table-cell" />
                   <SortableHead label="Status" sortKey="is_active" sort={sort} onSort={onSort} />
                   <SortableHead label="Salary (Rs)" sortKey="monthly_salary" sort={sort} onSort={onSort} align="right" />
-                  {(canEdit || canDelete) ? <TableHead className="w-px text-right"><span className="sr-only">Actions</span></TableHead> : null}
+                  {(canEdit || canDelete || canAssignCustomers) ? <TableHead className="w-px text-right"><span className="sr-only">Actions</span></TableHead> : null}
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {sortedRows.map((row) => {
                   const isAct = row.is_active !== false;
+                  const assignedCount = assignedCountByEmp.get(row.id) ?? 0;
                   return (
                     <TableRow key={row.id} className={cn((row.voided || !isAct) && "opacity-65")}>
                       <TableCell className="font-mono text-xs font-medium">{String(row.code || "—")}</TableCell>
@@ -219,6 +244,22 @@ export function Employees() {
                       <TableCell className="hidden text-sm text-muted-foreground md:table-cell">
                         {row.phone ? String(row.phone) : "—"}
                       </TableCell>
+                      <TableCell>
+                        {canAssignCustomers && !row.voided ? (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant={assignedCount > 0 ? "secondary" : "outline"}
+                            className="h-6 gap-1 text-xs"
+                            onClick={() => setAssignTarget(row)}
+                          >
+                            <CheckSquare className="size-3" />
+                            {assignedCount} {assignedCount === 1 ? "customer" : "customers"}
+                          </Button>
+                        ) : (
+                          <Badge variant="outline" className="font-normal tabular-nums">{assignedCount}</Badge>
+                        )}
+                      </TableCell>
                       <TableCell className="hidden whitespace-nowrap text-sm lg:table-cell">
                         {formatDate(row.joining_date)}
                       </TableCell>
@@ -229,7 +270,7 @@ export function Employees() {
                       <TableCell className="text-right font-semibold tabular-nums">
                         {num(row.monthly_salary) > 0 ? amount(row.monthly_salary) : "—"}
                       </TableCell>
-                      {(canEdit || canDelete) ? (
+                      {(canEdit || canDelete || canAssignCustomers) ? (
                         <TableCell className="text-right">
                           {!row.voided ? (
                             <DropdownMenu>
@@ -239,6 +280,11 @@ export function Employees() {
                                 </Button>
                               </DropdownMenuTrigger>
                               <DropdownMenuContent align="end">
+                                {canAssignCustomers ? (
+                                  <DropdownMenuItem onClick={() => setAssignTarget(row)}>
+                                    <CheckSquare /> Assign customers ({assignedCount})
+                                  </DropdownMenuItem>
+                                ) : null}
                                 {canEdit ? (
                                   <DropdownMenuItem onClick={() => { setEditing(row); setDialogMode("edit"); setDialogOpen(true); }}>
                                     <Pencil /> Edit employee
@@ -251,9 +297,12 @@ export function Employees() {
                                   </DropdownMenuItem>
                                 ) : null}
                                 {canDelete ? (
-                                  <DropdownMenuItem variant="destructive" onClick={() => setVoidTarget(row)}>
-                                    <Trash2 /> Void
-                                  </DropdownMenuItem>
+                                  <>
+                                    <DropdownMenuSeparator />
+                                    <DropdownMenuItem variant="destructive" onClick={() => setVoidTarget(row)}>
+                                      <Trash2 /> Void
+                                    </DropdownMenuItem>
+                                  </>
                                 ) : null}
                               </DropdownMenuContent>
                             </DropdownMenu>
@@ -266,11 +315,11 @@ export function Employees() {
               </TableBody>
               <TableFooter>
                 <TableRow>
-                  <TableCell colSpan={6} className="font-medium">Showing {sortedRows.length} staff</TableCell>
+                  <TableCell colSpan={7} className="font-medium">Showing {sortedRows.length} staff</TableCell>
                   <TableCell className="text-right font-semibold tabular-nums">
                     {amount(sortedRows.filter((r) => !r.voided).reduce((a, r) => a + num(r.monthly_salary), 0))}
                   </TableCell>
-                  {(canEdit || canDelete) ? <TableCell /> : null}
+                  {(canEdit || canDelete || canAssignCustomers) ? <TableCell /> : null}
                 </TableRow>
               </TableFooter>
             </Table>
@@ -284,6 +333,17 @@ export function Employees() {
           onOpenChange={setDialogOpen}
           mode={dialogMode}
           row={editing}
+          onSaved={() => void load()}
+        />
+      ) : null}
+
+      {canAssignCustomers && assignTarget ? (
+        <AssignCustomersDialog
+          open={Boolean(assignTarget)}
+          onOpenChange={(next) => { if (!next) setAssignTarget(null); }}
+          employee={assignTarget}
+          customers={customers}
+          employeeNameById={employeeNameById}
           onSaved={() => void load()}
         />
       ) : null}
@@ -443,6 +503,192 @@ function EmployeeDialog({
             </Button>
           </DialogFooter>
         </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function AssignCustomersDialog({
+  open,
+  onOpenChange,
+  employee,
+  customers,
+  employeeNameById,
+  onSaved,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  employee: Row;
+  customers: Row[];
+  employeeNameById: Map<string, string>;
+  onSaved: () => void;
+}) {
+  const [search, setSearch] = useState("");
+  const [filterMode, setFilterMode] = useState<"all" | "assigned" | "unassigned">("all");
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setSearch("");
+    setFilterMode("all");
+    setError(null);
+    setSelected(new Set(customers.filter((c) => c.assigned_employee_id === employee.id).map((c) => c.id)));
+  }, [open, employee.id, customers]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return customers.filter((c) => {
+      const assignedHere = c.assigned_employee_id === employee.id;
+      const unassigned = !c.assigned_employee_id;
+      if (filterMode === "assigned" && !assignedHere && !selected.has(c.id)) return false;
+      if (filterMode === "unassigned" && !unassigned) return false;
+      if (!q) return true;
+      return [c.code, c.name, c.address, c.package_speed, c.distributor]
+        .some((v) => String(v ?? "").toLowerCase().includes(q));
+    });
+  }, [customers, employee.id, filterMode, search, selected]);
+
+  function toggleOne(id: string) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function selectAllVisible() {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      for (const c of filtered) next.add(c.id);
+      return next;
+    });
+  }
+
+  function clearVisible() {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      for (const c of filtered) next.delete(c.id);
+      return next;
+    });
+  }
+
+  async function save() {
+    setPending(true);
+    setError(null);
+    try {
+      const res = await api.assignCustomers({
+        employee_id: employee.id,
+        customer_ids: Array.from(selected),
+        replace: true,
+      });
+      toast.success(`Assigned ${res.customer_ids.length} customers to ${String(employee.name)}.`);
+      onSaved();
+      onOpenChange(false);
+    } catch (err) {
+      setError(messageFor(err));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => { if (!pending) onOpenChange(next); }}>
+      <DialogContent className="flex max-h-[88vh] flex-col sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>Assign Customers to {String(employee.name)}</DialogTitle>
+          <DialogDescription>
+            Choose which customers this employee collects from. When linked to a Collector user account, they will only see the selected customers.
+          </DialogDescription>
+        </DialogHeader>
+
+        {error ? (
+          <Alert variant="destructive"><TriangleAlert /><AlertDescription>{error}</AlertDescription></Alert>
+        ) : null}
+
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search customer ID, name, address, package…"
+              className="pl-9"
+            />
+          </div>
+          <div className="flex items-center gap-1.5">
+            <Select value={filterMode} onValueChange={(v) => setFilterMode(v as "all" | "assigned" | "unassigned")}>
+              <SelectTrigger size="sm" className="w-[140px]"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Customers</SelectItem>
+                <SelectItem value="assigned">Selected Only</SelectItem>
+                <SelectItem value="unassigned">Unassigned Only</SelectItem>
+              </SelectContent>
+            </Select>
+            <Button type="button" variant="outline" size="sm" onClick={selectAllVisible}>Select visible</Button>
+            <Button type="button" variant="ghost" size="sm" onClick={clearVisible}>Clear</Button>
+          </div>
+        </div>
+
+        <div className="min-h-[220px] flex-1 overflow-y-auto rounded-md border">
+          {filtered.length === 0 ? (
+            <p className="py-10 text-center text-sm text-muted-foreground">No matching customers found.</p>
+          ) : (
+            <div className="divide-y">
+              {filtered.map((c) => {
+                const checked = selected.has(c.id);
+                const otherEmpId = c.assigned_employee_id && c.assigned_employee_id !== employee.id
+                  ? String(c.assigned_employee_id)
+                  : "";
+                const otherEmpName = otherEmpId ? employeeNameById.get(otherEmpId) : "";
+                return (
+                  <label
+                    key={c.id}
+                    className={cn(
+                      "flex cursor-pointer items-center justify-between gap-3 px-3 py-2 text-sm hover:bg-muted/40",
+                      checked && "bg-primary/5",
+                    )}
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <Checkbox checked={checked} onCheckedChange={() => toggleOne(c.id)} />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono text-xs text-muted-foreground">{String(c.code || "—")}</span>
+                          <span className="truncate font-medium">{String(c.name || "—")}</span>
+                          {c.is_active === false ? <StatusBadge value="Inactive" className="text-[10px]" /> : null}
+                        </div>
+                        <p className="truncate text-xs text-muted-foreground">
+                          {String(c.package_speed || "No package")} · Bill {amount(c.agreed_bill_amount)}
+                          {c.address ? ` · ${String(c.address)}` : ""}
+                        </p>
+                      </div>
+                    </div>
+                    {otherEmpName ? (
+                      <Badge variant="outline" className="shrink-0 text-[11px] font-normal text-amber-600 dark:text-amber-400">
+                        Currently: {otherEmpName}
+                      </Badge>
+                    ) : null}
+                  </label>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <DialogFooter className="items-center justify-between gap-2 sm:justify-between">
+          <span className="text-xs text-muted-foreground">
+            {selected.size} of {customers.length} customers assigned to {String(employee.name)}
+          </span>
+          <div className="flex items-center gap-2">
+            <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={pending}>Cancel</Button>
+            <Button type="button" onClick={() => void save()} disabled={pending}>
+              {pending ? <Loader2 className="animate-spin" /> : null}
+              Save Assignments ({selected.size})
+            </Button>
+          </div>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

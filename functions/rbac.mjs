@@ -2,7 +2,7 @@
 // Effective user permissions live on app.users (permissions JSON + edit_own_only flag)
 // with role preset templates as fallback defaults. /api/me returns the resolved matrix.
 
-export const ROLES = ['admin', 'accountant', 'cashier', 'viewer'];
+export const ROLES = ['admin', 'accountant', 'cashier', 'collector', 'viewer'];
 export const USER_ROLE_LABELS = [...ROLES, 'custom'];
 export const ACTIONS = ['view', 'create', 'edit', 'delete'];
 
@@ -31,6 +31,11 @@ const MATRIX = {
     dashboard: [], income: EDIT, expenses: EDIT, cashbook: EDIT, ledger: EDIT,
     customers: VIEW, salaries: [], stock: [], items: [], employees: [],
     salary_liabilities: [], pnl: [], reconciliation: EDIT, users: [], audit: [],
+  },
+  collector: {
+    dashboard: [], income: VIEW, expenses: [], cashbook: [], ledger: EDIT,
+    customers: VIEW, salaries: [], stock: [], items: [], employees: [],
+    salary_liabilities: [], pnl: [], reconciliation: [], users: [], audit: [],
   },
   viewer: {
     dashboard: VIEW, income: VIEW, expenses: VIEW, cashbook: VIEW, ledger: VIEW,
@@ -81,10 +86,112 @@ export function resolvePermissions(subject) {
   return permissionsFor(subject.role);
 }
 
+export function roleDefaults(role) {
+  return {
+    edit_own_only: role === 'cashier' || role === 'collector',
+    assigned_customers_only: role === 'collector',
+    limited_visibility: role === 'collector',
+    mask_phone: role === 'collector',
+  };
+}
+
 export function resolveEditOwnOnly(subject) {
-  if (!subject || typeof subject === 'string') return subject === 'cashier';
+  if (!subject || typeof subject === 'string') return subject === 'cashier' || subject === 'collector';
   if (typeof subject.edit_own_only === 'boolean') return subject.edit_own_only;
-  return subject.role === 'cashier';
+  return subject.role === 'cashier' || subject.role === 'collector';
+}
+
+export function resolveAssignedOnly(subject) {
+  if (!subject || typeof subject === 'string') return subject === 'collector';
+  if (typeof subject.assigned_customers_only === 'boolean') return subject.assigned_customers_only;
+  return subject.role === 'collector';
+}
+
+export function resolveLimitedVisibility(subject) {
+  if (!subject || typeof subject === 'string') return subject === 'collector';
+  if (typeof subject.limited_visibility === 'boolean') return subject.limited_visibility;
+  return subject.role === 'collector';
+}
+
+export function resolveMaskPhone(subject) {
+  if (!subject || typeof subject === 'string') return subject === 'collector';
+  if (typeof subject.mask_phone === 'boolean') return subject.mask_phone;
+  return subject.role === 'collector';
+}
+
+export function maskPhoneNumber(phone) {
+  if (!phone) return '';
+  const str = String(phone).trim();
+  if (!str) return '';
+  if (str.length <= 4) return '*'.repeat(str.length);
+  return `${'*'.repeat(str.length - 4)}${str.slice(-4)}`;
+}
+
+export function redactCustomerRow(user, row) {
+  if (!row) return row;
+  const mask = resolveMaskPhone(user);
+  const limited = resolveLimitedVisibility(user);
+  if (!mask && !limited) return row;
+  const out = { ...row };
+  if (mask) out.phone = maskPhoneNumber(out.phone);
+  if (limited) {
+    out.package_list_price = '0';
+    out.router_model = '';
+    out.service_port = '';
+    out.olt_type = '';
+    out.olt_port = '';
+    out.distributor = '';
+    out.installation_date = null;
+    out.notes = '';
+  }
+  return out;
+}
+
+export function redactLedgerRow(user, row) {
+  if (!row || !resolveLimitedVisibility(user)) return row;
+  return {
+    ...row,
+    package_from: '',
+    package_to: '',
+    amount_impact: '0',
+    wire_charge: '0',
+    router_charge: '0',
+    shifting_charge: '0',
+    wire_installed: false,
+    router_installed: false,
+    only_shifting: false,
+    notes: '',
+  };
+}
+
+export function redactIncomeRow(user, row) {
+  if (!row || !resolveLimitedVisibility(user)) return row;
+  return { ...row, notes: '' };
+}
+
+export function redactOutstandingRow(user, row) {
+  if (!row) return row;
+  const mask = resolveMaskPhone(user);
+  const limited = resolveLimitedVisibility(user);
+  if (!mask && !limited) return row;
+  const out = { ...row };
+  if (mask) out.phone = maskPhoneNumber(out.phone);
+  if (limited) {
+    out.package_list_price = 0;
+    out.router_model = '';
+    out.service_port = '';
+    out.olt_type = '';
+    out.olt_port = '';
+    out.distributor = '';
+    out.installation_date = null;
+    out.wire_charges = 0;
+    out.router_charges = 0;
+    out.shifting_charges = 0;
+    out.wire_installed = false;
+    out.router_installed = false;
+    out.only_shifting = false;
+  }
+  return out;
 }
 
 export function can(subject, module, action) {
@@ -104,6 +211,7 @@ export function roleLabel(role) {
     admin: 'Admin / Owner',
     accountant: 'Accountant',
     cashier: 'Cashier / Entry',
+    collector: 'Collector / Field Staff',
     viewer: 'Viewer',
     custom: 'Custom Permissions',
   }[role] ?? role;

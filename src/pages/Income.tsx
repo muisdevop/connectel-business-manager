@@ -44,6 +44,7 @@ function dueBadge(dueDate: string | null) {
 
 export function Income() {
   const { user, can, meta } = useAuth();
+  const limited = Boolean(user?.limited_visibility);
   const canView = can("income", "view");
   const canCreate = can("income", "create");
   const canEdit = can("income", "edit");
@@ -422,6 +423,7 @@ export function Income() {
                   key={group.label}
                   group={group}
                   canLedgerCreate={canLedgerCreate}
+                  limited={limited}
                   onReceive={openReceivePayment}
                 />
               ))}
@@ -468,10 +470,12 @@ export function Income() {
 function IncomePendingGroupCard({
   group,
   canLedgerCreate,
+  limited,
   onReceive,
 }: {
   group: PendingDueGroup;
   canLedgerCreate: boolean;
+  limited: boolean;
   onReceive: (customerId: string) => void;
 }) {
   const { sort, onSort, rows } = useSort<OutstandingRow>(group.rows, {
@@ -504,7 +508,7 @@ function IncomePendingGroupCard({
               <TableRow className="hover:bg-transparent">
                 <SortableHead label="Customer" sortKey="name" sort={sort} onSort={onSort} />
                 <SortableHead label="Section & Package" sortKey="package_speed" sort={sort} onSort={onSort} className="hidden md:table-cell" />
-                <SortableHead label="Installed" sortKey="installation_date" sort={sort} onSort={onSort} className="hidden md:table-cell" />
+                {!limited ? <SortableHead label="Installed" sortKey="installation_date" sort={sort} onSort={onSort} className="hidden md:table-cell" /> : null}
                 <SortableHead label="Billed" sortKey="bills" sort={sort} onSort={onSort} align="right" />
                 <SortableHead label="Received" sortKey="payments" sort={sort} onSort={onSort} align="right" />
                 <SortableHead label="Pending (Baqi)" sortKey="outstanding" sort={sort} onSort={onSort} align="right" />
@@ -525,7 +529,7 @@ function IncomePendingGroupCard({
                     <span className="block text-sm">{b.package_speed || "—"}</span>
                     <StatusBadge value={b.customer_kind || "Existing"} className="mt-0.5 text-[11px]" />
                   </TableCell>
-                  <TableCell className="hidden whitespace-nowrap text-sm md:table-cell">{formatDate(b.installation_date)}</TableCell>
+                  {!limited ? <TableCell className="hidden whitespace-nowrap text-sm md:table-cell">{formatDate(b.installation_date)}</TableCell> : null}
                   <TableCell className="text-right tabular-nums">{money(b.bills)}</TableCell>
                   <TableCell className="text-right tabular-nums text-emerald-600 dark:text-emerald-400">{money(b.payments)}</TableCell>
                   <TableCell className="text-right font-semibold tabular-nums text-amber-600 dark:text-amber-400">{money(b.outstanding)}</TableCell>

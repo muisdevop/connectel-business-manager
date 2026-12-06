@@ -21,8 +21,8 @@ import { ComingSoon } from "@/pages/ComingSoon";
 import { NotFound } from "@/pages/NotFound";
 
 function Page({ path }: { path: string }) {
-  const { permissions } = useAuth();
-  const resolved = path === "/" ? firstAccessibleRoute(permissions) : path;
+  const { permissions, user } = useAuth();
+  const resolved = path === "/" ? firstAccessibleRoute(permissions, Boolean(user?.assigned_customers_only)) : path;
   if (resolved in COMING_SOON_BY_PATH) {
     const info = COMING_SOON_BY_PATH[resolved];
     return <ComingSoon title={info.title} description={info.description} />;
