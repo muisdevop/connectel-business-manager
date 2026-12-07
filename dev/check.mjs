@@ -889,3 +889,48 @@ test('collection scope: employee customer assignment + collector visibility, mas
   const aliAfter = await call(handle, ctx('/api/customers', { cookie: aliCookie }));
   assert.deepEqual(aliAfter.body.map((c) => c.id), [custA1.id]);
 });
+
+test('dashboard & options: separate GPON and EPON OLT ports track independent stats & settings', async () => {
+  const { handle } = await fixture();
+  const admin = await authed(handle, 'admin');
+
+  // 1) Customize separate GPON vs EPON port lists
+  const optsRes = await call(handle, ctx('/api/settings/customer-options', {
+    method: 'PUT', cookie: admin,
+    body: {
+      service_ports: ['Unassigned', 'Port 1', 'Port 2', 'Port 3', 'Port 4'],
+      olt_types: ['Unassigned', 'GPON', 'EPON'],
+      olt_ports_by_type: {
+        GPON: ['Unassigned', 'Port 1', 'Port 2', 'GPON-0/8'],
+        EPON: ['Unassigned', 'Port 1', 'EPON-0/4'],
+      },
+    },
+  }));
+  assert.equal(optsRes.status, 200);
+  assert.deepEqual(optsRes.body.olt_ports_by_type.GPON, ['Unassigned', 'Port 1', 'Port 2', 'GPON-0/8']);
+  assert.deepEqual(optsRes.body.olt_ports_by_type.EPON, ['Unassigned', 'Port 1', 'EPON-0/4']);
+  assert.ok(!optsRes.body.olt_ports_by_type.EPON.includes('GPON-0/8'), 'GPON custom port does not leak into EPON');
+
+  // 2) Verify dashboard keeps GPON Port 1 and EPON Port 1 completely separate
+  const dash = await call(handle, ctx('/api/dashboard?month=2026-11', { cookie: admin }));
+  assert.equal(dash.status, 200);
+  const ps = dash.body.port_summary;
+  assert.ok(Array.isArray(ps.service_port_stats) && ps.service_port_stats.length > 0);
+  assert.ok(Array.isArray(ps.olt_type_stats) && ps.olt_type_stats.length >= 2);
+
+  const gpon = ps.olt_type_stats.find((g) => g.olt_type === 'GPON');
+  const epon = ps.olt_type_stats.find((g) => g.olt_type === 'EPON');
+  assert.ok(gpon && epon, 'GPON and EPON stats returned separately');
+  assert.equal(gpon.split_capacity, 128);
+  assert.equal(epon.split_capacity, 64);
+
+  const gponP1 = gpon.ports.find((p) => p.olt_port === 'Port 1');
+  const eponP1 = epon.ports.find((p) => p.olt_port === 'Port 1');
+  assert.ok(gponP1 && eponP1);
+  assert.equal(gponP1.active_count, 3, 'GPON Port 1 has 3 seeded customers');
+  assert.equal(eponP1.active_count, 1, 'EPON Port 1 has 1 seeded customer (not merged with GPON)');
+  assert.equal(ps.olt_ports_by_type.GPON['Port 1'], 3);
+  assert.equal(ps.olt_ports_by_type.EPON['Port 1'], 1);
+  assert.equal(ps.port_totals.gpon_active, gpon.active_count);
+  assert.equal(ps.port_totals.epon_active, epon.active_count);
+});

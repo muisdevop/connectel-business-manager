@@ -99,19 +99,39 @@ export function CustomizeCustomerOptionsDialog({
   const { meta, refresh } = useAuth();
   const [servicePorts, setServicePorts] = useState<string[]>([]);
   const [oltTypes, setOltTypes] = useState<string[]>([]);
-  const [oltPorts, setOltPorts] = useState<string[]>([]);
+  const [oltPortsByType, setOltPortsByType] = useState<Record<string, string[]>>({});
   const [distributors, setDistributors] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
+    const types = meta?.olt_types ?? ["Unassigned", "GPON", "EPON"];
+    const fallbackPorts = meta?.olt_ports ?? ["Unassigned", "Port 1", "Port 2", "Port 3", "Port 4"];
+    const savedByType = meta?.olt_ports_by_type ?? {};
+    const nextByType: Record<string, string[]> = {};
+    for (const t of types) {
+      if (!t || t === "Unassigned") continue;
+      nextByType[t] = savedByType[t]?.length ? [...savedByType[t]] : [...fallbackPorts];
+    }
     setServicePorts(meta?.service_ports ?? ["Unassigned", "Port 1", "Port 2", "Port 3", "Port 4"]);
-    setOltTypes(meta?.olt_types ?? ["Unassigned", "GPON", "EPON"]);
-    setOltPorts(meta?.olt_ports ?? ["Unassigned", "Port 1", "Port 2", "Port 3"]);
+    setOltTypes(types);
+    setOltPortsByType(nextByType);
     setDistributors(meta?.distributors ?? ["Direct ConnecTEL"]);
     setError(null);
   }, [open, meta]);
+
+  function handleOltTypesChange(nextTypes: string[]) {
+    setOltTypes(nextTypes);
+    setOltPortsByType((prev) => {
+      const next: Record<string, string[]> = {};
+      for (const t of nextTypes) {
+        if (!t || t === "Unassigned") continue;
+        next[t] = prev[t] ?? ["Unassigned", "Port 1", "Port 2", "Port 3", "Port 4"];
+      }
+      return next;
+    });
+  }
 
   async function handleSave(e: FormEvent) {
     e.preventDefault();
@@ -121,7 +141,7 @@ export function CustomizeCustomerOptionsDialog({
       await api.updateCustomerOptions({
         service_ports: servicePorts,
         olt_types: oltTypes,
-        olt_ports: oltPorts,
+        olt_ports_by_type: oltPortsByType,
         distributors,
       });
       await refresh();
@@ -135,16 +155,18 @@ export function CustomizeCustomerOptionsDialog({
     }
   }
 
+  const activeOltTypes = oltTypes.filter((t) => t && t !== "Unassigned");
+
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!saving) onOpenChange(next); }}>
       <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Settings2 className="size-4 text-primary" />
-            Customize Service Ports, OLT Ports &amp; Distributors
+            Customize Service Ports, GPON/EPON OLT Ports &amp; Distributors
           </DialogTitle>
           <DialogDescription>
-            Add custom Service Ports, OLT Types / Ports, and saved Distributor labels across all Customer forms and filters.
+            Configure separate PON ports for each OLT technology (GPON vs EPON), upstream Service Ports, and Distributors.
           </DialogDescription>
         </DialogHeader>
 
@@ -154,29 +176,32 @@ export function CustomizeCustomerOptionsDialog({
 
         <form className="space-y-3.5" onSubmit={(e) => void handleSave(e)}>
           <EditableChipList
-            label="Service Ports"
-            hint="Ports assigned to clients (e.g. Port 1–8, Switch B-P2, VLAN 104)."
+            label="Service Ports (Upstream / BNG)"
+            hint="Distribution/uplink ports assigned to clients (e.g. Port 1–8, Switch B-P2, VLAN 104)."
             items={servicePorts}
             lockedItems={["Unassigned"]}
             placeholder="e.g. Port 5 or Switch-2 P1"
             onChange={setServicePorts}
           />
           <EditableChipList
-            label="Service On (OLT Types)"
-            hint="Access technology (e.g. GPON, EPON, XGPON, Fiber Direct)."
+            label="Service On (OLT Technologies)"
+            hint="Separate OLTs / optical technologies (e.g. GPON, EPON, XGPON)."
             items={oltTypes}
             lockedItems={["Unassigned"]}
             placeholder="e.g. XGPON"
-            onChange={setOltTypes}
+            onChange={handleOltTypesChange}
           />
-          <EditableChipList
-            label="OLT Ports"
-            hint="OLT uplink / PON ports (e.g. Port 1–8, GPON-0/1, OLT2-P3)."
-            items={oltPorts}
-            lockedItems={["Unassigned"]}
-            placeholder="e.g. Port 4 or OLT2-P1"
-            onChange={setOltPorts}
-          />
+          {activeOltTypes.map((oltType) => (
+            <EditableChipList
+              key={oltType}
+              label={`${oltType} OLT Ports (Separate PON Ports)`}
+              hint={`PON ports belonging specifically to ${oltType} OLT (tracked independently in Dashboard & Customer stats).`}
+              items={oltPortsByType[oltType] ?? ["Unassigned", "Port 1", "Port 2", "Port 3", "Port 4"]}
+              lockedItems={["Unassigned"]}
+              placeholder={`e.g. ${oltType}-0/1 or Port 5`}
+              onChange={(next) => setOltPortsByType((prev) => ({ ...prev, [oltType]: next }))}
+            />
+          ))}
           <EditableChipList
             label="Custom Distributor Tags / Labels"
             hint="Saved reseller, dealer, or area distributor tags."

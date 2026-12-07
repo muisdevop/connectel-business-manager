@@ -3,13 +3,24 @@
 
 import { useEffect, useState, type AnchorHTMLAttributes } from "react";
 
+export function currentFullHash(): string {
+  return window.location.hash.replace(/^#/, "") || "/";
+}
+
 export function currentPath(): string {
-  const hash = window.location.hash.replace(/^#/, "");
-  return hash || "/";
+  const full = currentFullHash();
+  const idx = full.indexOf("?");
+  return (idx === -1 ? full : full.slice(0, idx)) || "/";
+}
+
+export function currentSearch(): URLSearchParams {
+  const full = currentFullHash();
+  const idx = full.indexOf("?");
+  return new URLSearchParams(idx === -1 ? "" : full.slice(idx + 1));
 }
 
 export function navigate(path: string): void {
-  if (currentPath() === path) {
+  if (currentFullHash() === path) {
     window.dispatchEvent(new HashChangeEvent("hashchange"));
   } else {
     window.location.hash = path;
@@ -24,6 +35,16 @@ export function useRoute(): string {
     return () => window.removeEventListener("hashchange", onChange);
   }, []);
   return path;
+}
+
+export function useRouteSearch(): URLSearchParams {
+  const [qs, setQs] = useState(() => currentSearch().toString());
+  useEffect(() => {
+    const onChange = () => setQs(currentSearch().toString());
+    window.addEventListener("hashchange", onChange);
+    return () => window.removeEventListener("hashchange", onChange);
+  }, []);
+  return new URLSearchParams(qs);
 }
 
 interface LinkProps extends AnchorHTMLAttributes<HTMLAnchorElement> {

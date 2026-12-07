@@ -47,6 +47,7 @@ export interface Meta {
   service_ports: string[];
   olt_types: string[];
   olt_ports: string[];
+  olt_ports_by_type?: Record<string, string[]>;
   distributors: string[];
   salary_kinds: string[];
 }
@@ -102,6 +103,49 @@ export interface PendingDueGroup {
   rows: OutstandingRow[];
 }
 
+export interface ServicePortStat {
+  port: string;
+  active_count: number;
+  inactive_count: number;
+  agreed_bill: number;
+  outstanding: number;
+}
+
+export interface OltPortStat {
+  olt_type: string;
+  olt_port: string;
+  active_count: number;
+  inactive_count: number;
+  agreed_bill: number;
+  outstanding: number;
+  split_capacity: number | null;
+}
+
+export interface OltTypeStat {
+  olt_type: string;
+  active_count: number;
+  inactive_count: number;
+  agreed_bill: number;
+  outstanding: number;
+  split_capacity: number | null;
+  ports_in_use: number;
+  ports: OltPortStat[];
+}
+
+export interface PortTotals {
+  total_active: number;
+  service_assigned: number;
+  service_unassigned: number;
+  olt_assigned: number;
+  olt_unassigned: number;
+  gpon_active: number;
+  gpon_ports_in_use: number;
+  gpon_agreed_bill: number;
+  epon_active: number;
+  epon_ports_in_use: number;
+  epon_agreed_bill: number;
+}
+
 export interface Dashboard {
   month: string;
   service_income: number;
@@ -139,6 +183,10 @@ export interface Dashboard {
   port_summary?: {
     service_ports: Record<string, number>;
     olt_types: Record<string, number>;
+    olt_ports_by_type?: Record<string, Record<string, number>>;
+    service_port_stats?: ServicePortStat[];
+    olt_type_stats?: OltTypeStat[];
+    port_totals?: PortTotals;
   };
   pendings_by_due: PendingDueGroup[];
   stock_below_reorder: number;

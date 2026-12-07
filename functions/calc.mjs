@@ -258,14 +258,123 @@ export function dashboard(data, month) {
     entry.count += 1;
   }
 
+  const balanceByCustomer = new Map(
+    customerBalances(data.ledger, data.customers).map((b) => [b.customer_id, b]),
+  );
+
+  const sortPortNames = (a, b) => {
+    if (a === 'Unassigned') return 1;
+    if (b === 'Unassigned') return -1;
+    return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+  };
+
+  const ponSplitCapacity = (oltType) => {
+    const key = String(oltType || '').toUpperCase();
+    if (key.includes('XGPON') || key.includes('XGSPON') || key.includes('GPON')) return 128;
+    if (key.includes('EPON')) return 64;
+    return null;
+  };
+
   const service_ports = {};
   const olt_types = {};
-  for (const c of enabledCustomers) {
-    const sp = c.service_port || 'Unassigned';
-    service_ports[sp] = (service_ports[sp] ?? 0) + 1;
-    const olt = c.olt_type || 'Unassigned';
-    olt_types[olt] = (olt_types[olt] ?? 0) + 1;
+  const olt_ports_by_type = {};
+  const serviceMap = new Map();
+  const oltGroupMap = new Map();
+
+  for (const c of allActiveCustomers) {
+    const enabled = c.is_active !== false;
+    const agreed = enabled ? num(c.agreed_bill_amount) : 0;
+    const outstandingAmt = Math.max(0, num(balanceByCustomer.get(c.id)?.outstanding));
+    const sp = (c.service_port || '').trim() || 'Unassigned';
+    const olt = (c.olt_type || '').trim() || 'Unassigned';
+    const op = (c.olt_port || '').trim() || 'Unassigned';
+
+    if (enabled) {
+      service_ports[sp] = (service_ports[sp] ?? 0) + 1;
+      olt_types[olt] = (olt_types[olt] ?? 0) + 1;
+      if (!olt_ports_by_type[olt]) olt_ports_by_type[olt] = {};
+      olt_ports_by_type[olt][op] = (olt_ports_by_type[olt][op] ?? 0) + 1;
+    }
+
+    if (!serviceMap.has(sp)) {
+      serviceMap.set(sp, { port: sp, active_count: 0, inactive_count: 0, agreed_bill: 0, outstanding: 0 });
+    }
+    const spStat = serviceMap.get(sp);
+    if (enabled) spStat.active_count += 1;
+    else spStat.inactive_count += 1;
+    spStat.agreed_bill = round2(spStat.agreed_bill + agreed);
+    spStat.outstanding = round2(spStat.outstanding + outstandingAmt);
+
+    if (!oltGroupMap.has(olt)) {
+      oltGroupMap.set(olt, {
+        olt_type: olt,
+        active_count: 0,
+        inactive_count: 0,
+        agreed_bill: 0,
+        outstanding: 0,
+        split_capacity: ponSplitCapacity(olt),
+        portsMap: new Map(),
+      });
+    }
+    const grp = oltGroupMap.get(olt);
+    if (enabled) grp.active_count += 1;
+    else grp.inactive_count += 1;
+    grp.agreed_bill = round2(grp.agreed_bill + agreed);
+    grp.outstanding = round2(grp.outstanding + outstandingAmt);
+
+    if (!grp.portsMap.has(op)) {
+      grp.portsMap.set(op, {
+        olt_type: olt,
+        olt_port: op,
+        active_count: 0,
+        inactive_count: 0,
+        agreed_bill: 0,
+        outstanding: 0,
+        split_capacity: ponSplitCapacity(olt),
+      });
+    }
+    const portStat = grp.portsMap.get(op);
+    if (enabled) portStat.active_count += 1;
+    else portStat.inactive_count += 1;
+    portStat.agreed_bill = round2(portStat.agreed_bill + agreed);
+    portStat.outstanding = round2(portStat.outstanding + outstandingAmt);
   }
+
+  const service_port_stats = [...serviceMap.values()].sort((a, b) => sortPortNames(a.port, b.port));
+  const oltOrder = (a, b) => {
+    if (a === 'Unassigned') return 1;
+    if (b === 'Unassigned') return -1;
+    if (a === 'GPON' && b !== 'GPON') return -1;
+    if (b === 'GPON' && a !== 'GPON') return 1;
+    if (a === 'EPON' && b !== 'EPON') return -1;
+    if (b === 'EPON' && a !== 'EPON') return 1;
+    return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+  };
+  const olt_type_stats = [...oltGroupMap.values()]
+    .sort((a, b) => oltOrder(a.olt_type, b.olt_type))
+    .map(({ portsMap, ...grp }) => {
+      const ports = [...portsMap.values()].sort((a, b) => sortPortNames(a.olt_port, b.olt_port));
+      const ports_in_use = ports.filter((p) => p.olt_port !== 'Unassigned' && p.active_count > 0).length;
+      return { ...grp, ports_in_use, ports };
+    });
+
+  const service_assigned = enabledCustomers.filter((c) => ((c.service_port || '').trim() || 'Unassigned') !== 'Unassigned').length;
+  const olt_assigned = enabledCustomers.filter((c) => ((c.olt_type || '').trim() || 'Unassigned') !== 'Unassigned').length;
+  const gponStats = olt_type_stats.find((g) => g.olt_type === 'GPON') ?? null;
+  const eponStats = olt_type_stats.find((g) => g.olt_type === 'EPON') ?? null;
+  const port_totals = {
+    total_active: enabledCustomers.length,
+    service_assigned,
+    service_unassigned: enabledCustomers.length - service_assigned,
+    olt_assigned,
+    olt_unassigned: enabledCustomers.length - olt_assigned,
+    gpon_active: gponStats?.active_count ?? 0,
+    gpon_ports_in_use: gponStats?.ports_in_use ?? 0,
+    gpon_agreed_bill: gponStats?.agreed_bill ?? 0,
+    epon_active: eponStats?.active_count ?? 0,
+    epon_ports_in_use: eponStats?.ports_in_use ?? 0,
+    epon_agreed_bill: eponStats?.agreed_bill ?? 0,
+  };
 
   return {
     month,
@@ -301,7 +410,14 @@ export function dashboard(data, month) {
       recharge_advance: enabledCustomers.filter((c) => c.recharge_status === 'Advance').length,
       recharge_late: enabledCustomers.filter((c) => c.recharge_status === 'Late').length,
     },
-    port_summary: { service_ports, olt_types },
+    port_summary: {
+      service_ports,
+      olt_types,
+      olt_ports_by_type,
+      service_port_stats,
+      olt_type_stats,
+      port_totals,
+    },
     pendings_by_due: pendings.by_due.slice(0, 50),
     stock_below_reorder: stock.filter((s) => s.alert !== 'OK').length,
     salary_outstanding: totalSalaryOutstanding(data.liabilities),

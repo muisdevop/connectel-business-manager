@@ -10,8 +10,8 @@ import {
   resolveMaskPhone, resolvePermissions,
 } from './rbac.mjs';
 import {
-  cleanOptionList, DEFAULT_DISTRIBUTORS, DEFAULT_OLT_PORTS, DEFAULT_OLT_TYPES,
-  DEFAULT_SERVICE_PORTS, deserializeFields, meta, RESOURCE_NAMES,
+  cleanOltPortsByType, cleanOptionList, DEFAULT_DISTRIBUTORS, DEFAULT_OLT_PORTS,
+  DEFAULT_OLT_TYPES, DEFAULT_SERVICE_PORTS, deserializeFields, meta, RESOURCE_NAMES,
 } from './domain.mjs';
 import { resourceRoute } from './registers.mjs';
 import { dashboardReport, pnlReport, outstandingReport, stockReport, salaryLiabilitiesReport, reconciliationReport, auditReport } from './reports.mjs';
@@ -166,6 +166,7 @@ async function loadCustomerOptions(db) {
   const service_ports = cleanOptionList(saved.service_ports, { ensureUnassigned: true, fallback: DEFAULT_SERVICE_PORTS });
   const olt_types = cleanOptionList(saved.olt_types, { ensureUnassigned: true, fallback: DEFAULT_OLT_TYPES });
   const olt_ports = cleanOptionList(saved.olt_ports, { ensureUnassigned: true, fallback: DEFAULT_OLT_PORTS });
+  const olt_ports_by_type = cleanOltPortsByType(saved.olt_ports_by_type, olt_types, olt_ports);
 
   // Merge any custom distributor labels entered directly on customers into suggestions.
   const distSeen = new Set(cleanOptionList(saved.distributors, { ensureUnassigned: false, fallback: DEFAULT_DISTRIBUTORS }));
@@ -184,6 +185,7 @@ async function loadCustomerOptions(db) {
     service_ports,
     olt_types,
     olt_ports,
+    olt_ports_by_type,
     distributors: Array.from(distSeen),
   };
 }
@@ -195,16 +197,26 @@ async function updateCustomerOptionsRoute(ctx) {
   if (typeof body !== 'object' || body === null) throw new AppError('invalid_input', 400);
 
   const current = await loadCustomerOptions(db);
+  const nextOltTypes = body.olt_types !== undefined
+    ? cleanOptionList(body.olt_types, { ensureUnassigned: true, fallback: DEFAULT_OLT_TYPES })
+    : current.olt_types;
+  const nextFallbackPorts = body.olt_ports !== undefined
+    ? cleanOptionList(body.olt_ports, { ensureUnassigned: true, fallback: DEFAULT_OLT_PORTS })
+    : current.olt_ports;
+  const nextOltPortsByType = body.olt_ports_by_type !== undefined
+    ? cleanOltPortsByType(body.olt_ports_by_type, nextOltTypes, nextFallbackPorts)
+    : cleanOltPortsByType(current.olt_ports_by_type, nextOltTypes, nextFallbackPorts);
+  const unionPorts = new Set(['Unassigned', ...nextFallbackPorts]);
+  for (const list of Object.values(nextOltPortsByType)) {
+    for (const p of list) unionPorts.add(p);
+  }
   const nextValue = {
     service_ports: body.service_ports !== undefined
       ? cleanOptionList(body.service_ports, { ensureUnassigned: true, fallback: DEFAULT_SERVICE_PORTS })
       : current.service_ports,
-    olt_types: body.olt_types !== undefined
-      ? cleanOptionList(body.olt_types, { ensureUnassigned: true, fallback: DEFAULT_OLT_TYPES })
-      : current.olt_types,
-    olt_ports: body.olt_ports !== undefined
-      ? cleanOptionList(body.olt_ports, { ensureUnassigned: true, fallback: DEFAULT_OLT_PORTS })
-      : current.olt_ports,
+    olt_types: nextOltTypes,
+    olt_ports: Array.from(unionPorts),
+    olt_ports_by_type: nextOltPortsByType,
     distributors: body.distributors !== undefined
       ? cleanOptionList(body.distributors, { ensureUnassigned: false, fallback: DEFAULT_DISTRIBUTORS })
       : current.distributors,

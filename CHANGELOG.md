@@ -2,6 +2,14 @@
 
 All notable changes to ConnecTEL Business Manager are documented in this file.
 
+## [0.2.2] - 2026-12-07
+
+- **Separate GPON & EPON OLT Port Catalogs & Scoped Customer Filtering**:
+  - Separated OLT PON port lists by OLT technology (`olt_ports_by_type` for GPON vs EPON vs custom OLT types) in [domain.mjs](functions/domain.mjs), [router.mjs](functions/router.mjs), and **Customize Ports & Distributors**.
+  - Customer create/edit forms dynamically load only the PON ports belonging to the selected OLT (`GPON` vs `EPON`), and the **Ports & OLT / Router** view separates GPON and EPON port pills and counts.
+- **Dashboard Network & Port Distribution Stats Cards**:
+  - Added Dashboard network KPI cards (**Service Ports Assigned**, **GPON OLT Subscribers**, **EPON OLT Subscribers**, **Port Gaps / Other OLT**) and separate per-port breakdown cards for **Service Ports**, **GPON OLT Ports** (`1:128` PON headroom), and **EPON OLT Ports** (`1:64` PON headroom) showing active/inactive counts, monthly agreed billing, and pending dues per port with direct drill-down links to Customers.
+
 ## [0.2.1] - 2026-12-06
 
 - **Employee-Customer Collector Assignment (`assigned_employee_id`, `POST /api/customers/assign`)**:

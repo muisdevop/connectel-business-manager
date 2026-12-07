@@ -156,8 +156,13 @@ export const api = {
       method: "POST",
       body,
     }),
-  updateCustomerOptions: (body: { service_ports?: string[]; olt_types?: string[]; olt_ports?: string[]; distributors?: string[] }) =>
-    request<Meta>("/api/settings/customer-options", { method: "PUT", body }),
+  updateCustomerOptions: (body: {
+    service_ports?: string[];
+    olt_types?: string[];
+    olt_ports?: string[];
+    olt_ports_by_type?: Record<string, string[]>;
+    distributors?: string[];
+  }) => request<Meta>("/api/settings/customer-options", { method: "PUT", body }),
 };
 
 const MESSAGES: Record<string, string> = {

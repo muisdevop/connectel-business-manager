@@ -17,7 +17,11 @@ export const CUSTOMER_KINDS = ['Existing', 'New', 'Shifted'];
 export const RECHARGE_STATUSES = ['On Time', 'Advance', 'Late'];
 export const DEFAULT_SERVICE_PORTS = ['Unassigned', 'Port 1', 'Port 2', 'Port 3', 'Port 4'];
 export const DEFAULT_OLT_TYPES = ['Unassigned', 'GPON', 'EPON'];
-export const DEFAULT_OLT_PORTS = ['Unassigned', 'Port 1', 'Port 2', 'Port 3'];
+export const DEFAULT_OLT_PORTS = ['Unassigned', 'Port 1', 'Port 2', 'Port 3', 'Port 4'];
+export const DEFAULT_OLT_PORTS_BY_TYPE = {
+  GPON: ['Unassigned', 'Port 1', 'Port 2', 'Port 3', 'Port 4'],
+  EPON: ['Unassigned', 'Port 1', 'Port 2', 'Port 3', 'Port 4'],
+};
 export const DEFAULT_DISTRIBUTORS = ['Direct ConnecTEL'];
 export const SALARY_KINDS = ['Monthly Salary', 'Advance'];
 
@@ -302,8 +306,32 @@ export function cleanOptionList(raw, { ensureUnassigned = false, fallback = [] }
   return out.length > 0 ? out : [...fallback];
 }
 
+export function cleanOltPortsByType(rawMap, oltTypes, fallbackPorts = DEFAULT_OLT_PORTS) {
+  const types = (Array.isArray(oltTypes) ? oltTypes : DEFAULT_OLT_TYPES).filter((t) => t && t !== 'Unassigned');
+  const mapObj = rawMap && typeof rawMap === 'object' && !Array.isArray(rawMap) ? rawMap : {};
+  const out = {};
+  for (const t of types) {
+    if (Array.isArray(mapObj[t])) {
+      out[t] = cleanOptionList(mapObj[t], {
+        ensureUnassigned: true,
+        fallback: DEFAULT_OLT_PORTS_BY_TYPE[t] ?? fallbackPorts,
+      });
+    } else {
+      out[t] = [...(DEFAULT_OLT_PORTS_BY_TYPE[t] ?? fallbackPorts)];
+    }
+  }
+  return out;
+}
+
 export function meta(customOptions = null) {
   const opts = customOptions && typeof customOptions === 'object' ? customOptions : {};
+  const oltTypes = opts.olt_types ?? DEFAULT_OLT_TYPES;
+  const fallbackOltPorts = opts.olt_ports ?? DEFAULT_OLT_PORTS;
+  const oltPortsByType = opts.olt_ports_by_type ?? cleanOltPortsByType(null, oltTypes, fallbackOltPorts);
+  const unionPorts = new Set(['Unassigned', ...fallbackOltPorts]);
+  for (const list of Object.values(oltPortsByType)) {
+    for (const p of list) unionPorts.add(p);
+  }
   return {
     app_version: APP_VERSION,
     payment_methods: PAYMENT_METHODS,
@@ -315,8 +343,9 @@ export function meta(customOptions = null) {
     customer_kinds: CUSTOMER_KINDS,
     recharge_statuses: RECHARGE_STATUSES,
     service_ports: opts.service_ports ?? DEFAULT_SERVICE_PORTS,
-    olt_types: opts.olt_types ?? DEFAULT_OLT_TYPES,
-    olt_ports: opts.olt_ports ?? DEFAULT_OLT_PORTS,
+    olt_types: oltTypes,
+    olt_ports: Array.from(unionPorts),
+    olt_ports_by_type: oltPortsByType,
     distributors: opts.distributors ?? DEFAULT_DISTRIBUTORS,
     salary_kinds: SALARY_KINDS,
   };

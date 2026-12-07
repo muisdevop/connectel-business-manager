@@ -8,7 +8,7 @@ import { toast } from "sonner";
 import { useAuth } from "@/auth/AuthContext";
 import { api, ApiError, messageFor, newIdempotencyKey } from "@/lib/api";
 import { formatDate, money, num, todayISO } from "@/lib/format";
-import { Link } from "@/lib/router";
+import { Link, useRouteSearch } from "@/lib/router";
 import { useSort } from "@/lib/sort";
 import type { OutstandingRow, Row } from "@/lib/types";
 import { PageHeader } from "@/components/PageHeader";
@@ -77,6 +77,20 @@ export function Customers() {
   const [oltTypeFilter, setOltTypeFilter] = useState(ALL);
   const [oltPortFilter, setOltPortFilter] = useState(ALL);
 
+  const routeSearch = useRouteSearch();
+  const routeSearchKey = routeSearch.toString();
+  useEffect(() => {
+    const p = new URLSearchParams(routeSearchKey);
+    const reqTab = p.get("tab");
+    const reqSp = p.get("service_port");
+    const reqOlt = p.get("olt_type");
+    const reqOp = p.get("olt_port");
+    if (reqTab === "ports" && !limitedVisibility) setTab("ports");
+    if (reqSp) setServicePortFilter(reqSp);
+    if (reqOlt) setOltTypeFilter(reqOlt);
+    if (reqOp) setOltPortFilter(reqOp);
+  }, [routeSearchKey, limitedVisibility]);
+
   const [formOpen, setFormOpen] = useState(false);
   const [formMode, setFormMode] = useState<"create" | "edit">("create");
   const [editRow, setEditRow] = useState<Row | null>(null);
@@ -127,6 +141,7 @@ export function Customers() {
     const byServicePort: Record<string, number> = {};
     const byOlt: Record<string, number> = {};
     const byOltPort: Record<string, number> = {};
+    const byOltPortByType: Record<string, Record<string, number>> = {};
     for (const r of valid) {
       const sp = String(r.service_port || "Unassigned");
       byServicePort[sp] = (byServicePort[sp] ?? 0) + 1;
@@ -134,6 +149,8 @@ export function Customers() {
       byOlt[ot] = (byOlt[ot] ?? 0) + 1;
       const op = String(r.olt_port || "Unassigned");
       byOltPort[op] = (byOltPort[op] ?? 0) + 1;
+      if (!byOltPortByType[ot]) byOltPortByType[ot] = {};
+      byOltPortByType[ot][op] = (byOltPortByType[ot][op] ?? 0) + 1;
     }
     return {
       total: activeOnly.length,
@@ -147,6 +164,7 @@ export function Customers() {
       byServicePort,
       byOlt,
       byOltPort,
+      byOltPortByType,
     };
   }, [rows]);
 
@@ -163,11 +181,26 @@ export function Customers() {
     return Array.from(set);
   }, [meta?.olt_types, rows]);
 
-  const oltPorts = useMemo(() => {
-    const set = new Set<string>(meta?.olt_ports ?? ["Unassigned", "Port 1", "Port 2", "Port 3"]);
+  const oltPortsForType = useCallback((type: string) => {
+    const byType = meta?.olt_ports_by_type;
+    if (type !== ALL && type !== "Unassigned" && byType?.[type]) {
+      const set = new Set<string>(byType[type]);
+      for (const r of rows) {
+        if (String(r.olt_type || "Unassigned") === type && r.olt_port) set.add(String(r.olt_port));
+      }
+      return Array.from(set);
+    }
+    const set = new Set<string>(meta?.olt_ports ?? ["Unassigned", "Port 1", "Port 2", "Port 3", "Port 4"]);
+    if (byType) {
+      for (const list of Object.values(byType)) {
+        for (const p of list) set.add(p);
+      }
+    }
     for (const r of rows) if (r.olt_port) set.add(String(r.olt_port));
     return Array.from(set);
-  }, [meta?.olt_ports, rows]);
+  }, [meta?.olt_ports, meta?.olt_ports_by_type, rows]);
+
+  const oltPorts = useMemo(() => oltPortsForType(oltTypeFilter), [oltPortsForType, oltTypeFilter]);
 
   const distributors = useMemo(() => {
     const set = new Set<string>(meta?.distributors ?? []);
@@ -699,38 +732,79 @@ export function Customers() {
 
         {!limitedVisibility ? (
         <TabsContent value="ports" className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap gap-2">
-              {servicePorts.filter((p) => p !== "Unassigned").map((port) => {
-                const count = stats.byServicePort[port] ?? 0;
-                const active = servicePortFilter === port;
-                return (
-                  <Button
-                    key={port} size="sm" variant={active ? "secondary" : "outline"} className="h-8"
-                    onClick={() => setServicePortFilter(active ? ALL : port)}
-                  >
-                    {port}: <span className="ml-1 font-semibold">{count}</span>
-                  </Button>
-                );
-              })}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="mr-1 text-xs font-medium text-muted-foreground">Service Ports:</span>
+                {servicePorts.filter((p) => p !== "Unassigned").map((port) => {
+                  const count = stats.byServicePort[port] ?? 0;
+                  const active = servicePortFilter === port;
+                  return (
+                    <Button
+                      key={port} size="sm" variant={active ? "secondary" : "outline"} className="h-7 px-2.5 text-xs"
+                      onClick={() => setServicePortFilter(active ? ALL : port)}
+                    >
+                      {port}: <span className="ml-1 font-semibold">{count}</span>
+                    </Button>
+                  );
+                })}
+              </div>
+              {canEdit ? (
+                <Button size="sm" variant="outline" className="h-8" onClick={() => setCustomizeOpen(true)}>
+                  <Settings2 /> Customize Ports
+                </Button>
+              ) : null}
+            </div>
+
+            <div className="grid gap-2.5 sm:grid-cols-2">
               {oltTypes.filter((t) => t !== "Unassigned").map((olt) => {
                 const count = stats.byOlt[olt] ?? 0;
-                const active = oltTypeFilter === olt;
+                const oltPortsList = oltPortsForType(olt).filter((p) => p !== "Unassigned");
+                const typeCounts = stats.byOltPortByType[olt] ?? {};
+                const activeOlt = oltTypeFilter === olt;
                 return (
-                  <Button
-                    key={olt} size="sm" variant={active ? "secondary" : "outline"} className="h-8"
-                    onClick={() => setOltTypeFilter(active ? ALL : olt)}
-                  >
-                    {olt}: <span className="ml-1 font-semibold">{count}</span>
-                  </Button>
+                  <div key={olt} className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border/80 bg-muted/20 px-3 py-2">
+                    <Button
+                      size="sm"
+                      variant={activeOlt && oltPortFilter === ALL ? "secondary" : "outline"}
+                      className="h-7 px-2.5 text-xs"
+                      onClick={() => {
+                        if (activeOlt && oltPortFilter === ALL) {
+                          setOltTypeFilter(ALL);
+                        } else {
+                          setOltTypeFilter(olt);
+                          setOltPortFilter(ALL);
+                        }
+                      }}
+                    >
+                      {olt}: <span className="ml-1 font-semibold">{count}</span>
+                    </Button>
+                    {oltPortsList.map((op) => {
+                      const pCount = typeCounts[op] ?? 0;
+                      const isActivePort = oltTypeFilter === olt && oltPortFilter === op;
+                      return (
+                        <Button
+                          key={`${olt}-${op}`}
+                          size="sm"
+                          variant={isActivePort ? "secondary" : "ghost"}
+                          className="h-7 px-2 text-xs"
+                          onClick={() => {
+                            if (isActivePort) {
+                              setOltPortFilter(ALL);
+                            } else {
+                              setOltTypeFilter(olt);
+                              setOltPortFilter(op);
+                            }
+                          }}
+                        >
+                          {op} <span className="ml-1 font-semibold tabular-nums">({pCount})</span>
+                        </Button>
+                      );
+                    })}
+                  </div>
                 );
               })}
             </div>
-            {canEdit ? (
-              <Button size="sm" variant="outline" className="h-8" onClick={() => setCustomizeOpen(true)}>
-                <Settings2 /> Customize Ports
-              </Button>
-            ) : null}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -741,17 +815,27 @@ export function Customers() {
                 {servicePorts.map((p) => <SelectItem key={p} value={p}>{p}</SelectItem>)}
               </SelectContent>
             </Select>
-            <Select value={oltTypeFilter} onValueChange={setOltTypeFilter}>
+            <Select
+              value={oltTypeFilter}
+              onValueChange={(next) => {
+                setOltTypeFilter(next);
+                if (next !== ALL && !oltPortsForType(next).includes(oltPortFilter)) {
+                  setOltPortFilter(ALL);
+                }
+              }}
+            >
               <SelectTrigger className="h-8 w-40"><SelectValue placeholder="OLT Type" /></SelectTrigger>
               <SelectContent>
-                <SelectItem value={ALL}>All Service Types</SelectItem>
+                <SelectItem value={ALL}>All OLT Types</SelectItem>
                 {oltTypes.map((t) => <SelectItem key={t} value={t}>{t}</SelectItem>)}
               </SelectContent>
             </Select>
             <Select value={oltPortFilter} onValueChange={setOltPortFilter}>
-              <SelectTrigger className="h-8 w-40"><SelectValue placeholder="OLT port" /></SelectTrigger>
+              <SelectTrigger className="h-8 w-44"><SelectValue placeholder="OLT port" /></SelectTrigger>
               <SelectContent>
-                <SelectItem value={ALL}>All OLT Ports</SelectItem>
+                <SelectItem value={ALL}>
+                  {oltTypeFilter !== ALL && oltTypeFilter !== "Unassigned" ? `All ${oltTypeFilter} Ports` : "All OLT Ports"}
+                </SelectItem>
                 {oltPorts.map((p) => <SelectItem key={p} value={p}>{p}</SelectItem>)}
               </SelectContent>
             </Select>
@@ -958,7 +1042,7 @@ export function CustomerDialog({
   const customerKinds = meta?.customer_kinds ?? ["Existing", "New", "Shifted"];
   const servicePorts = meta?.service_ports ?? ["Unassigned", "Port 1", "Port 2", "Port 3", "Port 4"];
   const oltTypes = meta?.olt_types ?? ["Unassigned", "GPON", "EPON"];
-  const oltPorts = meta?.olt_ports ?? ["Unassigned", "Port 1", "Port 2", "Port 3"];
+  const allOltPorts = meta?.olt_ports ?? ["Unassigned", "Port 1", "Port 2", "Port 3", "Port 4"];
   const distributors = meta?.distributors ?? ["Direct ConnecTEL"];
   const rechargeStatuses = meta?.recharge_statuses ?? ["On Time", "Advance", "Late"];
 
@@ -1270,14 +1354,24 @@ export function CustomerDialog({
                 value={oltType}
                 options={oltTypes}
                 placeholder="Type custom OLT type…"
-                onChange={setOltType}
+                onChange={(nextOlt) => {
+                  setOltType(nextOlt);
+                  const targetPorts = meta?.olt_ports_by_type?.[nextOlt] ?? allOltPorts;
+                  if (oltPort && oltPort !== "Unassigned" && !targetPorts.includes(oltPort)) {
+                    setOltPort("Unassigned");
+                  }
+                }}
               />
               <CustomOptionSelect
                 id="c-oltp"
-                label="OLT Port"
+                label={oltType && oltType !== "Unassigned" ? `${oltType} PON / OLT Port` : "OLT Port"}
                 value={oltPort}
-                options={oltPorts}
-                placeholder="Type custom OLT port…"
+                options={
+                  oltType && oltType !== "Unassigned" && meta?.olt_ports_by_type?.[oltType]
+                    ? meta.olt_ports_by_type[oltType]
+                    : allOltPorts
+                }
+                placeholder={`Type custom ${oltType !== "Unassigned" ? oltType : "OLT"} port…`}
                 onChange={setOltPort}
               />
             </div>

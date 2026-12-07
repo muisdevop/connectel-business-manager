@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   ArrowDownRight, ArrowUpRight, Banknote, ChevronLeft, ChevronRight, Coins,
-  Contact, Network, Receipt, TrendingUp, Users, Wallet,
+  Contact, Cpu, Network, Receipt, Router, TrendingUp, Users, Wallet,
 } from "lucide-react";
 import { useAuth } from "@/auth/AuthContext";
 import { api, messageFor } from "@/lib/api";
@@ -58,6 +58,20 @@ export function Dashboard() {
   const collectors = data?.received_by_collector ?? [];
   const counts = data?.customer_counts;
   const ports = data?.port_summary;
+  const portTotals = ports?.port_totals;
+  const servicePortStats = ports?.service_port_stats ?? [];
+  const oltTypeStats = (ports?.olt_type_stats ?? []).filter(
+    (g) => g.olt_type !== "Unassigned" || g.active_count > 0 || g.inactive_count > 0,
+  );
+  const serviceHint = servicePortStats
+    .filter((s) => s.port !== "Unassigned" && s.active_count > 0)
+    .slice(0, 4)
+    .map((s) => `${s.port}: ${s.active_count}`)
+    .join(" · ");
+  const customOltsSummary = oltTypeStats
+    .filter((g) => !["GPON", "EPON", "Unassigned"].includes(g.olt_type))
+    .map((g) => `${g.olt_type}: ${g.active_count}`)
+    .join(" · ");
 
   const cashAmt = data?.cash_received_mtd ?? 0;
   const bankAmt = data?.bank_received_mtd ?? 0;
@@ -159,6 +173,212 @@ export function Dashboard() {
               loading={loading}
               hint={`${customSales.length} customer(s) sold above package price`}
             />
+          </div>
+
+          {/* Network Infrastructure: Service Ports & Separate GPON / EPON OLT Port Stats */}
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold tracking-tight">Network &amp; Port Distribution</h2>
+                <p className="text-xs text-muted-foreground">
+                  Upstream Service Ports and separate GPON / EPON OLT PON port utilization, split load &amp; monthly billing.
+                </p>
+              </div>
+              {can("customers", "view") ? (
+                <Link to="/customers?tab=ports" className="text-xs font-medium text-primary underline-offset-4 hover:underline">
+                  Open Ports &amp; OLT Matrix →
+                </Link>
+              ) : null}
+            </div>
+
+            <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
+              <KpiCard
+                label="Service Ports Assigned"
+                value={`${portTotals?.service_assigned ?? 0} / ${portTotals?.total_active ?? counts?.total ?? 0}`}
+                icon={Router}
+                tone="info"
+                loading={loading}
+                hint={serviceHint || "No service ports assigned yet"}
+              />
+              <KpiCard
+                label="GPON OLT Subscribers"
+                value={`${portTotals?.gpon_active ?? ports?.olt_types?.GPON ?? 0} ONTs`}
+                icon={Network}
+                tone="info"
+                loading={loading}
+                hint={`${portTotals?.gpon_ports_in_use ?? 0} PON port(s) · ${money(portTotals?.gpon_agreed_bill ?? 0)}/mo`}
+              />
+              <KpiCard
+                label="EPON OLT Subscribers"
+                value={`${portTotals?.epon_active ?? ports?.olt_types?.EPON ?? 0} ONUs`}
+                icon={Cpu}
+                tone="info"
+                loading={loading}
+                hint={`${portTotals?.epon_ports_in_use ?? 0} PON port(s) · ${money(portTotals?.epon_agreed_bill ?? 0)}/mo`}
+              />
+              <KpiCard
+                label="Port Gaps / Other OLT"
+                value={
+                  (portTotals?.service_unassigned ?? 0) + (portTotals?.olt_unassigned ?? 0) > 0
+                    ? `${portTotals?.service_unassigned ?? 0} Svc · ${portTotals?.olt_unassigned ?? 0} OLT`
+                    : "All Assigned"
+                }
+                icon={Network}
+                tone={(portTotals?.service_unassigned ?? 0) + (portTotals?.olt_unassigned ?? 0) > 0 ? "warning" : "positive"}
+                loading={loading}
+                hint={customOltsSummary || "Customers with Unassigned service or OLT port"}
+              />
+            </div>
+
+            <div className="grid gap-4 lg:grid-cols-3">
+              {/* Upstream Service Ports Card */}
+              <Card className="gap-0 overflow-hidden py-0">
+                <CardHeader className="flex flex-row items-start justify-between gap-2 border-b bg-muted/35 py-3">
+                  <div>
+                    <CardTitle className="flex items-center gap-1.5 text-sm font-semibold">
+                      <Router className="size-4 text-primary" /> Service Ports
+                    </CardTitle>
+                    <CardDescription className="text-xs">
+                      Active clients per service / BNG port
+                    </CardDescription>
+                  </div>
+                  <Badge variant="outline" className="text-[11px] font-medium">
+                    {portTotals?.service_assigned ?? 0} assigned
+                  </Badge>
+                </CardHeader>
+                <CardContent className="space-y-2.5 p-4">
+                  {loading ? <Loading className="py-5" /> : servicePortStats.length === 0 ? (
+                    <p className="py-5 text-center text-xs text-muted-foreground">No customer service port data yet.</p>
+                  ) : servicePortStats.map((sp) => {
+                    const totalRef = Math.max(1, portTotals?.total_active ?? 1);
+                    const pct = Math.min(100, Math.round((sp.active_count / totalRef) * 100));
+                    const targetHref = `/customers?tab=ports&service_port=${encodeURIComponent(sp.port)}`;
+                    return (
+                      <div key={sp.port} className="space-y-1.5 rounded-lg border border-border/75 bg-muted/15 px-3 py-2">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            {can("customers", "view") ? (
+                              <Link to={targetHref} className="font-semibold text-foreground underline-offset-4 hover:text-primary hover:underline">
+                                {sp.port}
+                              </Link>
+                            ) : (
+                              <span className="font-semibold">{sp.port}</span>
+                            )}
+                            {sp.inactive_count > 0 ? (
+                              <span className="text-[11px] text-muted-foreground">({sp.inactive_count} inactive)</span>
+                            ) : null}
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2 tabular-nums">
+                            <span className="font-semibold">{sp.active_count} active</span>
+                            <span className="text-muted-foreground">· {money(sp.agreed_bill)}</span>
+                          </div>
+                        </div>
+                        <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+                          <div
+                            className={`h-full rounded-full transition-all ${sp.port === "Unassigned" ? "bg-amber-500/80" : "bg-primary"}`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                        {sp.outstanding > 0 ? (
+                          <p className="text-[11px] text-amber-600 tabular-nums dark:text-amber-400">
+                            Pending: {money(sp.outstanding)}
+                          </p>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </CardContent>
+              </Card>
+
+              {/* Separate Card per OLT Type (GPON, EPON, and any custom OLT type) */}
+              {oltTypeStats.length === 0 ? (
+                <Card className="gap-0 overflow-hidden py-0 lg:col-span-2">
+                  <CardHeader className="border-b bg-muted/35 py-3">
+                    <CardTitle className="text-sm font-semibold">GPON &amp; EPON OLT Ports</CardTitle>
+                    <CardDescription className="text-xs">Separate PON port breakdown per OLT technology</CardDescription>
+                  </CardHeader>
+                  <CardContent className="p-6 text-center text-xs text-muted-foreground">
+                    {loading ? <Loading className="py-4" /> : "Assign customers to GPON or EPON OLT ports to view per-OLT port stats."}
+                  </CardContent>
+                </Card>
+              ) : oltTypeStats.map((grp) => {
+                const isGpon = grp.olt_type === "GPON";
+                const isEpon = grp.olt_type === "EPON";
+                const barTone = isGpon
+                  ? "bg-sky-500"
+                  : isEpon
+                    ? "bg-violet-500"
+                    : grp.olt_type === "Unassigned"
+                      ? "bg-amber-500/80"
+                      : "bg-teal-500";
+                return (
+                  <Card key={grp.olt_type} className="gap-0 overflow-hidden py-0">
+                    <CardHeader className="flex flex-row items-start justify-between gap-2 border-b bg-muted/35 py-3">
+                      <div>
+                        <CardTitle className="flex items-center gap-1.5 text-sm font-semibold">
+                          <StatusBadge value={grp.olt_type} />
+                          <span>{grp.olt_type === "Unassigned" ? "Unassigned OLT" : "OLT Ports"}</span>
+                        </CardTitle>
+                        <CardDescription className="text-xs">
+                          {grp.split_capacity
+                            ? `Separate ${grp.olt_type} PON ports · 1:${grp.split_capacity} max split · ${money(grp.agreed_bill)}/mo`
+                            : `${money(grp.agreed_bill)} monthly agreed billing`}
+                        </CardDescription>
+                      </div>
+                      <Badge variant="secondary" className="text-[11px] font-medium tabular-nums">
+                        {grp.active_count} active
+                      </Badge>
+                    </CardHeader>
+                    <CardContent className="space-y-2.5 p-4">
+                      {grp.ports.map((p) => {
+                        const denom = p.split_capacity
+                          ? Math.max(1, Math.min(p.split_capacity, Math.max(grp.active_count, 8)))
+                          : Math.max(1, grp.active_count);
+                        const pct = Math.min(100, Math.round((p.active_count / denom) * 100));
+                        const targetHref = `/customers?tab=ports&olt_type=${encodeURIComponent(grp.olt_type)}&olt_port=${encodeURIComponent(p.olt_port)}`;
+                        return (
+                          <div key={`${grp.olt_type}:${p.olt_port}`} className="space-y-1.5 rounded-lg border border-border/75 bg-muted/15 px-3 py-2">
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <div className="flex min-w-0 items-center gap-1.5">
+                                {can("customers", "view") ? (
+                                  <Link to={targetHref} className="font-semibold text-foreground underline-offset-4 hover:text-primary hover:underline">
+                                    {grp.olt_type === "Unassigned" ? "No OLT Assigned" : `${grp.olt_type} · ${p.olt_port}`}
+                                  </Link>
+                                ) : (
+                                  <span className="font-semibold">
+                                    {grp.olt_type === "Unassigned" ? "No OLT Assigned" : `${grp.olt_type} · ${p.olt_port}`}
+                                  </span>
+                                )}
+                                {p.inactive_count > 0 ? (
+                                  <span className="text-[11px] text-muted-foreground">({p.inactive_count} inactive)</span>
+                                ) : null}
+                              </div>
+                              <div className="flex shrink-0 items-center gap-2 tabular-nums">
+                                <span className="font-semibold">
+                                  {p.active_count}
+                                  {p.split_capacity && p.olt_port !== "Unassigned" ? (
+                                    <span className="font-normal text-muted-foreground">/{p.split_capacity}</span>
+                                  ) : " active"}
+                                </span>
+                                <span className="text-muted-foreground">· {money(p.agreed_bill)}</span>
+                              </div>
+                            </div>
+                            <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+                              <div className={`h-full rounded-full transition-all ${barTone}`} style={{ width: `${pct}%` }} />
+                            </div>
+                            {p.outstanding > 0 ? (
+                              <p className="text-[11px] text-amber-600 tabular-nums dark:text-amber-400">
+                                Pending: {money(p.outstanding)}
+                              </p>
+                            ) : null}
+                          </div>
+                        );
+                      })}
+                    </CardContent>
+                  </Card>
+                );
+              })}
+            </div>
           </div>
 
           {/* Primary Operational Panels */}
@@ -316,9 +536,9 @@ export function Dashboard() {
 
             <Card className="gap-0 overflow-hidden py-0">
               <CardHeader className="border-b bg-muted/35 py-3.5">
-                <CardTitle className="text-base">Collections by Receiver &amp; Network Ports</CardTitle>
+                <CardTitle className="text-base">Collections by Method &amp; Receiver</CardTitle>
                 <CardDescription>
-                  Cash vs Account breakdown in {formatMonth(month)} &amp; active OLT/service port split.
+                  Cash vs Account breakdown &amp; collector totals in {formatMonth(month)}.
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4 p-4">
@@ -354,29 +574,6 @@ export function Dashboard() {
                           <span className="shrink-0 font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">{money(c.total)}</span>
                         </div>
                       ))}
-                    </div>
-
-                    <div className="space-y-2 border-t border-border/70 pt-3">
-                      <div className="flex items-center justify-between">
-                        <p className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-                          <Network className="size-3.5" /> Service Ports &amp; OLT
-                        </p>
-                        {can("customers", "view") ? (
-                          <Link to="/customers" className="text-xs font-medium text-primary underline-offset-4 hover:underline">Ports &amp; Router tab</Link>
-                        ) : null}
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {Object.entries(ports?.service_ports ?? {}).map(([port, count]) => (
-                          <Badge key={port} variant="outline" className="font-normal">
-                            {port}: <span className="ml-1 font-semibold tabular-nums">{count}</span>
-                          </Badge>
-                        ))}
-                        {Object.entries(ports?.olt_types ?? {}).map(([olt, count]) => (
-                          <Badge key={`olt-${olt}`} variant="secondary" className="font-normal">
-                            {olt}: <span className="ml-1 font-semibold tabular-nums">{count}</span>
-                          </Badge>
-                        ))}
-                      </div>
                     </div>
                   </>
                 )}
