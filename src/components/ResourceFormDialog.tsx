@@ -35,7 +35,7 @@ function initialValues(fields: FieldConfig[], mode: "create" | "edit", row: Row 
         values[field.name] = field.name === "month" || field.name === "period" ? `${currentMonth()}-01` : todayISO();
         break;
       case "enum":
-        values[field.name] = (field.options ? meta[field.options]?.[0] : "") ?? "";
+        values[field.name] = !field.required ? "" : (field.options ? meta[field.options]?.[0] : "") ?? "";
         break;
       case "ref":
         values[field.name] = NONE;
@@ -106,8 +106,9 @@ export function ResourceFormDialog({
   createDefaults?: Record<string, string>;
 }) {
   const config = RESOURCES[resource];
-  const { meta } = useAuth();
-  const metaOptions = (meta ?? {}) as unknown as Record<string, string[]>;
+  const { meta, user } = useAuth();
+  const [freshOptions, setFreshOptions] = useState(meta);
+  const metaOptions = ((resource === "income" ? freshOptions : meta) ?? meta ?? {}) as unknown as Record<string, string[]>;
   const [values, setValues] = useState<Values>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [pending, setPending] = useState(false);
@@ -131,6 +132,14 @@ export function ResourceFormDialog({
     keyRef.current = newIdempotencyKey();
     let cancelled = false;
     (async () => {
+      if (resource === "income") {
+        const latest = await api.meta().catch(() => null);
+        if (latest && !cancelled) {
+          setFreshOptions(latest);
+          if (mode === "create") setValues((prev) => latest.income_types.includes(prev.income_type) ? prev :
+            { ...prev, income_type: latest.income_types[0] });
+        }
+      }
       const loaded: Record<string, Row[]> = {};
       for (const refResource of refResources) {
         try {
@@ -168,6 +177,7 @@ export function ResourceFormDialog({
 
   async function handleSubmit() {
     const clientErrors = validate(config.fields, values);
+    if (resource === "income" && values.income_type === "Distributor" && !values.distributor) clientErrors.distributor = "Select a distributor";
     const hasErrors = Object.values(clientErrors).some(Boolean);
     if (hasErrors) {
       setErrors(clientErrors);
@@ -179,12 +189,12 @@ export function ResourceFormDialog({
     try {
       if (mode === "create") {
         const { row: saved, replayed } = await api.create(resource, body, keyRef.current);
-        toast.success(replayed ? "Already recorded — duplicate prevented." : `${config.singular} added.`);
+        toast.success(saved.approval_status === "pending" ? "Submitted for approval." : replayed ? "Already recorded — duplicate prevented." : `${config.singular} added.`);
         onSaved(saved, replayed);
         onOpenChange(false);
       } else {
         const saved = await api.update(resource, row!.id, { ...body, version: row!.version });
-        toast.success(`${config.singular} updated.`);
+        toast.success(saved.approval_status === "pending" ? "Submitted for approval." : `${config.singular} updated.`);
         onSaved(saved, false);
         onOpenChange(false);
       }
@@ -260,7 +270,7 @@ export function ResourceFormDialog({
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={pending}>Cancel</Button>
             <Button type="submit" disabled={pending}>
               {pending ? <Loader2 className="animate-spin" /> : null}
-              {mode === "create" ? "Add" : "Save changes"}
+              {user?.role === "cashier" && ["income", "expenses"].includes(resource) ? "Submit for approval" : mode === "create" ? "Add" : "Save changes"}
             </Button>
           </DialogFooter>
         </form>
@@ -291,11 +301,13 @@ function FieldControl({
   let control: ReactNode;
   if (field.type === "enum") {
     control = (
-      <Select value={value} onValueChange={onChange}>
+      <Select value={value || NONE} onValueChange={(v) => onChange(v === NONE ? "" : v)}>
         <SelectTrigger id={id} className="w-full" aria-invalid={Boolean(error)}>
           <SelectValue placeholder="Select…" />
         </SelectTrigger>
         <SelectContent>
+          {!field.required && <SelectItem value={NONE}>None</SelectItem>}
+          {value && !options.includes(value) && <SelectItem value={value}>{value}</SelectItem>}
           {options.map((option) => <SelectItem key={option} value={option}>{option}</SelectItem>)}
         </SelectContent>
       </Select>

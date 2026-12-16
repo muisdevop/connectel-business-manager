@@ -11,6 +11,7 @@ import { canEditRecord } from "@/lib/roles";
 import { Link } from "@/lib/router";
 import { useSort } from "@/lib/sort";
 import type { OutstandingReport, OutstandingRow, PendingDueGroup, Row, User } from "@/lib/types";
+import { CashierReviews } from "@/components/CashierReviews";
 import { PageHeader } from "@/components/PageHeader";
 import { KpiCard } from "@/components/KpiCard";
 import { DateRangeFilter } from "@/components/DateRangeFilter";
@@ -186,7 +187,7 @@ export function CustomerLedger() {
     }
     setQuickBillingId(b.customer_id);
     try {
-      await api.create("ledger", {
+      const { row: submitted } = await api.create("ledger", {
         date: todayISO(),
         customer_id: b.customer_id,
         entry_type: "Invoice",
@@ -198,7 +199,7 @@ export function CustomerLedger() {
         received_by: "",
         notes: `Monthly bill (${b.package_speed || "package"})`,
       }, newIdempotencyKey());
-      toast.success(`Billed ${b.name} (${money(b.agreed_bill_amount)}).`);
+      toast.success(submitted.approval_status === "pending" ? "Subscriber bill submitted for approval." : `Billed ${b.name} (${money(b.agreed_bill_amount)}).`);
       await load();
     } catch (err) {
       toast.error(messageFor(err));
@@ -241,6 +242,7 @@ export function CustomerLedger() {
           </>
         }
       />
+      <CashierReviews onChange={() => void load()} resource="ledger" revision={ledgerRows} onEdit={openEditEntry} />
 
       <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
         <KpiCard label="Total Billed" value={money(summary?.total_billed)} icon={BookOpen} tone="info" loading={loading} />
@@ -271,7 +273,7 @@ export function CustomerLedger() {
 
       <Tabs value={tab} onValueChange={setTab} className="space-y-4">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <TabsList className="flex-wrap h-auto">
+          <TabsList className="max-w-full flex-wrap h-auto!">
             <TabsTrigger value="old">Old Customers (Monthly)</TabsTrigger>
             <TabsTrigger value="new">New Customers ({newBalances.length})</TabsTrigger>
             <TabsTrigger value="shifted">Shifted Customers ({shiftedBalances.length})</TabsTrigger>

@@ -11,8 +11,8 @@ export const ROLE_LABELS: Record<Role, string> = {
 
 export const ROLE_DESCRIPTIONS: Record<Role, string> = {
   admin: "Full module access preset, including user & permission administration.",
-  accountant: "Create/edit registers, customers, employees & day closing; view reports.",
-  cashier: "View cashier and lower-level entries. Create and edit own income, expenses, ledger and closing entries.",
+  accountant: "Review cashier submissions, manage registers and day closing, and view reports.",
+  cashier: "Submit receipts, expenses and subscriber entries for approval. Correct your submissions and close your own register.",
   collector: "View assigned collections and eligible expenses. View assigned customers with masked phones and record their payments.",
   viewer: "Read-only access. Financial entries are limited to viewer level.",
   custom: "Custom module access. Financial entries are limited to this account.",
@@ -32,17 +32,20 @@ export const MODULE_LABELS: { module: Module; label: string; group: string }[] =
   { module: "stock", label: "Stock", group: "Future / Reports" },
   { module: "items", label: "Items", group: "Future / Reports" },
   { module: "salary_liabilities", label: "Salary Liabilities", group: "Future / Reports" },
-  { module: "pnl", label: "Profit & Loss", group: "Future / Reports" },
-  { module: "audit", label: "Audit Trail", group: "Future / Reports" },
+  { module: "pnl", label: "Profit & Loss", group: "Reports" },
+  { module: "audit", label: "Audit Trail", group: "Reports" },
 ];
 
 export function roleLabel(role: string): string {
   return ROLE_LABELS[role as Role] ?? role;
 }
 
-// Permission-driven ownership rule (reads user.edit_own_only rather than hardcoding role names).
+// Posted cashier transactions cannot be edited through the submission workflow.
 export function canEditRecord(user: User | null, row: Row, hasEditPermission: boolean): boolean {
   if (!hasEditPermission || !user || row.voided) return false;
+  if (user.role === "cashier" && ("income_type" in row || "voucher_ref" in row || "entry_type" in row)) {
+    return row.created_by === user.id && (row.approval_status === "pending" || row.approval_status === "rejected");
+  }
   return user.edit_own_only ? row.created_by === user.id : true;
 }
 

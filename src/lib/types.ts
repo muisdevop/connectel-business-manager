@@ -153,7 +153,11 @@ export interface DailyCashFlow {
   net: number;
 }
 
+export type CashierDay = { cashier: string; date: string; income: number; expenses: number; opening: number | null; closing: number | null };
+export type Submission = { resource: "income" | "expenses" | "ledger"; cashier: string; subscriber: string; row: Row };
+
 export interface Dashboard {
+  cashier_days?: CashierDay[];
   revision: number;
   daily?: DailyCashFlow[];
   limited?: boolean;
@@ -217,6 +221,8 @@ export interface PnlRow extends PnlTotals {
 }
 
 export interface PnlReport {
+  basis: "cash" | "billed";
+  excluded: string[];
   from: string;
   to: string;
   group: "day" | "month" | "year";
@@ -344,12 +350,17 @@ export interface ReconciliationReport {
 export interface AuditEvent {
   resource: string;
   id: string;
-  action: "created" | "updated" | "voided";
+  action: string;
+  record_id: string;
+  version: number | null;
+  actor_role: string;
+  changes: Record<string, { before: unknown; after: unknown }>;
   actor: string;
   at: string;
   label: string;
 }
 
 export interface AuditReport {
+  total: number;
   rows: AuditEvent[];
 }

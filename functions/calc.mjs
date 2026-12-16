@@ -185,17 +185,34 @@ export function totalSalaryOutstanding(liabilityRows) {
 }
 
 // ---- Profit & Loss ----
-// Billed revenue uses Customer Ledger Invoice rows (not collections), per the sheet.
-export function pnlForRange(data, from, to) {
-  const ledger = active(data.ledger).filter((r) => r.entry_type === 'Invoice' && inRange(r.date, from, to));
-  const income = active(data.income).filter((r) => inRange(r.date, from, to));
-  const expenses = active(data.expenses).filter((r) => inRange(r.date, from, to));
-  const accruals = active(data.accruals).filter((r) => inRange(r.date, from, to));
-  const billed = sum(ledger, 'bill_amount');
-  const other = sum(income, 'other_amount');
-  const opex = sum(expenses, 'amount');
-  const salary = sum(accruals, 'salary_expense');
-  return { billed, other, opex, salary, profit: round2(billed + other - opex - salary) };
+// The workbook recognizes invoices and manual other income. A payment mirrored
+// from the ledger settles a bill and must not add its charges a second time.
+function pnlEntries(data, basis, add) {
+  if (basis === 'billed') {
+    for (const r of active(data.ledger)) if (r.entry_type === 'Invoice') add(r.date, 'billed', r.bill_amount);
+    for (const r of active(data.accruals)) add(r.date, 'salary', r.salary_expense);
+  } else {
+    for (const r of active(data.salaries)) add(r.payment_date, 'salary', r.amount_paid);
+  }
+  for (const r of active(data.income)) {
+    if (basis === 'cash') add(r.date, 'billed', r.service_amount);
+    if (basis === 'cash' || !r.ledger_entry_id) add(r.date, 'other', r.other_amount);
+  }
+  for (const r of active(data.expenses)) add(r.date, 'opex', r.amount);
+}
+
+const emptyPnl = () => ({ billed: 0, other: 0, opex: 0, salary: 0 });
+function pnlAmounts({ billed, other, opex, salary }) {
+  return { billed: billed / 100, other: other / 100, opex: opex / 100, salary: salary / 100,
+    profit: (billed + other - opex - salary) / 100 };
+}
+
+export function pnlForRange(data, from, to, basis = 'billed') {
+  const totals = emptyPnl();
+  pnlEntries(data, basis, (date, key, amount) => {
+    if (inRange(date, from, to)) totals[key] += Math.round(num(amount) * 100);
+  });
+  return pnlAmounts(totals);
 }
 
 export function eachDay(from, to) {
@@ -209,21 +226,28 @@ export function eachDay(from, to) {
   return days;
 }
 
-export function dailyPnl(data, from, to) {
-  return eachDay(from, to).map((date) => ({ date, ...pnlForRange(data, date, date) }));
+export function groupedPnl(data, from, to, group, basis = 'billed') {
+  const periodOf = (date) => date.slice(0, group === 'year' ? 4 : group === 'month' ? 7 : 10);
+  const buckets = new Map();
+  const cursor = new Date(from);
+  if (group !== 'day') cursor.setUTCDate(1);
+  if (group === 'year') cursor.setUTCMonth(0);
+  while (cursor <= Date.parse(to)) {
+    buckets.set(periodOf(cursor.toISOString()), emptyPnl());
+    if (group === 'year') cursor.setUTCFullYear(cursor.getUTCFullYear() + 1);
+    else if (group === 'month') cursor.setUTCMonth(cursor.getUTCMonth() + 1);
+    else cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
+  pnlEntries(data, basis, (date, key, amount) => {
+    if (inRange(date, from, to)) buckets.get(periodOf(date))[key] += Math.round(num(amount) * 100);
+  });
+  return [...buckets].map(([period, totals]) => ({
+    period, ...(group === 'day' ? { date: period } : {}), ...pnlAmounts(totals),
+  }));
 }
 
-export function groupedPnl(data, from, to, group) {
-  if (group === 'day') return dailyPnl(data, from, to).map((r) => ({ period: r.date, ...r }));
-  const buckets = new Map();
-  for (const day of eachDay(from, to)) {
-    const key = group === 'year' ? day.slice(0, 4) : day.slice(0, 7);
-    if (!buckets.has(key)) buckets.set(key, []);
-    buckets.get(key).push(day);
-  }
-  return [...buckets.entries()].map(([period, days]) => ({
-    period, ...pnlForRange(data, days[0], days[days.length - 1]),
-  }));
+export function dailyPnl(data, from, to) {
+  return groupedPnl(data, from, to, 'day').map(({ period, ...row }) => row);
 }
 
 // Income already includes ledger receipts. Salary payments are a separate register.

@@ -4,6 +4,7 @@ import {
   Contact, Cpu, Network, Receipt, Router, TrendingUp, Users, Wallet,
 } from "lucide-react";
 import { useAuth } from "@/auth/AuthContext";
+import { CashierReviews, CashierTotals } from "@/components/CashierReviews";
 import { DailyReport } from "@/components/DailyReport";
 import { useLiveDashboard } from "@/lib/useLiveDashboard";
 import { currentMonth, formatDate, formatMonth, money, shiftMonth, todayISO } from "@/lib/format";
@@ -93,6 +94,8 @@ export function Dashboard() {
         <Card><ErrorState message={error} onRetry={retry} /></Card>
       ) : (
         <>
+          <CashierReviews revision={data} onChange={retry} />
+          {data?.cashier_days && <CashierTotals days={data.cashier_days} />}
           {data?.daily && <DailyReport days={data.daily} month={month} />}
           <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
             <KpiCard

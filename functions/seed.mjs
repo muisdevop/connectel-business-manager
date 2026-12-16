@@ -101,6 +101,7 @@ async function insertBusinessRow(db, resource, raw, actorId, idKey, now) {
   };
   if (FINANCIAL_TABLES.includes(spec.table) || resource === 'employees') row.financial_role = 'admin';
   if (spec.byField) row[spec.byField] = typeof raw[spec.byField] === 'string' ? raw[spec.byField].trim().slice(0, 160) : '';
+  if (resource === 'daily_reconciliation') row.register_owner = 'office';
   const conflictCol = spec.uniqueField ?? 'id';
   const inserted = rows(await db.from(spec.table).insertIfAbsent(row, { onConflict: conflictCol }).select('id'));
   return inserted.length === 1;

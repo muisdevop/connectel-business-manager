@@ -78,7 +78,8 @@ export const RESOURCES: Record<string, ResourceConfig> = {
     fields: [
       { name: "date", label: "Date", type: "date", required: true },
       { name: "income_type", label: "Income type", type: "enum", required: true, options: "income_types" },
-      { name: "customer_id", label: "Customer", type: "ref", refResource: "customers", fills: { customer_name: "name" }, help: "Optional — pick a saved customer or type a name below." },
+      { name: "distributor", label: "Distributor", type: "enum", options: "distributors", help: "Required for distributor receipts." },
+      { name: "customer_id", label: "Customer", type: "ref", refResource: "customers", fills: { customer_name: "name", distributor: "distributor" }, help: "Optional — pick a saved customer or type a name below." },
       { name: "customer_name", label: "Customer name", type: "text", max: 160, placeholder: "e.g. Ali Raza" },
       { name: "service_amount", label: "Service amount (Rs)", type: "money", required: true },
       { name: "other_amount", label: "Other amount (Rs)", type: "money" },
@@ -397,6 +398,12 @@ export const NAV: NavGroup[] = [
     ],
   },
   {
+    label: "Reports", items: [
+      { path: "/pnl", label: "Profit & Loss", module: "pnl", icon: Scale },
+      { path: "/audit", label: "Audit Trail", module: "audit", icon: History },
+    ],
+  },
+  {
     label: "Administration", items: [
       { path: "/users", label: "Users", module: "users", icon: Shield },
     ],
@@ -407,8 +414,6 @@ export const NAV: NavGroup[] = [
       { path: "/stock", label: "Stock", module: "stock", icon: Boxes, comingSoon: true },
       { path: "/items", label: "Items", module: "items", icon: Package, comingSoon: true },
       { path: "/salary-liabilities", label: "Salary Liabilities", module: "salary_liabilities", icon: HandCoins, comingSoon: true },
-      { path: "/pnl", label: "Profit & Loss", module: "pnl", icon: Scale, comingSoon: true },
-      { path: "/audit", label: "Audit Trail", module: "audit", icon: History, comingSoon: true },
     ],
   },
 ];
@@ -418,8 +423,6 @@ export const COMING_SOON_BY_PATH: Record<string, { title: string; description: s
   "/stock": { title: "Stock", description: "Inventory transactions are disabled for this phase and coming soon." },
   "/items": { title: "Items", description: "Inventory item master is disabled for this phase and coming soon." },
   "/salary-liabilities": { title: "Salary Liabilities", description: "Monthly salary liabilities report is disabled for this phase and coming soon." },
-  "/pnl": { title: "Profit & Loss", description: "Profit & Loss report is disabled for this phase and coming soon." },
-  "/audit": { title: "Audit Trail", description: "System audit trail is disabled for this phase and coming soon." },
 };
 
 // Resources rendered by the generic list page (route path === resource key).

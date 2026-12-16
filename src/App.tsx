@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { AuthProvider, useAuth } from "@/auth/AuthContext";
 import { ThemeProvider } from "@/theme/ThemeContext";
 import { useRoute } from "@/lib/router";
@@ -20,6 +20,9 @@ import { Users } from "@/pages/Users";
 import { ComingSoon } from "@/pages/ComingSoon";
 import { NotFound } from "@/pages/NotFound";
 
+const Pnl = lazy(() => import("@/pages/Pnl").then(({ Pnl }) => ({ default: Pnl })));
+const Audit = lazy(() => import("@/pages/Audit").then(({ Audit }) => ({ default: Audit })));
+
 function Page({ path }: { path: string }) {
   const { permissions, user } = useAuth();
   const resolved = path === "/" ? firstAccessibleRoute(permissions, Boolean(user?.assigned_customers_only)) : path;
@@ -31,6 +34,8 @@ function Page({ path }: { path: string }) {
     return <CustomerProfile customerId={resolved.slice("/customers/".length)} />;
   }
   switch (resolved) {
+    case "/pnl": return <Suspense fallback={<Loading />}><Pnl /></Suspense>;
+    case "/audit": return <Suspense fallback={<Loading />}><Audit /></Suspense>;
     case "/dashboard": return <Dashboard />;
     case "/customers": return <Customers />;
     case "/ledger": return <CustomerLedger />;

@@ -178,13 +178,23 @@ export function canSeeFinance(user, row) {
   return rank >= 0 && ROLES.indexOf(row.financial_role) >= rank;
 }
 
+export function posted(row) {
+  return row.approval_status == null || row.approval_status === 'approved';
+}
+
+export function registerOwner(user) {
+  return user.role === 'cashier' ? user.id : 'office';
+}
+
 export function visibleRow(user, table, row) {
+  if (!posted(row)) return false;
+  if (table === 'daily_reconciliation' && (row.register_owner ?? 'office') !== registerOwner(user)) return false;
   return !FINANCIAL_TABLES.includes(table) || canSeeFinance(user, row);
 }
 
 export function redactIncomeRow(user, row) {
   if (!row || !resolveLimitedVisibility(user)) return row;
-  return { ...row, notes: '' };
+  return { ...row, notes: '', distributor: '' };
 }
 
 export function redactOutstandingRow(user, row) {

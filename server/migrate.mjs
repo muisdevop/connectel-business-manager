@@ -58,6 +58,19 @@ async function main() {
 
     // Idempotent column upgrades for existing deployments (schema.sql only runs on first boot).
     const alters = [
+      `CREATE TABLE IF NOT EXISTS app.audit_events (
+        id uuid PRIMARY KEY, at timestamptz NOT NULL, actor_id uuid,
+        actor text NOT NULL, actor_role text NOT NULL, resource text NOT NULL,
+        record_id text NOT NULL, action text NOT NULL, label text NOT NULL,
+        version integer, changes jsonb NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS audit_time_idx ON app.audit_events (at, id)',
+      'CREATE INDEX IF NOT EXISTS audit_record_idx ON app.audit_events (resource, record_id)',
+      `CREATE OR REPLACE FUNCTION app.reject_audit_change() RETURNS trigger LANGUAGE plpgsql AS $audit$
+        BEGIN RAISE EXCEPTION 'Audit history is append-only'; END;
+      $audit$`,
+      `CREATE OR REPLACE TRIGGER audit_append_only BEFORE UPDATE OR DELETE OR TRUNCATE ON app.audit_events
+        FOR EACH STATEMENT EXECUTE FUNCTION app.reject_audit_change()`,
       `CREATE TABLE IF NOT EXISTS app.app_settings (
         key text PRIMARY KEY,
         value jsonb NOT NULL,
@@ -109,11 +122,19 @@ async function main() {
       `ALTER TABLE app.customer_ledger ADD COLUMN IF NOT EXISTS wire_installed boolean NOT NULL DEFAULT false`,
       `ALTER TABLE app.customer_ledger ADD COLUMN IF NOT EXISTS router_installed boolean NOT NULL DEFAULT false`,
       `ALTER TABLE app.customer_ledger ADD COLUMN IF NOT EXISTS only_shifting boolean NOT NULL DEFAULT false`,
+      `ALTER TABLE app.income ADD COLUMN IF NOT EXISTS distributor text NOT NULL DEFAULT ''`,
       `ALTER TABLE app.income ADD COLUMN IF NOT EXISTS ledger_entry_id uuid`,
       `CREATE INDEX IF NOT EXISTS income_ledger_entry_idx ON app.income (ledger_entry_id)`,
     ];
     for (const sql of alters) {
       await pool.query(sql);
+    }
+    for (const table of ['income', 'expenses', 'customer_ledger']) {
+      await pool.query(`ALTER TABLE app.${table}
+        ADD COLUMN IF NOT EXISTS approval_status text CHECK (approval_status IN ('pending', 'approved', 'rejected')),
+        ADD COLUMN IF NOT EXISTS reviewed_by uuid,
+        ADD COLUMN IF NOT EXISTS reviewed_at timestamptz,
+        ADD COLUMN IF NOT EXISTS review_note text`);
     }
     // For pre-hierarchy entries use the higher of the creator and last editor.
     // Unknown identities remain admin-only. Never recalculate an existing label.
@@ -129,6 +150,18 @@ async function main() {
           WHERE creator.id = r.created_by AND editor.id = r.updated_by
         ), 'admin') WHERE r.financial_role IS NULL`, [ROLES]);
     }
+    await pool.query(`
+      BEGIN;
+      ALTER TABLE app.daily_reconciliation ADD COLUMN IF NOT EXISTS register_owner text;
+      UPDATE app.daily_reconciliation SET register_owner =
+        CASE WHEN financial_role = 'cashier' THEN created_by::text ELSE 'office' END WHERE register_owner IS NULL;
+      ALTER TABLE app.daily_reconciliation ALTER COLUMN register_owner SET DEFAULT 'office';
+      ALTER TABLE app.daily_reconciliation ALTER COLUMN register_owner SET NOT NULL;
+      CREATE UNIQUE INDEX IF NOT EXISTS daily_reconciliation_date_register_owner_key
+        ON app.daily_reconciliation(date, register_owner);
+      ALTER TABLE app.daily_reconciliation DROP CONSTRAINT IF EXISTS daily_reconciliation_date_key;
+      COMMIT;
+    `);
     // Presets were copied into user rows. Only upgrade unchanged snapshots
     // once, so later permission changes (including dashboard opt-outs) stick.
     for (const role of ['cashier', 'collector']) {

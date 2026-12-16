@@ -106,6 +106,38 @@ export function createPostgresDb(pool, { schema = 'app' } = {}) {
   }
 
   return {
+    // Apply visibility before counting or paging. Avoid materializing the entire
+    // event history and its before/after values on each audit screen request.
+    async auditPage({ resources, roles, actorId, action, start, end, query, limit, offset }) {
+      const args = [resources, roles, actorId, action, Number.isFinite(start) ? new Date(start) : null,
+        Number.isFinite(end) ? new Date(end) : null, query];
+      const where = `FROM ${table('audit_events')}
+        WHERE resource = ANY($1::text[]) AND actor_role = ANY($2::text[])
+          AND ($3::uuid IS NULL OR actor_id = $3)
+          AND ($4::text IS NULL OR action = $4)
+          AND ($5::timestamptz IS NULL OR at >= $5)
+          AND ($6::timestamptz IS NULL OR at < $6)
+          AND ($7::text = '' OR strpos(lower(actor), $7) > 0
+            OR strpos(lower(label), $7) > 0 OR strpos(lower(record_id), $7) > 0)`;
+      const result = await pool.query(`SELECT page.*, totals.total FROM (SELECT count(*) AS total ${where}) totals
+        LEFT JOIN (SELECT * ${where} ORDER BY at DESC, version DESC NULLS LAST, id DESC LIMIT $8 OFFSET $9) page ON true
+        ORDER BY page.at DESC, page.version DESC NULLS LAST, page.id DESC`, [...args, limit, offset]);
+      return { total: Number(result.rows[0].total), events: result.rows.filter((r) => r.id).map(({ total, ...event }) => event) };
+    },
+    async transaction(work) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const result = await work(createPostgresDb(client, { schema }));
+        await client.query(result.ok === false ? 'ROLLBACK' : 'COMMIT');
+        return result;
+      } catch (error) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw error;
+      } finally {
+        client.release();
+      }
+    },
     from(name) {
       return {
         select: (columns) => builder(name, 'read', null).select(columns),

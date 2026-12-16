@@ -129,6 +129,10 @@ CREATE TABLE app.employees (
 
 -- ---- Registers ----
 CREATE TABLE app.income (
+  approval_status text CHECK (approval_status IN ('pending', 'approved', 'rejected')),
+  reviewed_by uuid,
+  reviewed_at timestamptz,
+  review_note text,
   financial_role text,
   id uuid PRIMARY KEY,
   date text NOT NULL,
@@ -136,6 +140,7 @@ CREATE TABLE app.income (
   customer_id uuid,
   customer_name text NOT NULL,
   income_type text NOT NULL,
+  distributor text NOT NULL DEFAULT '',
   payment_method text NOT NULL,
   service_amount text NOT NULL,
   other_amount text NOT NULL,
@@ -156,6 +161,10 @@ CREATE INDEX income_date_idx ON app.income (date);
 CREATE INDEX income_ledger_entry_idx ON app.income (ledger_entry_id);
 
 CREATE TABLE app.expenses (
+  approval_status text CHECK (approval_status IN ('pending', 'approved', 'rejected')),
+  reviewed_by uuid,
+  reviewed_at timestamptz,
+  review_note text,
   financial_role text,
   id uuid PRIMARY KEY,
   date text NOT NULL,
@@ -202,6 +211,10 @@ CREATE TABLE app.cashbook (
 CREATE INDEX cashbook_date_idx ON app.cashbook (date);
 
 CREATE TABLE app.customer_ledger (
+  approval_status text CHECK (approval_status IN ('pending', 'approved', 'rejected')),
+  reviewed_by uuid,
+  reviewed_at timestamptz,
+  review_note text,
   financial_role text,
   id uuid PRIMARY KEY,
   date text NOT NULL,
@@ -331,7 +344,9 @@ CREATE TABLE app.daily_salary_accrual (
 CREATE TABLE app.daily_reconciliation (
   financial_role text,
   id uuid PRIMARY KEY,
-  date text NOT NULL UNIQUE,
+  date text NOT NULL,
+  register_owner text NOT NULL DEFAULT 'office',
+  UNIQUE (date, register_owner),
   opening_cash text NOT NULL,
   cash_received text NOT NULL,
   cash_paid text NOT NULL,
@@ -352,3 +367,19 @@ CREATE TABLE app.daily_reconciliation (
   voided_at timestamptz,
   fingerprint text NOT NULL
 );
+-- Append-only history, retained when business registers are cleared.
+CREATE TABLE app.audit_events (
+  id uuid PRIMARY KEY,
+  at timestamptz NOT NULL,
+  actor_id uuid,
+  actor text NOT NULL,
+  actor_role text NOT NULL,
+  resource text NOT NULL,
+  record_id text NOT NULL,
+  action text NOT NULL,
+  label text NOT NULL,
+  version integer,
+  changes jsonb NOT NULL
+);
+CREATE INDEX audit_time_idx ON app.audit_events (at, id);
+CREATE INDEX audit_record_idx ON app.audit_events (resource, record_id);

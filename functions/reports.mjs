@@ -1,13 +1,13 @@
 // Report endpoints. All aggregation is pure (calc.mjs); this layer only loads rows
 // and gates access by module. Money/qty arrive as text and calc parses with Number().
 import { AppError, json, rows } from './http.mjs';
+import { isDate } from './domain.mjs';
 import { can, redactOutstandingRow, resolveAssignedOnly, resolveLimitedVisibility, visibleRow } from './rbac.mjs';
 import {
   dashboard, dailyCashFlow, pnlForRange, groupedPnl, customerBalances, totalOutstanding, pendingsByDueDate,
   stockBalances, salaryLiabilityComputed, totalSalaryOutstanding, reconciliationRange, monthEnd,
 } from './calc.mjs';
 
-const isDate = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
 const isMonth = (v) => typeof v === 'string' && /^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(v);
 const currentMonth = () => new Date().toISOString().slice(0, 7);
 
@@ -61,6 +61,35 @@ export async function dashboardReport(ctx) {
   const data = await loadData(db, user, limited ? ['customers', 'ledger', 'income', 'expenses'] : undefined);
   const result = dashboard(data, month);
   result.revision = ctx.revision;
+  if (user.role === 'admin' && !limited && can(user, 'reconciliation', 'view') &&
+      can(user, 'income', 'view') && can(user, 'expenses', 'view')) {
+    const names = new Map(rows(await db.from('users').select('id,username')).map((u) => [u.id, u.username]));
+    const totals = new Map();
+    function day(id, date) {
+      const key = id + '/' + date;
+      if (!totals.has(key)) totals.set(key, { cashier: names.get(id) ?? id, date, income: 0, expenses: 0, opening: null, closing: null });
+      return totals.get(key);
+    }
+    const cents = (v) => Math.round(Number(v ?? 0) * 100);
+    for (const r of data.income) {
+      if (!r.voided && r.financial_role === 'cashier' && r.date.startsWith(month)) {
+        day(r.created_by, r.date).income += cents(r.service_amount) + cents(r.other_amount);
+      }
+    }
+    for (const r of data.expenses) {
+      if (!r.voided && r.financial_role === 'cashier' && r.date.startsWith(month)) day(r.created_by, r.date).expenses += cents(r.amount);
+    }
+    for (const r of rows(await db.from('daily_reconciliation').select('*'))) {
+      if (r.voided || !r.register_owner || r.register_owner === 'office' || !r.date.startsWith(month)) continue;
+      const summary = day(r.register_owner, r.date);
+      summary.opening = (cents(r.opening_cash) + cents(r.opening_bank)) / 100;
+      if (r.actual_closing_cash != null || r.actual_closing_bank != null) {
+        summary.closing = (cents(r.actual_closing_cash) + cents(r.actual_closing_bank)) / 100;
+      }
+    }
+    result.cashier_days = [...totals.values()].map((d) => ({ ...d, income: d.income / 100, expenses: d.expenses / 100 }))
+      .sort((a, b) => b.date.localeCompare(a.date) || a.cashier.localeCompare(b.cashier));
+  }
   result.limited = limited;
   if (can(user, 'income', 'view') && can(user, 'expenses', 'view')) {
     result.daily = dailyCashFlow(data.income, data.expenses, month);
@@ -88,8 +117,13 @@ export async function pnlReport(ctx) {
   const { from, to } = rangeParams(url, `${month}-01`, monthEnd(month));
   const group = url.searchParams.get('group') ?? 'day';
   if (!['day', 'month', 'year'].includes(group)) throw new AppError('invalid_input', 400);
-  const data = await loadData(db, user, ['ledger', 'income', 'expenses', 'pnl']);
-  return json({ from, to, group, rows: groupedPnl(data, from, to, group), totals: pnlForRange(data, from, to) });
+  const basis = url.searchParams.get('basis') ?? 'billed';
+  if (!['cash', 'billed'].includes(basis)) throw new AppError('invalid_input', 400);
+  const modules = basis === 'cash' ? ['income', 'expenses', 'salaries'] : ['ledger', 'income', 'expenses', 'pnl'];
+  const data = await loadData(db, user, modules);
+  const excluded = modules.filter((name) => !can(user, name, 'view'));
+  return json({ from, to, group, basis, excluded, rows: groupedPnl(data, from, to, group, basis),
+    totals: pnlForRange(data, from, to, basis) });
 }
 
 export async function outstandingReport(ctx) {
@@ -148,35 +182,14 @@ export async function reconciliationReport(ctx) {
   assertUnscopedReport(user);
   const month = currentMonth();
   const { from, to } = rangeParams(url, `${month}-01`, monthEnd(month));
-  const data = await loadData(db, user, ['income', 'expenses', 'salaries', 'reconciliation']);
+  const data = await reconciliationData(db, user);
   return json({ from, to, rows: reconciliationRange(data, from, to) });
 }
 
-// Recent activity across registers (derived from audit columns; no separate log table).
-const AUDIT_TABLES = [
-  ['income', 'income'], ['expenses', 'expenses'], ['cashbook', 'cashbook'], ['customer_ledger', 'ledger'],
-  ['salary_payments', 'salaries'], ['stock_transactions', 'stock'], ['customers', 'customers'], ['items', 'items'],
-  ['employees', 'employees'], ['salary_liabilities', 'salary_liabilities'], ['daily_salary_accrual', 'pnl'],
-  ['daily_reconciliation', 'reconciliation'],
-];
-
-export async function auditReport(ctx) {
-  const { db, user, url } = ctx;
-  gate(user, 'audit');
-  assertUnscopedReport(user);
-  const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 100));
-  const users = await table(db, user, 'users');
-  const nameOf = new Map(users.map((u) => [u.id, u.display_name || u.username]));
-  const events = [];
-  for (const [tableName, resource] of AUDIT_TABLES) {
-    if (!can(user, resource, 'view')) continue;
-    for (const r of await table(db, user, tableName)) {
-      const label = r.description || r.customer_name || r.employee_name || r.item_code || r.code || r.date || r.month || r.id;
-      if (r.voided) events.push({ resource, id: r.id, action: 'voided', actor: nameOf.get(r.voided_by) ?? '', at: r.voided_at, label });
-      else if (r.updated_at && r.created_at && r.updated_at !== r.created_at) events.push({ resource, id: r.id, action: 'updated', actor: nameOf.get(r.updated_by) ?? '', at: r.updated_at, label });
-      else events.push({ resource, id: r.id, action: 'created', actor: nameOf.get(r.created_by) ?? '', at: r.created_at, label });
-    }
+export async function reconciliationData(db, user) {
+  const data = await loadData(db, user, ['income', 'expenses', 'salaries', 'reconciliation']);
+  if (user.role === 'cashier') {
+    for (const key of ['income', 'expenses', 'salaries']) data[key] = data[key].filter((r) => r.created_by === user.id);
   }
-  events.sort((a, b) => String(b.at ?? '').localeCompare(String(a.at ?? '')));
-  return json({ rows: events.slice(0, limit) });
+  return data;
 }

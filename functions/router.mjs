@@ -11,11 +11,12 @@ import {
 } from './rbac.mjs';
 import {
   cleanOltPortsByType, cleanOptionList, DEFAULT_DISTRIBUTORS, DEFAULT_OLT_PORTS,
-  DEFAULT_OLT_TYPES, DEFAULT_SERVICE_PORTS, deserializeFields, meta, RESOURCE_NAMES,
+  DEFAULT_OLT_TYPES, DEFAULT_SERVICE_PORTS, INCOME_TYPES, deserializeFields, meta, RESOURCE_NAMES,
 } from './domain.mjs';
-import { resourceRoute } from './registers.mjs';
-import { dashboardReport, pnlReport, outstandingReport, stockReport, salaryLiabilitiesReport, reconciliationReport, auditReport } from './reports.mjs';
+import { resourceRoute, reviewQueue, reviewEntry } from './registers.mjs';
+import { dashboardReport, pnlReport, outstandingReport, stockReport, salaryLiabilitiesReport, reconciliationReport } from './reports.mjs';
 import { listUsers, createUser, updateUser, deactivateUser } from './users.mjs';
+import { auditReport, recordEvent } from './audit.mjs';
 import { seedAll } from './seed.mjs';
 import { APP_VERSION } from './version.mjs';
 
@@ -90,14 +91,25 @@ async function login(db, request) {
   const found = rows(await db.from('users')
     .select('id,username,display_name,role,permissions,edit_own_only,employee_id,assigned_customers_only,limited_visibility,mask_phone,is_active,password_salt,password_hash,password_iterations')
     .eq('username', username).limit(1));
+  const failedLogin = async () => {
+    // A failed attempt does not establish the identity of the caller.
+    await recordEvent(db, { username: 'Unauthenticated', role: 'unauthenticated' }, 'sessions', null,
+      { id: found[0]?.id }, { action: 'login_failed', label: found[0]?.username ?? 'Unknown account' });
+    return errorJson('invalid_credentials', 401);
+  };
   if (found.length !== 1) {
     await verifyPasswordAgainstDummy(password);
-    return errorJson('invalid_credentials', 401);
+    return failedLogin();
   }
   const user = found[0];
   const ok = await verifyPassword(password, { salt: user.password_salt, hash: user.password_hash, iterations: user.password_iterations });
-  if (!ok || user.is_active !== true) return errorJson('invalid_credentials', 401);
-  const { token } = await createSession(db, user.id);
+  if (!ok || user.is_active !== true) return failedLogin();
+  const signIn = async (connection) => {
+    const session = await createSession(connection, user.id);
+    await recordEvent(connection, user, 'sessions', null, user, { action: 'login' });
+    return session;
+  };
+  const { token } = db.transaction ? await db.transaction(signIn) : await signIn(db);
   return json({
     user: {
       id: user.id,
@@ -116,7 +128,11 @@ async function login(db, request) {
 async function logout(db, request) {
   const result = await validateSession(db, request);
   if (result.state === 'valid' && result.session) {
-    try { await revokeSession(db, result.session.digest); }
+    try {
+      const [actor] = rows(await db.from('users').select('id,username,role').eq('id', result.session.userId).limit(1));
+      await revokeSession(db, result.session.digest);
+      if (actor) await recordEvent(db, actor, 'sessions', null, actor, { action: 'logout' });
+    }
     catch { return errorJson('logout_unconfirmed', 503); }
   }
   return json({ ok: true }, 200, { 'set-cookie': clearSessionCookie() });
@@ -133,6 +149,9 @@ async function seedRoute(db, request) {
   }
   const body = request.headers.get('content-type')?.split(';')[0].trim() === 'application/json' ? await readJson(request) : {};
   const result = await seedAll(db, { accounts: body?.accounts, actorId });
+  if (actorId) await recordEvent(db, await loadUser(db, actorId), 'administration', null, {}, {
+    action: 'seeded', label: 'Imported demo records',
+  });
   return json(result, result.bootstrapped ? 201 : 200);
 }
 
@@ -152,6 +171,9 @@ async function clearBusinessDataRoute(ctx) {
     if (res.error) throw new AppError('database_unavailable', 503);
     cleared[table] = Array.isArray(res.data) ? res.data.length : 0;
   }
+  await recordEvent(db, user, 'administration', null, {}, {
+    action: 'cleared', label: 'Cleared ' + Object.values(cleared).reduce((sum, count) => sum + count, 0) + ' business records',
+  });
   return json({ ok: true, cleared });
 }
 
@@ -187,6 +209,7 @@ async function loadCustomerOptions(db) {
     olt_ports,
     olt_ports_by_type,
     distributors: Array.from(distSeen),
+    income_types: cleanOptionList(saved.income_types, { fallback: INCOME_TYPES }),
   };
 }
 
@@ -197,6 +220,12 @@ async function updateCustomerOptionsRoute(ctx) {
   if (typeof body !== 'object' || body === null) throw new AppError('invalid_input', 400);
 
   const current = await loadCustomerOptions(db);
+  if (body.income_types !== undefined && user.role !== 'admin') throw new AppError('forbidden', 403);
+  const types = body.income_types ?? current.income_types;
+  if (!Array.isArray(types) || types.length > 60 || !types.includes('Distributor') ||
+      new Set(types.map((v) => String(v).trim().toLowerCase())).size !== types.length) {
+    throw new AppError('invalid_input', 400);
+  }
   const nextOltTypes = body.olt_types !== undefined
     ? cleanOptionList(body.olt_types, { ensureUnassigned: true, fallback: DEFAULT_OLT_TYPES })
     : current.olt_types;
@@ -211,6 +240,7 @@ async function updateCustomerOptionsRoute(ctx) {
     for (const p of list) unionPorts.add(p);
   }
   const nextValue = {
+    income_types: cleanOptionList(types),
     service_ports: body.service_ports !== undefined
       ? cleanOptionList(body.service_ports, { ensureUnassigned: true, fallback: DEFAULT_SERVICE_PORTS })
       : current.service_ports,
@@ -224,15 +254,18 @@ async function updateCustomerOptionsRoute(ctx) {
 
   const existing = rows(await db.from('app_settings').select('*').eq('key', CUSTOMER_OPTIONS_KEY).limit(1));
   const now = new Date().toISOString();
+  let saved;
   if (existing.length === 1) {
-    await db.from('app_settings').update({
+    saved = rows(await db.from('app_settings').update({
       value: nextValue, updated_by: user.id, updated_at: now, version: (existing[0].version || 1) + 1,
-    }).eq('key', CUSTOMER_OPTIONS_KEY).select('key');
+    }).eq('key', CUSTOMER_OPTIONS_KEY).eq('version', existing[0].version).select('*'));
   } else {
-    await db.from('app_settings').insertIfAbsent({
+    saved = rows(await db.from('app_settings').insertIfAbsent({
       key: CUSTOMER_OPTIONS_KEY, value: nextValue, updated_by: user.id, updated_at: now, version: 1,
-    }, { onConflict: 'key' }).select('key');
+    }, { onConflict: 'key' }).select('*'));
   }
+  if (saved.length !== 1) throw new AppError('write_conflict', 409);
+  await recordEvent(db, user, 'settings', existing[0], saved[0], { label: 'Customer options' });
 
   return json(meta(await loadCustomerOptions(db)));
 }
@@ -296,8 +329,9 @@ async function assignCustomersRoute(ctx) {
       updated_by: user.id,
       updated_at: now,
       fingerprint,
-    }).eq('id', c.id).eq('version', c.version).select('id'));
+    }).eq('id', c.id).eq('version', c.version).select('*'));
     if (res.length !== 1) return errorJson('write_conflict', 409);
+    await recordEvent(db, user, 'customers', c, res[0], { action: 'assigned' });
     updatedCount += 1;
   }
 
@@ -378,6 +412,11 @@ async function route(db, request, origin, enforceOrigin, changes) {
   }
   const ctx = { db, user, request, url, path, revision: changes.revision };
 
+  if (path === '/api/cashier-reviews') {
+    if (method === 'GET') return reviewQueue(ctx);
+    if (method === 'POST') return reviewEntry(ctx);
+    throw new AppError('method_not_allowed', 405);
+  }
   if (path === '/api/me') {
     if (method === 'GET') return json({ user, permissions: user.permissions });
     throw new AppError('method_not_allowed', 405);
@@ -430,7 +469,10 @@ export function createApplication({ db, origin, enforceOrigin = true }) {
   const changes = dashboardChanges();
   return async function handle(ctx) {
     try {
-      const response = await route(db, ctx.request, typeof origin === 'function' ? origin() : origin, enforceOrigin, changes);
+      const dispatch = (connection) => route(connection, ctx.request, typeof origin === 'function' ? origin() : origin, enforceOrigin, changes);
+      // Keep login throttling outside the business transaction so rejected attempts count.
+      const transactional = ctx.request.method !== 'GET' && !applicationPath(ctx.request).endsWith('/login');
+      const response = transactional && db.transaction ? await db.transaction(dispatch) : await dispatch(db);
       if (response.ok && ctx.request.method !== 'GET') changes.notify();
       return response;
     } catch (error) {

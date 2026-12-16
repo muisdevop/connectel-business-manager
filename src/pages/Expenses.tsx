@@ -7,6 +7,7 @@ import { useAuth } from "@/auth/AuthContext";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { DateRangeFilter } from "@/components/DateRangeFilter";
 import { KpiCard } from "@/components/KpiCard";
+import { CashierReviews } from "@/components/CashierReviews";
 import { PageHeader } from "@/components/PageHeader";
 import { ResourceFormDialog } from "@/components/ResourceFormDialog";
 import { SortableHead } from "@/components/SortableHead";
@@ -152,6 +153,7 @@ export function Expenses() {
           ) : null
         }
       />
+      <CashierReviews onChange={() => void load()} resource="expenses" revision={rows} onEdit={(row) => { setEditing(row); setFormOpen(true); }} />
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <KpiCard

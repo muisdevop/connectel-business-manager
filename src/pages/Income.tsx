@@ -11,6 +11,8 @@ import { canEditRecord } from "@/lib/roles";
 import { Link } from "@/lib/router";
 import { useSort } from "@/lib/sort";
 import type { OutstandingReport, OutstandingRow, PendingDueGroup, Row } from "@/lib/types";
+import { IncomeSettings } from "@/components/IncomeSettings";
+import { CashierReviews } from "@/components/CashierReviews";
 import { PageHeader } from "@/components/PageHeader";
 import { KpiCard } from "@/components/KpiCard";
 import { DateRangeFilter } from "@/components/DateRangeFilter";
@@ -62,6 +64,8 @@ export function Income() {
   const [search, setSearch] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
+  const [typeFilter, setTypeFilter] = useState(ALL);
+  const [distributorFilter, setDistributorFilter] = useState(ALL);
   const [methodFilter, setMethodFilter] = useState(ALL);
   const [kindFilter, setKindFilter] = useState(ALL);
   const [includeVoided, setIncludeVoided] = useState(false);
@@ -97,14 +101,16 @@ export function Income() {
     const q = search.trim().toLowerCase();
     return rows.filter((r) => {
       if (mine && r.created_by !== user?.id) return false;
+      if (typeFilter !== ALL && r.income_type !== typeFilter) return false;
+      if (distributorFilter !== ALL && r.distributor !== distributorFilter) return false;
       if (methodFilter !== ALL && String(r.payment_method ?? "") !== methodFilter) return false;
       if (!q) return true;
       const text = [
-        r.customer_name, r.income_type, r.payment_method, r.received_by, r.receipt_ref, r.notes,
+        r.customer_name, r.income_type, r.distributor, r.payment_method, r.received_by, r.receipt_ref, r.notes,
       ].map((v) => String(v ?? "")).join(" ").toLowerCase();
       return text.includes(q);
     });
-  }, [rows, mine, user?.id, methodFilter, search]);
+  }, [rows, mine, user?.id, methodFilter, typeFilter, distributorFilter, search]);
 
   const receivingStats = useMemo(() => {
     const active = visibleReceivings.filter((r) => !r.voided);
@@ -202,12 +208,13 @@ export function Income() {
       <PageHeader
         title="Income &amp; Pendings"
         badge={mine && tab === "receivings" ? "My entries" : undefined}
-        description={canCreate ? "Add income directly or record a customer payment to update both income and the ledger." : "Receipts and outstanding balances within your access."}
+        description={canCreate ? "Record subscriber bills, installation fees, recharges and distributor receipts. Use Record customer payment to apply a receipt to an outstanding bill." : "Receipts and outstanding balances within your access."}
         actions={
           <>
             <Button variant="outline" size="icon" onClick={() => void load()} aria-label="Refresh" title="Refresh">
               <RefreshCw />
             </Button>
+            {user?.role === "admin" && can("customers", "edit") && <IncomeSettings />}
             {canCreate ? (
               <Button variant="outline" onClick={openManualCreate}>
                 <Plus /> Add Income
@@ -221,6 +228,7 @@ export function Income() {
           </>
         }
       />
+      <CashierReviews onChange={() => void load()} resource="income" revision={rows} onEdit={openManualEdit} />
 
       <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
         <KpiCard
@@ -288,14 +296,32 @@ export function Income() {
         </div>
 
         <TabsContent value="receivings" className="space-y-4">
-          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-            <Select value={methodFilter} onValueChange={setMethodFilter}>
-              <SelectTrigger className="h-8 w-48"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value={ALL}>All Payment Methods</SelectItem>
-                {paymentMethods.map((m) => <SelectItem key={m} value={m}>{paymentMethodLabel(m)}</SelectItem>)}
-              </SelectContent>
-            </Select>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <Select value={typeFilter} onValueChange={setTypeFilter}>
+                <SelectTrigger aria-label="Filter income type" className="h-8 w-44"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={ALL}>All income types</SelectItem>
+                  {Array.from(new Set(rows.map((r) => String(r.income_type || "")).filter(Boolean))).sort().map((v) =>
+                    <SelectItem key={v} value={v}>{v}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              {!limited && <Select value={distributorFilter} onValueChange={setDistributorFilter}>
+                <SelectTrigger aria-label="Filter distributor" className="h-8 w-44"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={ALL}>All distributors</SelectItem>
+                  {Array.from(new Set(rows.map((r) => String(r.distributor || "")).filter(Boolean))).sort().map((v) =>
+                    <SelectItem key={v} value={v}>{v}</SelectItem>)}
+                </SelectContent>
+              </Select>}
+              <Select value={methodFilter} onValueChange={setMethodFilter}>
+                <SelectTrigger className="h-8 w-48"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={ALL}>All Payment Methods</SelectItem>
+                  {paymentMethods.map((m) => <SelectItem key={m} value={m}>{paymentMethodLabel(m)}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
             <div className="flex flex-wrap items-center gap-2">
               <Button size="sm" variant={mine ? "secondary" : "outline"} aria-pressed={mine} onClick={() => setMine(!mine)}>My entries</Button>
               <DateRangeFilter from={from} to={to} onChange={(f, t) => { setFrom(f); setTo(t); }} />
@@ -358,7 +384,7 @@ export function Income() {
                             )}
                             {r.receipt_ref ? <span className="block text-xs text-muted-foreground">Ref: {String(r.receipt_ref)}</span> : null}
                           </TableCell>
-                          <TableCell>{String(r.income_type || "—")}</TableCell>
+                          <TableCell>{String(r.income_type || "—")}{r.distributor ? <div className="text-xs text-muted-foreground">{String(r.distributor)}</div> : null}</TableCell>
                           <TableCell className="text-right tabular-nums">{money(r.service_amount).replace("Rs ", "")}</TableCell>
                           <TableCell className="text-right tabular-nums">{money(r.other_amount).replace("Rs ", "")}</TableCell>
                           <TableCell className="text-right font-medium tabular-nums text-emerald-600 dark:text-emerald-400">

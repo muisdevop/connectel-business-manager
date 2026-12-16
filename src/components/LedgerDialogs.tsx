@@ -121,7 +121,7 @@ export function QuickPaymentDialog({
     setPending(true);
     setError(null);
     try {
-      const { replayed } = await api.create("ledger", {
+      const { replayed, row: submitted } = await api.create("ledger", {
         date,
         customer_id: customerId,
         entry_type: "Payment",
@@ -134,7 +134,7 @@ export function QuickPaymentDialog({
         invoice_ref: invoiceRef.trim(),
         notes: notes.trim(),
       }, keyRef.current);
-      toast.success(replayed ? "Already recorded — duplicate prevented." : "Payment recorded & synced to Income.");
+      toast.success(submitted.approval_status === "pending" ? "Payment submitted for approval." : replayed ? "Already recorded — duplicate prevented." : "Payment recorded & synced to Income.");
       onSaved();
       onOpenChange(false);
     } catch (err) {
@@ -156,7 +156,9 @@ export function QuickPaymentDialog({
         <DialogHeader>
           <DialogTitle>Record Customer Payment</DialogTitle>
           <DialogDescription>
-            Saves to Customer Ledger and automatically updates Income and Pending balances.
+            {user?.role === "cashier"
+              ? "An Admin, Owner or Accountant must approve this payment before it appears in Income and reduces the subscriber balance."
+              : "Saves to Customer Ledger and automatically updates Income and pending balances."}
           </DialogDescription>
         </DialogHeader>
 
@@ -246,7 +248,7 @@ export function QuickPaymentDialog({
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={pending}>Cancel</Button>
             <Button type="submit" disabled={pending}>
               {pending ? <Loader2 className="animate-spin" /> : null}
-              Save Payment
+              {user?.role === "cashier" ? "Submit for approval" : "Save Payment"}
             </Button>
           </DialogFooter>
         </form>
@@ -500,17 +502,17 @@ export function LedgerEntryDialog({
 
     try {
       if (mode === "create") {
-        const { replayed } = await api.create("ledger", payload, keyRef.current);
+        const { replayed, row: submitted } = await api.create("ledger", payload, keyRef.current);
         toast.success(
-          replayed
+          submitted.approval_status === "pending" ? "Ledger entry submitted for approval." : replayed
             ? "Already recorded — duplicate prevented."
             : paid > 0
               ? "Ledger entry saved & payment synced to Income."
               : "Ledger entry added.",
         );
       } else if (row) {
-        await api.update("ledger", row.id, { ...payload, version: row.version });
-        toast.success("Ledger entry updated.");
+        const updated = await api.update("ledger", row.id, { ...payload, version: row.version });
+        toast.success(updated.approval_status === "pending" ? "Submitted for approval." : "Ledger entry updated.");
       }
       onSaved();
       onOpenChange(false);
@@ -543,7 +545,9 @@ export function LedgerEntryDialog({
                     : "Add Customer Ledger Entry"}
           </DialogTitle>
           <DialogDescription>
-            Record billing charges, installation/shifting details, and payments. Any received amount auto-posts to Income.
+            {user?.role === "cashier"
+              ? "Submit charges and payments for review. Approval updates the subscriber balance and posts receipts to Income."
+              : "Record billing charges, installation or shifting details and payments. Receipts post automatically to Income."}
           </DialogDescription>
         </DialogHeader>
 
@@ -828,7 +832,7 @@ export function LedgerEntryDialog({
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={pending}>Cancel</Button>
             <Button type="submit" disabled={pending}>
               {pending ? <Loader2 className="animate-spin" /> : null}
-              {mode === "create" ? "Save Entry" : "Save Changes"}
+              {user?.role === "cashier" ? "Submit for approval" : mode === "create" ? "Save Entry" : "Save Changes"}
             </Button>
           </DialogFooter>
         </form>

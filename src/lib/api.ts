@@ -114,13 +114,18 @@ export const api = {
 
   dashboard: (month: string, since: number | undefined, signal: AbortSignal) =>
     request<Dashboard>(`/api/dashboard${qs({ month, since })}`, { signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]) }),
-  pnl: (from: string, to: string, group: "day" | "month" | "year") =>
-    request<PnlReport>(`/api/pnl${qs({ from, to, group })}`),
+  pnl: (from: string, to: string, group: "day" | "month" | "year", basis: "cash" | "billed", signal?: AbortSignal) =>
+    request<PnlReport>(`/api/pnl${qs({ from, to, group, basis })}`, { signal }),
   outstanding: () => request<OutstandingReport>("/api/outstanding"),
   stockSummary: () => request<StockReport>("/api/stock-summary"),
   salaryLiabilities: (month?: string) => request<SalaryLiabilitiesReport>(`/api/salary-liabilities${qs({ month })}`),
   reconciliation: (from: string, to: string) => request<ReconciliationReport>(`/api/reconciliation${qs({ from, to })}`),
-  audit: (limit = 100) => request<AuditReport>(`/api/audit${qs({ limit })}`),
+  audit: (filters: { limit: number; offset: number; resource: string; action: string; q: string; from: string; to: string }, signal: AbortSignal) =>
+    request<AuditReport>(`/api/audit${qs(filters)}`, { signal }),
+
+  reviews: () => request<import("./types").Submission[]>("/api/cashier-reviews"),
+  review: (resource: string, row: Row, decision: "approved" | "rejected", note?: string) =>
+    request<Row>("/api/cashier-reviews", { method: "POST", body: { resource, id: row.id, version: row.version, decision, note } }),
 
   listUsers: () => request<{ users: PublicUser[]; roles: string[]; templates: Record<string, Permissions> }>("/api/users"),
   createUser: (body: {
@@ -163,6 +168,7 @@ export const api = {
     olt_ports?: string[];
     olt_ports_by_type?: Record<string, string[]>;
     distributors?: string[];
+    income_types?: string[];
   }) => request<Meta>("/api/settings/customer-options", { method: "PUT", body }),
 };
 
@@ -181,6 +187,8 @@ const MESSAGES: Record<string, string> = {
   write_conflict: "This record was changed elsewhere. Reload the latest version and try again.",
   idempotency_conflict: "This entry may already be saved with different details. Review the list before retrying.",
   code_taken: "That code is already in use.",
+  distributor_required: "Select the distributor for this receipt.",
+  approved_locked: "Posted entries are locked. Ask an administrator or accountant to correct this entry.",
   date_exists: "A record for that date already exists.",
   create_unconfirmed: "The save couldn't be confirmed. Review the list before retrying.",
   database_unavailable: "The data service is temporarily unavailable. Please try again.",

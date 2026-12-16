@@ -5,8 +5,8 @@ import { round2 } from './calc.mjs';
 import { APP_VERSION } from './version.mjs';
 
 export const PAYMENT_METHODS = ['Cash', 'Bank Transfer', 'Card', 'Other'];
-export const INCOME_TYPES = ['Monthly Bill', 'New Connection', 'Reconnection', 'Installation', 'Other'];
-export const EXPENSE_CATEGORIES = ['Fuel', 'Food', 'Utilities', 'Rent', 'Maintenance', 'Supplies', 'Transport', 'Other'];
+export const INCOME_TYPES = ['Monthly Bill', 'New Connection', 'Reconnection', 'Installation', 'Distributor', 'Recharge', 'Shifting Charge', 'Router Charge', 'Wire Charge', 'Other'];
+export const EXPENSE_CATEGORIES = ['Bandwidth', 'Fiber & splicing', 'OLT & network equipment', 'Tower rent', 'Power backup', 'Fuel', 'Food', 'Utilities', 'Rent', 'Maintenance', 'Supplies', 'Transport', 'Other'];
 export const STOCK_TX_TYPES = ['Purchase', 'Issued', 'Returned'];
 export const LEDGER_ENTRY_TYPES = ['Invoice', 'Payment'];
 export const CHARGE_KINDS = [
@@ -27,7 +27,7 @@ export const SALARY_KINDS = ['Monthly Salary', 'Advance'];
 
 const isUuid = (v) => typeof v === 'string'
   && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
-const isDate = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)
+export const isDate = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)
   && !Number.isNaN(Date.parse(v)) && new Date(v).toISOString().slice(0, 10) === v;
 
 function fail(field) {
@@ -116,7 +116,7 @@ export const RESOURCES = {
     table: 'income', module: 'income', byField: 'received_by',
     fields: {
       date: { type: 'date', required: true }, receipt_ref: T(120), customer_id: { type: 'ref' },
-      customer_name: T(160), income_type: { type: 'enum', values: INCOME_TYPES, required: true },
+      customer_name: T(160), income_type: { type: 'text', max: 80, required: true }, distributor: T(120),
       payment_method: { type: 'enum', values: PAYMENT_METHODS, required: true },
       service_amount: { type: 'money', required: true }, other_amount: { type: 'money' },
       ledger_entry_id: { type: 'ref' }, notes: T(500),
@@ -226,7 +226,7 @@ export const RESOURCES = {
     fields: { date: { type: 'date', required: true }, salary_expense: { type: 'money' }, notes: T(500) },
   },
   daily_reconciliation: {
-    table: 'daily_reconciliation', module: 'reconciliation', byField: 'checked_by', uniqueField: 'date',
+    table: 'daily_reconciliation', module: 'reconciliation', byField: 'checked_by', uniqueField: 'date,register_owner',
     fields: {
       date: { type: 'date', required: true }, opening_cash: { type: 'money' },
       cash_received: { type: 'money' }, cash_paid: { type: 'money' },
@@ -243,11 +243,11 @@ export const RESOURCE_NAMES = Object.keys(RESOURCES);
 export function incomeTypeForCharge(chargeKind) {
   switch (chargeKind) {
     case 'Monthly Billing': return 'Monthly Bill';
-    case 'Recharge': return 'Monthly Bill';
+    case 'Recharge': return 'Recharge';
     case 'Installation':
     case 'Wire Charge':
-    case 'Router Charge': return 'Installation';
-    case 'Shifting Charge': return 'Reconnection';
+    case 'Router Charge':
+    case 'Shifting Charge': return chargeKind;
     case 'Package Migration': return 'Other';
     default: return 'Other';
   }
@@ -335,7 +335,7 @@ export function meta(customOptions = null) {
   return {
     app_version: APP_VERSION,
     payment_methods: PAYMENT_METHODS,
-    income_types: INCOME_TYPES,
+    income_types: opts.income_types ?? INCOME_TYPES,
     expense_categories: EXPENSE_CATEGORIES,
     stock_tx_types: STOCK_TX_TYPES,
     ledger_entry_types: LEDGER_ENTRY_TYPES,

@@ -1,125 +1,146 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { History, RefreshCw } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ChevronRight, History, RefreshCw } from "lucide-react";
 import { useAuth } from "@/auth/AuthContext";
 import { api, messageFor } from "@/lib/api";
-import { formatDateTime, relativeTime } from "@/lib/format";
+import { roleLabel } from "@/lib/roles";
 import type { AuditEvent, AuditReport } from "@/lib/types";
 import { PageHeader } from "@/components/PageHeader";
-import { StatusBadge } from "@/components/StatusBadge";
+import { DateRangeFilter } from "@/components/DateRangeFilter";
 import { EmptyState, ErrorState, Forbidden, Loading } from "@/components/states";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
-const RESOURCE_LABELS: Record<string, string> = {
-  income: "Income", expenses: "Expenses", cashbook: "Cashbook", ledger: "Customer Ledger",
+const modules: Record<string, string> = {
+  income: "Income", expenses: "Expenses", cashbook: "Cashbook", ledger: "Customer ledger",
   salaries: "Salaries", stock: "Stock", customers: "Customers", items: "Items", employees: "Employees",
-  salary_liabilities: "Salary Liabilities", pnl: "Daily Salary Accrual", reconciliation: "Daily Reconciliation",
+  salary_liabilities: "Salary liabilities", daily_salary_accrual: "Salary accruals", daily_reconciliation: "Day closing",
+  users: "Users", sessions: "Sign-ins", settings: "Settings", administration: "Administration",
 };
-const ALL = "__all__";
-const ACTION_LABEL: Record<string, string> = { created: "Created", updated: "Updated", voided: "Voided" };
+const actions: Record<string, string> = {
+  approved: "Approved", rejected: "Rejected", created: "Created", updated: "Updated", voided: "Voided", restored: "Restored", assigned: "Assignment changed",
+  deactivated: "Deactivated", reactivated: "Reactivated", login: "Signed in", login_failed: "Sign-in failed", logout: "Signed out",
+  seeded: "Imported", cleared: "Cleared",
+};
+const time = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Karachi", dateStyle: "medium", timeStyle: "medium",
+});
+const initial = { q: "", resource: "", action: "", from: "", to: "", offset: 0, limit: 50 };
 
 export function Audit() {
-  const { can } = useAuth();
-  const allowed = can("audit", "view");
+  const { can, user } = useAuth();
+  const allowed = can("audit", "view") && !user?.assigned_customers_only;
   const [report, setReport] = useState<AuditReport | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [limit, setLimit] = useState(100);
-  const [resource, setResource] = useState<string>(ALL);
+  const [error, setError] = useState("");
+  const [filters, setFilters] = useState(initial);
+  const change = (next: Partial<typeof initial>) => setFilters((old) => ({ ...old, offset: 0, ...next }));
+  const refresh = () => setFilters({ ...filters });
+  const { from, to, limit, offset } = filters;
+  const invalid = Boolean(from && to && from > to);
 
-  const load = useCallback(async () => {
-    if (!allowed) return;
-    setLoading(true);
-    setError(null);
-    try {
-      setReport(await api.audit(limit));
-    } catch (err) {
-      setError(messageFor(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [allowed, limit]);
-
-  useEffect(() => { void load(); }, [load]);
-
-  const resources = useMemo(() => {
-    const set = new Set((report?.rows ?? []).map((r) => r.resource));
-    return [...set].sort();
-  }, [report]);
-
-  const rows = useMemo(() => {
-    const all = report?.rows ?? [];
-    return resource === ALL ? all : all.filter((r) => r.resource === resource);
-  }, [report, resource]);
+  useEffect(() => {
+    if (!allowed || invalid) return;
+    const controller = new AbortController();
+    setReport(null);
+    setError("");
+    const timer = window.setTimeout(async () => {
+      try {
+        const data = await api.audit(filters, AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]));
+        if (!controller.signal.aborted) setReport(data);
+      } catch (err) {
+        if (!controller.signal.aborted) setError(messageFor(err));
+      }
+    }, filters.q ? 250 : 0);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [allowed, filters, invalid]);
 
   if (!allowed) return <Forbidden section="Audit Trail" />;
-
   return (
     <div className="space-y-5">
-      <PageHeader
-        title="Audit Trail"
-        description="Recent creates, edits and voids across every register, derived from row audit columns."
-        actions={<Button variant="outline" size="icon" onClick={() => void load()} aria-label="Refresh" title="Refresh"><RefreshCw /></Button>}
-      />
-
+      <PageHeader title="Audit Trail" description="Changes within your access level, newest first. Times are in Pakistan Standard Time."
+        actions={<Button variant="outline" size="sm" onClick={refresh}><RefreshCw /> Refresh</Button>} />
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-sm text-muted-foreground">Show</span>
-        <Select value={String(limit)} onValueChange={(v) => setLimit(Number(v))}>
-          <SelectTrigger className="h-8 w-24"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value="50">50</SelectItem>
-            <SelectItem value="100">100</SelectItem>
-            <SelectItem value="200">200</SelectItem>
-          </SelectContent>
-        </Select>
-        <span className="text-sm text-muted-foreground">Module</span>
-        <Select value={resource} onValueChange={setResource}>
-          <SelectTrigger className="h-8 w-48"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value={ALL}>All modules</SelectItem>
-            {resources.map((r) => <SelectItem key={r} value={r}>{RESOURCE_LABELS[r] ?? r}</SelectItem>)}
-          </SelectContent>
-        </Select>
+        <Input className="h-9 min-w-48 flex-1" aria-label="Search audit history" placeholder="Search username, entry or record ID"
+          value={filters.q} onChange={(e) => change({ q: e.target.value })} />
+        {(["resource", "action"] as const).map((key) => {
+          const items = key === "resource" ? modules : actions;
+          const title = key === "resource" ? "All modules" : "All actions";
+          return (
+            <Select key={key} value={filters[key] || "all"} onValueChange={(v) => change({ [key]: v === "all" ? "" : v })}>
+              <SelectTrigger className="w-44" aria-label={title}><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{title}</SelectItem>
+                {Object.entries(items).map(([id, name]) => <SelectItem key={id} value={id}>{name}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          );
+        })}
+        <Button variant="ghost" size="sm" onClick={() => setFilters(initial)}>Reset</Button>
       </div>
-
+      <DateRangeFilter from={from} to={to} onChange={(f, t) => change({ from: f, to: t })} />
       <Card className="gap-0 overflow-hidden py-0">
-        {loading ? (
-          <Loading />
-        ) : error ? (
-          <ErrorState message={error} onRetry={() => void load()} />
-        ) : rows.length === 0 ? (
-          <EmptyState title="No activity yet" description="Creates, edits and voids will appear here as your team records entries." icon={<History className="size-6" />} />
-        ) : (
-          <ul className="divide-y">
-            {rows.map((event, index) => <AuditRow key={`${event.resource}-${event.id}-${event.action}-${index}`} event={event} />)}
-          </ul>
-        )}
+        {invalid ? <ErrorState message="Choose an end date on or after the start date." />
+          : error ? <ErrorState message={error} onRetry={refresh} />
+          : !report ? <Loading />
+          : report.rows.length === 0 ? <EmptyState title="No matching events" description="New changes will appear here as your team works." icon={<History />} />
+          : <ul className="divide-y">{report.rows.map((event) => <AuditRow key={event.id} event={event} />)}</ul>}
       </Card>
-      <p className="text-xs text-muted-foreground">Showing the {rows.length} most recent matching events (newest first).</p>
+      {report && !invalid && report.total > 0 && (
+        <div className="flex items-center justify-between text-sm">
+          <span>{offset + 1}–{offset + report.rows.length} of {report.total} events</span>
+          <div className="flex gap-2">
+            <Button size="sm" variant="outline" disabled={!offset} onClick={() => change({ offset: offset - limit })}>Previous</Button>
+            <Button size="sm" variant="outline" disabled={offset + limit >= report.total} onClick={() => change({ offset: offset + limit })}>Next</Button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
+function display(value: unknown) {
+  if (value == null || value === "") return "—";
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  return typeof value === "object" ? JSON.stringify(value, null, 2) : String(value);
+}
+
 function AuditRow({ event }: { event: AuditEvent }) {
-  const label = RESOURCE_LABELS[event.resource] ?? event.resource;
+  const changes = Object.entries(event.changes);
   return (
-    <li className="flex items-start gap-3 p-3">
-      <div className="w-20 shrink-0 pt-0.5">
-        <StatusBadge value={event.action} className="capitalize" />
-      </div>
-      <div className="min-w-0 flex-1">
-        <p className="text-sm">
-          <span className="font-medium">{label}</span>
-          <span className="text-muted-foreground"> · {event.label || event.id}</span>
-        </p>
-        <p className="mt-0.5 text-xs text-muted-foreground">
-          {ACTION_LABEL[event.action] ?? event.action} by {event.actor || "unknown"}
-        </p>
-      </div>
-      <time className="shrink-0 text-xs text-muted-foreground tabular-nums" dateTime={event.at} title={formatDateTime(event.at)}>
-        {relativeTime(event.at)}
-      </time>
+    <li>
+      <details className="group">
+        <summary className="flex cursor-pointer list-none items-center gap-3 px-4 py-3 hover:bg-muted/50">
+          <ChevronRight className="size-4 shrink-0 group-open:rotate-90" />
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <Badge variant={event.action === "voided" || event.action === "cleared" || event.action === "login_failed" ? "destructive" : "secondary"}>{actions[event.action] ?? event.action}</Badge>
+              <span className="font-medium">{modules[event.resource] ?? event.resource}</span>
+              <span className="truncate text-muted-foreground">{event.label}</span>
+            </div>
+            <div className="flex flex-wrap justify-between gap-x-3 text-xs text-muted-foreground">
+              <span>{event.actor}{event.action !== "login_failed" && " · " + roleLabel(event.actor_role)}</span>
+              <time dateTime={event.at}>{time.format(new Date(event.at))}</time>
+            </div>
+          </div>
+        </summary>
+        <div className="space-y-2 border-t bg-muted/20 px-4 py-3 text-xs">
+          <p className="break-all text-muted-foreground">Record {event.record_id}{event.version ? " · Version " + event.version : ""}</p>
+          {changes.length > 0 && (
+            <div className="grid grid-cols-[1fr_1fr_1fr] gap-2 break-words">
+              <strong>Field</strong><strong>Before</strong><strong>After</strong>
+              {changes.map(([key, values]) => (
+                <div key={key} className="contents">
+                  <span className="capitalize">{key.replaceAll("_", " ")}</span>
+                  <span className="min-w-0 whitespace-pre-wrap text-muted-foreground">{display(values.before)}</span>
+                  <span className="min-w-0 whitespace-pre-wrap font-medium">{display(values.after)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </details>
     </li>
   );
 }

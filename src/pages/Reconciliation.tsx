@@ -4,6 +4,7 @@ import {
   Landmark, Loader2, Pencil, Plus, RefreshCw, Sunrise, Sunset, Trash2, Wallet,
 } from "lucide-react";
 import { toast } from "sonner";
+import { canEditRecord } from "@/lib/roles";
 import { useAuth } from "@/auth/AuthContext";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { DateRangeFilter } from "@/components/DateRangeFilter";
@@ -61,7 +62,7 @@ interface DayModalState {
 }
 
 export function Reconciliation() {
-  const { can } = useAuth();
+  const { can, user } = useAuth();
   const allowed = can("reconciliation", "view");
   const canCreate = can("reconciliation", "create");
   const canEdit = can("reconciliation", "edit");
@@ -114,11 +115,12 @@ export function Reconciliation() {
       setSnapshots(snapList);
       setAllSnapshots(allSnapList);
       setSelectedDayReport(selRes.rows[0] ?? null);
-      setDayIncomeRows(incList.filter((r) => !r.voided));
+      const personal = (r: Row) => user?.role !== "cashier" || r.created_by === user.id;
+      setDayIncomeRows(incList.filter((r) => !r.voided && personal(r)));
 
       const outItems: Array<{ id: string; kind: string; title: string; method: string; amount: number; by: string }> = [];
       for (const e of expList) {
-        if (e.voided) continue;
+        if (e.voided || !personal(e)) continue;
         outItems.push({
           id: `exp-${e.id}`,
           kind: `Expense · ${String(e.category ?? "Other")}`,
@@ -129,7 +131,7 @@ export function Reconciliation() {
         });
       }
       for (const s of salList) {
-        if (s.voided) continue;
+        if (s.voided || !personal(s)) continue;
         outItems.push({
           id: `sal-${s.id}`,
           kind: `Salary · ${String(s.kind ?? "Monthly")}`,
@@ -145,7 +147,7 @@ export function Reconciliation() {
     } finally {
       setLoading(false);
     }
-  }, [allowed, from, to, canVoid, showVoided, selectedDate, canViewIncome, canViewExpenses, canViewSalaries]);
+  }, [user, allowed, from, to, canVoid, showVoided, selectedDate, canViewIncome, canViewExpenses, canViewSalaries]);
 
   useEffect(() => {
     void load();
@@ -206,7 +208,7 @@ export function Reconciliation() {
       ? "Day Closed"
       : "Day Started · Open";
 
-  const canActOnSelected = existingSnapshot ? canEdit : canCreate;
+  const canActOnSelected = existingSnapshot ? canEditRecord(user, existingSnapshot, canEdit) : canCreate;
 
   function openModal(mode: "start" | "close") {
     if (!canActOnSelected) return;
@@ -214,7 +216,7 @@ export function Reconciliation() {
   }
 
   async function quickSyncRegister() {
-    if (!existingSnapshot || !canEdit) return;
+    if (!existingSnapshot || !canActOnSelected) return;
     try {
       await api.update("daily_reconciliation", existingSnapshot.id, {
         date: String(existingSnapshot.date),
@@ -284,7 +286,9 @@ export function Reconciliation() {
     <div className="space-y-6">
       <PageHeader
         title="Day Start & Closing"
-        description="Manage daily opening cash & bank balances, review live Daily Cash In from Customer Ledger & Income, and count end-of-day closing."
+        description={user?.role === "cashier"
+          ? "Your register only. Opening and closing counts are separate for each cashier. Only approved receipts and payouts enter register totals."
+          : "Office register with consolidated receipts and payouts. See individual cashier counts on the dashboard."}
         badge={statusBadge}
         actions={
           <div className="flex flex-wrap items-center gap-2">
@@ -354,7 +358,7 @@ export function Reconciliation() {
                   </p>
                 </div>
               </div>
-              {canEdit ? (
+              {canActOnSelected ? (
                 <Button variant="outline" size="sm" onClick={() => void quickSyncRegister()}>
                   <RefreshCw /> Sync Register Totals
                 </Button>
@@ -571,7 +575,7 @@ export function Reconciliation() {
         <ErrorState message={error} onRetry={() => void load()} />
       ) : (
         <Tabs defaultValue="activity">
-          <TabsList>
+          <TabsList className="max-w-full flex-wrap h-auto!">
             <TabsTrigger value="activity">
               Cash In & Out ({formatDate(selectedDate)})
             </TabsTrigger>
@@ -760,7 +764,7 @@ export function Reconciliation() {
                             onClick={() => {
                               setSelectedDate(d.date);
                               const existing = activeSnapshots.find((s) => String(s.date) === d.date) ?? null;
-                              if (existing ? canEdit : canCreate) {
+                              if (existing ? canEditRecord(user, existing, canEdit) : canCreate) {
                                 setModal({ mode: existing ? "close" : "start", date: d.date, existing });
                               }
                             }}
@@ -855,7 +859,7 @@ export function Reconciliation() {
                         {(canEdit || canVoid) ? (
                           <TableCell className="text-right">
                             <div className="inline-flex items-center gap-1">
-                              {canEdit && !row.voided ? (
+                              {canEditRecord(user, row, canEdit) ? (
                                 <Button
                                   variant="ghost"
                                   size="icon-xs"
@@ -867,7 +871,7 @@ export function Reconciliation() {
                                   <Pencil />
                                 </Button>
                               ) : null}
-                              {canVoid && !row.voided ? (
+                              {canEditRecord(user, row, canVoid) ? (
                                 <Button
                                   variant="ghost"
                                   size="icon-xs"
@@ -967,6 +971,7 @@ function DayStartClosingDialog({
   onClose: () => void;
   onSaved: () => void;
 }) {
+  const personal = useAuth().user?.role === "cashier";
   const { existing } = modal;
   const [date, setDate] = useState(modal.date);
   const [openingCash, setOpeningCash] = useState(() => moneyStr(existing?.opening_cash ?? 0));
@@ -1026,7 +1031,7 @@ function DayStartClosingDialog({
           num(existing.bank_received) === 0 &&
           num(existing.bank_paid) === 0,
         );
-        if (day && (!existing || (modal.mode === "close" && unclosedZeroed))) {
+        if (day && (personal || !existing || (modal.mode === "close" && unclosedZeroed))) {
           setCashReceived(String(day.register_cash_received));
           setCashPaid(String(day.register_cash_paid));
           setBankReceived(String(day.register_bank_received));
@@ -1040,7 +1045,7 @@ function DayStartClosingDialog({
     return () => {
       cancelled = true;
     };
-  }, [date, existing, modal.mode, allSnapshots]);
+  }, [date, existing, modal.mode, allSnapshots, personal]);
 
   function applyRegisterTotals() {
     if (!regHint) return;
@@ -1152,6 +1157,7 @@ function DayStartClosingDialog({
                   <Label htmlFor="in-cash">Daily Cash In</Label>
                   <Input
                     id="in-cash"
+                    readOnly={personal}
                     type="number"
                     step="any"
                     min="0"
@@ -1164,6 +1170,7 @@ function DayStartClosingDialog({
                   <Label htmlFor="out-cash">Cash Paid Out</Label>
                   <Input
                     id="out-cash"
+                    readOnly={personal}
                     type="number"
                     step="any"
                     min="0"
@@ -1216,6 +1223,7 @@ function DayStartClosingDialog({
                   <Label htmlFor="in-bank">Account / Bank In</Label>
                   <Input
                     id="in-bank"
+                    readOnly={personal}
                     type="number"
                     step="any"
                     min="0"
@@ -1228,6 +1236,7 @@ function DayStartClosingDialog({
                   <Label htmlFor="out-bank">Bank Paid Out</Label>
                   <Input
                     id="out-bank"
+                    readOnly={personal}
                     type="number"
                     step="any"
                     min="0"

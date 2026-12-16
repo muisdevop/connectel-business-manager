@@ -20,7 +20,21 @@ npm run build
 npm run preview
 ```
 
-The build fixes `NODE_ENV=production` before loading Vite, independently of the terminal environment. It checks the frontend and bundled component types and emits `dist/index.html` and assets. `npm run preview` serves this output locally. Reuse passing checks while source is unchanged; no additional unit-test suite or browser QA is required by the template.
+The build fixes `NODE_ENV=production` before loading Vite, independently of the terminal environment. It checks the frontend and bundled component types and emits `dist/index.html` and assets. `npm run preview` serves this output locally.
+
+## Browser tests
+
+Run `npm run test:ui` with ports 5173 and 8000 free. Playwright uses an installed
+Edge browser on Windows and Chrome elsewhere. Set `UI_BROWSER` to `msedge` or
+`chrome` to select a different installed browser.
+
+The command builds the app, starts a loopback preview and runs the application router
+with a fresh in-memory database. Eight isolated browser sessions exercise the six
+role configurations, including two cashiers and collectors with and without assignments.
+The tests create records through the UI, compare visible balances and CSV exports,
+check restricted links and exercise navigation at 1440 and 390 pixels. The console
+prints the temporary folder containing screenshots and `results.json`. The fixture
+is discarded at exit. Run `node --test dev/check.mjs` for the API and accounting tests.
 
 ## Optional Function
 
@@ -99,7 +113,7 @@ The role order is Admin / Owner, Accountant, Cashier, Collector, Viewer. A user 
 entries from their own level and below within their permitted modules. Customer profiles
 and assignments retain their own access rules. Collectors still need an assigned customer
 for ledger activity. A custom role has access to its own financial entries only. The
-cashier preset allows editing only the cashier's own rows.
+cashier preset allows editing the cashier's own pending or rejected submissions.
 
 Financial records store the writer's role. When someone at a higher level changes an
 entry, the revised entry is protected at that higher level. The same applies to
@@ -116,3 +130,69 @@ selected month. Net equals service income plus other income less expenses. Salar
 are separate. The visible tab uses long polling, refreshing on local server writes
 or after a 12-second wait for changes from other processes. Run `node --test dev/check.mjs`
 for the local API and accounting regression suite.
+
+## ISP receipts and cashier approval
+
+Run `npm run migrate` before serving the updated app on an existing PostgreSQL
+installation. The upgrade preserves existing transactions as posted and separates
+cashier day records by creator. Docker runs the upgrade at startup.
+
+- **Income → Income settings** lets an Admin / Owner manage manual receipt types
+  and distributors. Distributor receipts require a distributor. Names are shared
+  with customer profiles. Choosing a customer fills its distributor when available.
+  Use **Record customer payment** to pay down a subscriber balance. A manual
+  receipt does not reduce an outstanding bill.
+- **Cashier approvals** appears on the Admin / Owner and Accountant dashboards.
+  Either role can approve or reject cashier income, expense and customer ledger
+  submissions with view and edit access to that register. One approval is enough.
+  Reviewers cannot approve their own submissions. Opening and closing counts
+  remain separate for each cashier and require no approval.
+  Approving a ledger payment creates its linked receipt exactly once. Only posted
+  rows affect reports, P&L, subscriber balances and day totals.
+- **Reject** requires a reason. The cashier can correct the submission in the
+  original register and submit again. Approval locks the entry for the cashier.
+  Existing higher-role correction and void permissions continue to apply.
+  The audit trail records the submission, changes, review and linked receipt.
+- **Day Start & Closing** keeps separate cash and bank counts for each cashier
+  on each date. The cashier enters opening and physical closing counts directly.
+  Register movements come from that cashier's approved entries. The office sheet
+  remains separate and uses consolidated register movements.
+- **Cashier day totals** on the admin dashboard groups the selected month's
+  activity by date and cashier. Opening and counted closing combine cash and bank.
+  Variance is counted closing less opening and approved net movement. An approval
+  after a count changes the expected balance. Review the difference before handover.
+
+## Audit Trail and Profit & Loss
+
+Both pages are under **Reports**. The Admin, Accountant and Viewer presets have report access.
+Financial hierarchy, source module permissions, and assigned-customer restrictions apply
+before the server returns results. A viewer may see no activity under the current hierarchy.
+
+### Audit Trail
+
+Run `npm run migrate` on PostgreSQL before serving the updated app. Docker runs this step
+at startup. The migration adds the audit table, indexes, and an append-only trigger. The
+server commits a change and its history in the same database transaction. Clearing business
+registers preserves this history. Full revision history starts with this release. Earlier
+field values cannot be recovered from the old last-edit metadata.
+
+Expand an event to see the record ID, version, and changed values. Search by username,
+record ID or label, or filter by module, action and date. Timestamps and date filters use
+Pakistan time. Events include register changes, ledger-generated receipts, customer
+assignments, settings changes, account administration, sign-ins and sign-outs. The audit
+log records password resets as a flag. It excludes password hashes and session tokens.
+Bulk clears and demo imports have summary events. Direct database operations outside
+the application are outside the scope of the event log.
+
+### Profit & Loss
+
+The page defaults to cash basis. The invoice basis is also available for comparison.
+Select the period, group by day, month or year, and export the displayed figures as CSV.
+
+- **Cash basis** uses service receipts and other income less operating expenses and
+  salary payments, including advances. Ledger receipts enter through the income register once.
+- **Invoice basis** uses ledger invoices plus manual other income less operating expenses and
+  recorded daily salary accruals. Ledger-linked receipts are excluded. Record accruals
+  in the Daily salary accruals tab. Missing accruals contribute zero.
+- Both views exclude voided rows. The API keeps invoice basis as the default for existing
+  callers. Pass `basis=cash` or `basis=billed` explicitly to `/api/pnl` to select a view.

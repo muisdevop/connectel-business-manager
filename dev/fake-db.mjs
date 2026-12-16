@@ -9,6 +9,12 @@
 export function createFakeDb(control = { mode: 'ok', dropTable: null, rejectTable: null, writes: [] }) {
   if (!Array.isArray(control.writes)) control.writes = [];
   const tables = new Map();
+  let queue = Promise.resolve();
+  let activeTransaction = null;
+  function loseResponse() {
+    if (!activeTransaction) throw new Error('simulated response loss');
+    activeTransaction.lostResponse = true;
+  }
   const rows = (table) => {
     if (!tables.has(table)) tables.set(table, []);
     return tables.get(table);
@@ -46,21 +52,11 @@ export function createFakeDb(control = { mode: 'ok', dropTable: null, rejectTabl
         if (unique.length && list.some((row) => unique.every((key) => row[key] === values.row[key]))) {
           return { data: [], error: null };
         }
-        if (mode === 'delete') {
         const writeMode = takeMode(table);
-        if (writeMode === 'reject') return { data: null, error: { code: 'write_failed', status: 409 } };
-        const matched = list.filter(match);
-        const kept = list.filter((row) => !match(row));
-        list.splice(0, list.length, ...kept);
-        if (writeMode === 'drop') throw new Error('simulated response loss');
-        return { data: matched.map((row) => pick(row, columns)), error: null };
-      }
-
-      const writeMode = takeMode(table);
         if (writeMode === 'reject') return { data: null, error: { code: 'write_failed', status: 409 } };
         // 'drop'：数据已提交，只是响应没回来。
         list.push({ ...values.row });
-        if (writeMode === 'drop') throw new Error('simulated response loss');
+        if (writeMode === 'drop') loseResponse();
         return { data: [pick(values.row, columns)], error: null };
       }
 
@@ -70,7 +66,7 @@ export function createFakeDb(control = { mode: 'ok', dropTable: null, rejectTabl
         const matched = list.filter(match);
         const kept = list.filter((row) => !match(row));
         list.splice(0, list.length, ...kept);
-        if (writeMode === 'drop') throw new Error('simulated response loss');
+        if (writeMode === 'drop') loseResponse();
         return { data: matched.map((row) => pick(row, columns)), error: null };
       }
 
@@ -78,7 +74,7 @@ export function createFakeDb(control = { mode: 'ok', dropTable: null, rejectTabl
       if (writeMode === 'reject') return { data: null, error: { code: 'write_failed', status: 409 } };
       const matched = list.filter(match);
       for (const row of matched) Object.assign(row, values.row);
-      if (writeMode === 'drop') throw new Error('simulated response loss');
+      if (writeMode === 'drop') loseResponse();
       return { data: matched.map((row) => pick(row, columns)), error: null };
     };
 
@@ -93,6 +89,32 @@ export function createFakeDb(control = { mode: 'ok', dropTable: null, rejectTabl
   }
 
   return {
+    // Isolate local fixture writes and roll them back if an audit insert fails.
+    transaction(work) {
+      const run = queue.then(async () => {
+        const snapshot = structuredClone(tables);
+        const restore = () => {
+          tables.clear();
+          for (const [name, list] of snapshot) tables.set(name, list);
+        };
+        const transaction = { lostResponse: false };
+        activeTransaction = transaction;
+        let result;
+        try {
+          result = await work(this);
+          if (result.ok === false) restore();
+        } catch (err) {
+          restore();
+          throw err;
+        } finally {
+          activeTransaction = null;
+        }
+        if (transaction.lostResponse) throw new Error('simulated response loss');
+        return result;
+      });
+      queue = run.catch(() => {});
+      return run;
+    },
     from(table) {
       return {
         select: (columns) => builder(table, 'read', null).select(columns),

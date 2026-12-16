@@ -6,6 +6,7 @@ import {
   resolveAssignedOnly, resolveEditOwnOnly, resolveLimitedVisibility, resolveMaskPhone,
   resolvePermissions, roleDefaults, ROLES, USER_ROLE_LABELS,
 } from './rbac.mjs';
+import { recordEvent } from './audit.mjs';
 import { hashPassword } from './passwords.mjs';
 import { consume } from './limiter.mjs';
 
@@ -131,6 +132,7 @@ export async function createUser(ctx) {
     if (winner.length === 1) return errorJson('username_taken', 409);
     return errorJson('create_unconfirmed', 503);
   }
+  await recordEvent(db, user, 'users', null, created[0]);
   return json({ user: publicUser(created[0]) }, 201);
 }
 
@@ -199,6 +201,8 @@ export async function updateUser(ctx, id) {
 
   const updated = rows(await db.from('users').update(patch).eq('id', id).eq('version', version).select('*'));
   if (updated.length !== 1) return errorJson('write_conflict', 409);
+  const action = target.is_active === updated[0].is_active ? 'updated' : updated[0].is_active ? 'reactivated' : 'deactivated';
+  await recordEvent(db, user, 'users', target, updated[0], { action });
   return json({ user: publicUser(updated[0]) });
 }
 
@@ -214,5 +218,7 @@ export async function deactivateUser(ctx, id) {
     .update({ is_active: false, updated_at: new Date().toISOString(), version: target.version + 1 })
     .eq('id', id).eq('version', target.version).select('*'));
   if (updated.length !== 1) return errorJson('write_conflict', 409);
+  const action = target.is_active === updated[0].is_active ? 'updated' : updated[0].is_active ? 'reactivated' : 'deactivated';
+  await recordEvent(db, user, 'users', target, updated[0], { action });
   return json({ user: publicUser(updated[0]) });
 }
