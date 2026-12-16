@@ -1,29 +1,39 @@
 // Report endpoints. All aggregation is pure (calc.mjs); this layer only loads rows
 // and gates access by module. Money/qty arrive as text and calc parses with Number().
 import { AppError, json, rows } from './http.mjs';
-import { can, redactOutstandingRow, resolveAssignedOnly } from './rbac.mjs';
+import { can, redactOutstandingRow, resolveAssignedOnly, resolveLimitedVisibility, visibleRow } from './rbac.mjs';
 import {
-  dashboard, pnlForRange, groupedPnl, customerBalances, totalOutstanding, pendingsByDueDate,
+  dashboard, dailyCashFlow, pnlForRange, groupedPnl, customerBalances, totalOutstanding, pendingsByDueDate,
   stockBalances, salaryLiabilityComputed, totalSalaryOutstanding, reconciliationRange, monthEnd,
 } from './calc.mjs';
 
-const FETCH_LIMIT = 5000;
 const isDate = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
-const isMonth = (v) => typeof v === 'string' && /^\d{4}-\d{2}$/.test(v);
+const isMonth = (v) => typeof v === 'string' && /^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(v);
 const currentMonth = () => new Date().toISOString().slice(0, 7);
 
-async function table(db, name) {
-  return rows(await db.from(name).select('*').limit(FETCH_LIMIT));
+async function table(db, user, name) {
+  return rows(await db.from(name).select('*')).filter((row) => visibleRow(user, name, row));
 }
 
-// The full data shape calc.mjs expects.
-export async function loadData(db) {
-  const [ledger, income, expenses, accruals, salaries, stock, items, customers, liabilities, reconciliation] = await Promise.all([
-    table(db, 'customer_ledger'), table(db, 'income'), table(db, 'expenses'), table(db, 'daily_salary_accrual'),
-    table(db, 'salary_payments'), table(db, 'stock_transactions'), table(db, 'items'), table(db, 'customers'),
-    table(db, 'salary_liabilities'), table(db, 'daily_reconciliation'),
+// Every aggregation uses the same financial visibility as the registers.
+async function loadData(db, user, modules) {
+  const read = (name, module) => (!modules || modules.includes(module)) && can(user, module, 'view')
+    ? table(db, user, name) : [];
+  const [income, expenses, customers, ledger, salaries, accruals, stock, items, liabilities, reconciliation] = await Promise.all([
+    read('income', 'income'), read('expenses', 'expenses'), read('customers', 'customers'),
+    read('customer_ledger', 'ledger'), read('salary_payments', 'salaries'),
+    read('daily_salary_accrual', 'pnl'), read('stock_transactions', 'stock'),
+    read('items', 'items'), read('salary_liabilities', 'salary_liabilities'),
+    read('daily_reconciliation', 'reconciliation'),
   ]);
-  return { ledger, income, expenses, accruals, salaries, stock, items, customers, liabilities, reconciliation };
+  const data = { income, expenses, customers, ledger, salaries, accruals, stock, items, liabilities, reconciliation };
+  if (resolveAssignedOnly(user)) {
+    data.customers = customers.filter((c) => user.employee_id && !c.voided && c.assigned_employee_id === user.employee_id);
+    const ids = new Set(data.customers.map((c) => c.id));
+    data.ledger = ledger.filter((r) => ids.has(r.customer_id));
+    data.income = income.filter((r) => r.customer_id ? ids.has(r.customer_id) : r.created_by === user.id);
+  }
+  return data;
 }
 
 function gate(user, module) {
@@ -44,11 +54,30 @@ function rangeParams(url, fallbackFrom, fallbackTo) {
 export async function dashboardReport(ctx) {
   const { db, user, url } = ctx;
   gate(user, 'dashboard');
-  assertUnscopedReport(user);
   const month = url.searchParams.get('month') ?? currentMonth();
   if (!isMonth(month)) throw new AppError('invalid_input', 400);
-  const data = await loadData(db);
-  return json(dashboard(data, month));
+  const scoped = resolveAssignedOnly(user);
+  const limited = scoped || resolveLimitedVisibility(user);
+  const data = await loadData(db, user, limited ? ['customers', 'ledger', 'income', 'expenses'] : undefined);
+  const result = dashboard(data, month);
+  result.revision = ctx.revision;
+  result.limited = limited;
+  if (can(user, 'income', 'view') && can(user, 'expenses', 'view')) {
+    result.daily = dailyCashFlow(data.income, data.expenses, month);
+  }
+  result.pendings_by_due = result.pendings_by_due.map((group) => ({
+    ...group, rows: group.rows.map((r) => redactOutstandingRow(user, r)),
+  }));
+  if (limited) {
+    for (const key of Object.keys(result)) {
+      if (key.startsWith('migration') || key.startsWith('custom_sale') || key === 'port_summary') delete result[key];
+    }
+  }
+  if (limited || !can(user, 'pnl', 'view')) delete result.monthly_pnl;
+  if (limited || !can(user, 'salaries', 'view')) delete result.salaries_paid;
+  if (limited || !can(user, 'salary_liabilities', 'view')) delete result.salary_outstanding;
+  if (limited || !can(user, 'stock', 'view')) delete result.stock_below_reorder;
+  return json(result);
 }
 
 export async function pnlReport(ctx) {
@@ -59,22 +88,14 @@ export async function pnlReport(ctx) {
   const { from, to } = rangeParams(url, `${month}-01`, monthEnd(month));
   const group = url.searchParams.get('group') ?? 'day';
   if (!['day', 'month', 'year'].includes(group)) throw new AppError('invalid_input', 400);
-  const data = await loadData(db);
+  const data = await loadData(db, user, ['ledger', 'income', 'expenses', 'pnl']);
   return json({ from, to, group, rows: groupedPnl(data, from, to, group), totals: pnlForRange(data, from, to) });
 }
 
 export async function outstandingReport(ctx) {
   const { db, user } = ctx;
   gate(user, 'customers');
-  const data = await loadData(db);
-  let customers = data.customers;
-  let ledger = data.ledger;
-  if (resolveAssignedOnly(user)) {
-    const empId = user.employee_id;
-    customers = empId ? customers.filter((c) => !c.voided && c.assigned_employee_id === empId) : [];
-    const allowed = new Set(customers.map((c) => c.id));
-    ledger = ledger.filter((l) => l.customer_id && allowed.has(l.customer_id));
-  }
+  const { customers, ledger } = await loadData(db, user, ['customers', 'ledger']);
   const rawRows = customerBalances(ledger, customers);
   const pendings = pendingsByDueDate(ledger, customers);
   const rowsOut = rawRows.map((r) => redactOutstandingRow(user, r));
@@ -101,7 +122,7 @@ export async function stockReport(ctx) {
   const { db, user } = ctx;
   gate(user, 'stock');
   assertUnscopedReport(user);
-  const data = await loadData(db);
+  const data = await loadData(db, user, ['stock', 'items']);
   return json({ rows: stockBalances(data.stock, data.items) });
 }
 
@@ -109,7 +130,7 @@ export async function salaryLiabilitiesReport(ctx) {
   const { db, user } = ctx;
   gate(user, 'salary_liabilities');
   assertUnscopedReport(user);
-  const [liabilities, employees] = await Promise.all([table(db, 'salary_liabilities'), table(db, 'employees')]);
+  const [liabilities, employees] = await Promise.all([table(db, user, 'salary_liabilities'), table(db, user, 'employees')]);
   const nameOf = new Map(employees.map((e) => [e.id, e.name]));
   const rowsOut = liabilities.filter((r) => !r.voided)
     .sort((a, b) => String(b.month).localeCompare(String(a.month)))
@@ -127,7 +148,7 @@ export async function reconciliationReport(ctx) {
   assertUnscopedReport(user);
   const month = currentMonth();
   const { from, to } = rangeParams(url, `${month}-01`, monthEnd(month));
-  const data = await loadData(db);
+  const data = await loadData(db, user, ['income', 'expenses', 'salaries', 'reconciliation']);
   return json({ from, to, rows: reconciliationRange(data, from, to) });
 }
 
@@ -144,11 +165,12 @@ export async function auditReport(ctx) {
   gate(user, 'audit');
   assertUnscopedReport(user);
   const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 100));
-  const users = await table(db, 'users');
+  const users = await table(db, user, 'users');
   const nameOf = new Map(users.map((u) => [u.id, u.display_name || u.username]));
   const events = [];
   for (const [tableName, resource] of AUDIT_TABLES) {
-    for (const r of await table(db, tableName)) {
+    if (!can(user, resource, 'view')) continue;
+    for (const r of await table(db, user, tableName)) {
       const label = r.description || r.customer_name || r.employee_name || r.item_code || r.code || r.date || r.month || r.id;
       if (r.voided) events.push({ resource, id: r.id, action: 'voided', actor: nameOf.get(r.voided_by) ?? '', at: r.voided_at, label });
       else if (r.updated_at && r.created_at && r.updated_at !== r.created_at) events.push({ resource, id: r.id, action: 'updated', actor: nameOf.get(r.updated_by) ?? '', at: r.updated_at, label });

@@ -210,7 +210,7 @@ test('reports: reconciliation Nov2 matches the sheet (zero differences)', async 
 
 test('reports: salary liability computed (Demo Employee, Cleared)', async () => {
   const { handle } = await fixture();
-  const cookie = await authed(handle, 'accountant');
+  const cookie = await authed(handle, 'admin');
   const r = await call(handle, ctx('/api/salary-liabilities', { cookie }));
   assert.equal(r.status, 200);
   assert.equal(r.body.total, -8000);
@@ -280,12 +280,16 @@ test('rbac: viewer reads but cannot write or manage users', async () => {
   assert.equal((await call(handle, ctx('/api/users', { cookie }))).status, 403);
 });
 
-test('rbac: cashier enters registers but no dashboard/pnl/stock/users', async () => {
+test('rbac: cashier enters registers and sees scoped dashboard but no pnl/stock/users', async () => {
   const { handle } = await fixture();
   const cookie = await authed(handle, 'cashier');
   assert.equal((await call(handle, ctx('/api/income', { cookie }))).status, 200);
   assert.equal((await call(handle, ctx('/api/customers', { cookie }))).status, 200);
-  assert.equal((await call(handle, ctx('/api/dashboard?month=2026-11', { cookie }))).status, 403);
+  const dash = await call(handle, ctx('/api/dashboard?month=2026-11', { cookie }));
+  assert.equal(dash.status, 200);
+  assert.equal(dash.body.received_mtd, 0);
+  assert.equal(dash.body.pending_total, 0);
+  assert.equal(dash.body.salaries_paid, undefined);
   assert.equal((await call(handle, ctx('/api/pnl', { cookie }))).status, 403);
   assert.equal((await call(handle, ctx('/api/stock', { cookie }))).status, 403);
   assert.equal((await call(handle, ctx('/api/users', { cookie }))).status, 403);
@@ -300,7 +304,12 @@ test('rbac: accountant edits registers but cannot delete or manage users', async
   assert.equal((await call(handle, ctx('/api/audit', { cookie }))).status, 200);
   assert.equal((await call(handle, ctx('/api/users', { cookie }))).status, 403);
   const list = await call(handle, ctx('/api/income', { cookie }));
-  const del = await call(handle, ctx(`/api/income/${list.body[0].id}`, { method: 'DELETE', cookie }));
+  assert.deepEqual(list.body, []);
+  const id = uuid();
+  const created = await call(handle, ctx('/api/income', { method: 'POST', cookie, headers: { 'idempotency-key': id },
+    body: { date: '2026-11-08', income_type: 'Monthly Bill', payment_method: 'Cash', service_amount: 100 } }));
+  assert.equal(created.status, 201);
+  const del = await call(handle, ctx(`/api/income/${id}`, { method: 'DELETE', cookie }));
   assert.equal(del.status, 403);
 });
 
@@ -342,7 +351,7 @@ test('crud: versioned edit and stale-version conflict', async () => {
   assert.equal(stale.status, 409); assert.equal(stale.body.error, 'write_conflict');
 });
 
-test('crud: cashier edits only own rows; accountant edits any', async () => {
+test('crud: cashier edits only own rows; accountant edits lower levels', async () => {
   const { handle } = await fixture();
   const admin = await authed(handle, 'admin');
   const cashier = await authed(handle, 'cashier');
@@ -388,6 +397,9 @@ test('crud: validation rejects bad input with a field hint', async () => {
   const post = (body) => call(handle, ctx('/api/income', { method: 'POST', cookie, headers: { 'idempotency-key': uuid() }, body }));
   const noDate = await post({ income_type: 'Monthly Bill', payment_method: 'Cash', service_amount: 100 });
   assert.equal(noDate.status, 400); assert.equal(noDate.body.field, 'date');
+  const invalidDay = await post({ date: '2027-02-29', income_type: 'Monthly Bill', payment_method: 'Cash', service_amount: 1 });
+  assert.equal(invalidDay.status, 400);
+  assert.equal(invalidDay.body.field, 'date');
   const badEnum = await post({ date: '2026-11-08', income_type: 'Bogus', payment_method: 'Cash', service_amount: 100 });
   assert.equal(badEnum.status, 400); assert.equal(badEnum.body.field, 'income_type');
   const negative = await post({ date: '2026-11-08', income_type: 'Monthly Bill', payment_method: 'Cash', service_amount: -5 });
@@ -564,7 +576,8 @@ test('workflow: expenses, salaries, and Day Start / Daily Cash In / Day Closing 
   // 3. Live reconciliation report reflects Cash In, Non-Cash In, Expense Out, Salary Out.
   const midRec = await call(handle, ctx('/api/reconciliation?from=2026-12-02&to=2026-12-02', { cookie: cashier }));
   assert.equal(midRec.status, 200);
-  const midRow = midRec.body.rows[0];
+  assert.equal(midRec.body.rows[0].register_bank_paid, 0, 'salary is above the cashier level');
+  const midRow = (await call(handle, ctx('/api/reconciliation?from=2026-12-02&to=2026-12-02', { cookie: accountant }))).body.rows[0];
   assert.equal(midRow.register_cash_received, 4000);
   assert.equal(midRow.register_bank_received, 3000);
   assert.equal(midRow.register_cash_paid, 1500);
@@ -587,7 +600,10 @@ test('workflow: expenses, salaries, and Day Start / Daily Cash In / Day Closing 
   }));
   assert.equal(closed.status, 200);
 
-  const finalRec = await call(handle, ctx('/api/reconciliation?from=2026-12-02&to=2026-12-02', { cookie: cashier }));
+  const finalRec = await call(handle, ctx('/api/reconciliation?from=2026-12-02&to=2026-12-02', { cookie: accountant }));
+  const lower = await call(handle, ctx('/api/reconciliation?from=2026-12-02&to=2026-12-02', { cookie: cashier }));
+  assert.equal(lower.body.rows[0].has_record, false);
+  assert.equal(lower.body.rows[0].actual_closing_bank, null);
   assert.equal(finalRec.status, 200);
   assert.equal(finalRec.body.rows[0].expected_cash, 12500);
   assert.equal(finalRec.body.rows[0].cash_difference, 0);
@@ -681,7 +697,7 @@ test('employees: extended fields create, update, active/inactive toggle', async 
   assert.equal(upd.body.monthly_salary, '38000');
 });
 
-test('rbac: permission-driven access ignores hardcoded role names and honors edit_own_only', async () => {
+test('rbac: custom permissions grant actions without access to higher financial levels', async () => {
   const { handle } = await fixture();
   const admin = await authed(handle, 'admin');
 
@@ -713,14 +729,14 @@ test('rbac: permission-driven access ignores hardcoded role names and honors edi
   assert.deepEqual(me.body.permissions.customers, ['view', 'create', 'edit']);
   assert.deepEqual(me.body.permissions.expenses, []);
 
-  // Allowed by custom permission: create customer & edit another user's ledger entry because edit_own_only=false
+  // Custom permissions allow customer creation.
   const newCust = await call(handle, ctx('/api/customers', {
     method: 'POST', cookie: customCookie,
     body: { code: 'C-PERM-1', name: 'Perm Client' },
   }));
   assert.equal(newCust.status, 201);
 
-  // Admin creates a ledger row, custom user can edit it because edit_own_only=false
+  // Admin creates a ledger row, custom user cannot view or change it even with edit permission
   const adminLed = await call(handle, ctx('/api/ledger', {
     method: 'POST', cookie: admin, headers: { 'idempotency-key': uuid() },
     body: { date: '2026-12-06', customer_id: newCust.body.id, entry_type: 'Invoice', charge_kind: 'Monthly Billing', bill_amount: 2000, payment_amount: 0 },
@@ -730,7 +746,8 @@ test('rbac: permission-driven access ignores hardcoded role names and honors edi
     method: 'PATCH', cookie: customCookie,
     body: { version: adminLed.body.version, bill_amount: 2200 },
   }));
-  assert.equal(editOther.status, 200);
+  assert.equal(editOther.status, 403);
+  assert.equal((await call(handle, ctx(`/api/ledger/${adminLed.body.id}`, { cookie: customCookie }))).status, 403);
 
   // Blocked by missing permission: expenses & voiding
   assert.equal((await call(handle, ctx('/api/expenses', { cookie: customCookie }))).status, 403);
@@ -744,7 +761,7 @@ test('rbac: permission-driven access ignores hardcoded role names and honors edi
   assert.equal(restrict.status, 200);
   const blockedOther = await call(handle, ctx(`/api/ledger/${adminLed.body.id}`, {
     method: 'PATCH', cookie: customCookie,
-    body: { version: editOther.body.version, bill_amount: 2500 },
+    body: { version: adminLed.body.version, bill_amount: 2500 },
   }));
   assert.equal(blockedOther.status, 403);
 });
@@ -873,7 +890,13 @@ test('collection scope: employee customer assignment + collector visibility, mas
   assert.ok(aliIncome.body.every((inc) => [custA1.id, custA2.id].includes(inc.customer_id)));
 
   // 5) Company-wide reports & bulk assignment blocked for collector
-  assert.equal((await call(handle, ctx('/api/dashboard', { cookie: aliCookie }))).status, 403);
+  const scopedDash = await call(handle, ctx('/api/dashboard?month=2026-12', { cookie: aliCookie }));
+  assert.equal(scopedDash.status, 200);
+  assert.equal(scopedDash.body.customer_counts.total, 2);
+  assert.equal(scopedDash.body.received_mtd, 1000);
+  assert.equal(scopedDash.body.daily[5].income, 1000);
+  assert.equal(scopedDash.body.port_summary, undefined);
+  assert.equal(scopedDash.body.custom_sales, undefined);
   assert.equal((await call(handle, ctx('/api/pnl', { cookie: aliCookie }))).status, 403);
   assert.equal((await call(handle, ctx('/api/employees', { cookie: aliCookie }))).status, 403);
   assert.equal((await call(handle, ctx('/api/customers/assign', {
@@ -933,4 +956,136 @@ test('dashboard & options: separate GPON and EPON OLT ports track independent st
   assert.equal(ps.olt_ports_by_type.EPON['Port 1'], 1);
   assert.equal(ps.port_totals.gpon_active, gpon.active_count);
   assert.equal(ps.port_totals.epon_active, epon.active_count);
+});
+test('finance: every rank sees peers and lower entries only, across registers, reports and direct reads', async () => {
+  const { handle, db } = await fixture();
+  const roles = ['admin', 'accountant', 'cashier', 'collector', 'viewer'];
+  const admin = await authed(handle, 'admin');
+  const create = await call(handle, ctx('/api/users', { cookie: admin, method: 'POST',
+    body: { username: 'collector', role: 'collector', password: 'collector-test-123' } }));
+  assert.equal(create.status, 201);
+  const date = '2028-02-29';
+  // Synthetic peers also exercise rows from read-only accounts with prior write permission.
+  for (const role of roles) {
+    for (const table of ['income', 'expenses']) {
+      const data = table === 'income' ? { service_amount: '10.12', other_amount: '0.18' } : { amount: '11.05' };
+      await db.from(table).insertIfAbsent({
+        id: uuid(), created_by: uuid(), financial_role: role, date, payment_method: 'Cash', ...data,
+      }, { onConflict: 'id' }).select('id');
+    }
+  }
+  const ids = db.dump('expenses').filter((r) => r.date === date).map((r) => r.id);
+  for (const [rank, role] of roles.entries()) {
+    const cookie = role === 'admin' ? admin : await authed(handle, role, role === 'collector' ? 'collector-test-123' : PW[role]);
+    const get = (path) => call(handle, ctx('/api/' + path, { cookie }));
+    const dash = await get('dashboard?month=2028-02');
+    assert.equal(dash.status, 200, role);
+    assert.equal(dash.body.daily.length, 29);
+    const count = roles.length - rank;
+    const income = role === 'collector' ? 0 : count * 1030 / 100; // no assigned customers
+    const expenses = count * 1105 / 100;
+    assert.deepEqual(dash.body.daily[28], { date, income, expenses, net: Math.round((income - expenses) * 100) / 100 });
+    assert.equal(dash.body.operating_expenses, expenses);
+    assert.equal(dash.body.received_mtd, income);
+    const list = await get('expenses?from=' + date + '&to=' + date);
+    assert.deepEqual(list.body.map((r) => r.id).sort(), ids.slice(rank).sort());
+    for (const [i, id] of ids.entries()) assert.equal((await get('expenses/' + id)).status, i < rank ? 403 : 200);
+    if (role !== 'admin') {
+      const november = await get('dashboard?month=2026-11');
+      assert.equal(november.body.pending_total, 0);
+      assert.equal(november.body.billed_mtd, 0);
+      assert.equal(november.body.operating_expenses, 0);
+      assert.equal((await get('outstanding')).body.summary.total_billed, 0);
+      assert.equal((await get('customers')).body.length, role === 'collector' ? 0 : 9);
+    }
+    if (['accountant', 'viewer'].includes(role)) {
+      assert.equal((await get('employees')).body[0].monthly_salary, null);
+      assert.equal((await get('salary-liabilities')).body.total, 0);
+      assert.deepEqual((await get('reconciliation?from=2026-11-01&to=2026-11-30')).body.rows, []);
+      assert.equal((await get('pnl?from=2026-11-01&to=2026-11-30')).body.totals.profit, 0);
+      const audit = await get('audit');
+      assert.ok(!audit.body.rows.some((r) => ids.slice(0, rank).includes(r.id)));
+      for (const key of ['ledger', 'salaries', 'daily_salary_accrual', 'cashbook', 'stock', 'daily_reconciliation']) {
+        assert.deepEqual((await get(key)).body, [], role + ' ' + key);
+      }
+    }
+  }
+});
+
+test('dashboard: a pending refresh wakes on writes, edits and voids update daily net and exclude other months', { timeout: 9000 }, async () => {
+  const { handle } = await fixture();
+  const cookie = await authed(handle, 'cashier');
+  const admin = await authed(handle, 'admin');
+  const path = '/api/dashboard?month=2027-01';
+  const dashboard = async (who = cookie) => (await call(handle, ctx(path, { cookie: who }))).body;
+  const before = await dashboard();
+  const pending = call(handle, ctx(path + '&since=' + before.revision, { cookie }));
+  await new Promise((resolve) => setImmediate(resolve));
+  const key = uuid();
+  const body = { date: '2027-01-01', description: 'Transport', amount: 50.99, payment_method: 'Cash' };
+  const add = await call(handle, ctx('/api/expenses', { cookie, method: 'POST', headers: { 'idempotency-key': key }, body }));
+  assert.equal(add.status, 201);
+  const refreshed = await pending;
+  assert.equal(refreshed.body.daily[0].net, -50.99);
+  assert.ok(refreshed.body.revision > before.revision);
+  assert.equal((await call(handle, ctx('/api/expenses/' + key, { cookie, method: 'PATCH', body: { version: 1, amount: 7.01 } }))).status, 200);
+  assert.equal((await dashboard(admin)).daily[0].net, -7.01);
+  assert.equal((await call(handle, ctx('/api/expenses/' + key, { cookie: admin, method: 'DELETE' }))).status, 200);
+  assert.equal((await dashboard(admin)).daily[0].net, 0);
+  assert.equal((await dashboard()).daily[0].net, 0);
+  assert.equal((await call(handle, ctx('/api/dashboard?month=2027-13', { cookie }))).status, 400);
+});
+
+test('finance: role changes cannot expose prior work, and a waiting dashboard rechecks permission', async () => {
+  const { handle, db } = await fixture();
+  const admin = await authed(handle, 'admin');
+  const accountant = await authed(handle, 'accountant');
+  const cashier = await authed(handle, 'cashier');
+  const target = db.dump('users').find((u) => u.role === 'accountant');
+  const key = uuid();
+  const body = { date: '2027-01-02', amount: 800, description: 'Private expense', payment_method: 'Cash' };
+  const create = (cookie) => call(handle, ctx('/api/expenses', {
+    method: 'POST', cookie, headers: { 'idempotency-key': key }, body,
+  }));
+  assert.equal((await create(accountant)).status, 201);
+  const dash = await call(handle, ctx('/api/dashboard', { cookie: accountant }));
+  const pending = call(handle, ctx('/api/dashboard?since=' + dash.body.revision, { cookie: accountant }));
+  await new Promise((resolve) => setImmediate(resolve));
+  const changed = await call(handle, ctx('/api/users/' + target.id, {
+    cookie: admin, method: 'PATCH',
+    body: { version: target.version, role: 'cashier', permissions: { ...permissionsFor('cashier'), dashboard: [] } },
+  }));
+  assert.equal(changed.status, 200);
+  assert.equal((await pending).status, 403);
+  assert.equal((await create(cashier)).status, 409);
+  for (const cookie of [cashier, accountant]) {
+    assert.equal((await call(handle, ctx('/api/expenses/' + key, { cookie }))).status, 403);
+  }
+  assert.equal((await call(handle, ctx('/api/expenses/' + key, { cookie: admin }))).status, 200);
+});
+
+test('finance: a cashier can read a peer receipt, but only the creator edits it', async () => {
+  const { handle } = await fixture();
+  const admin = await authed(handle, 'admin');
+  const cashier = await authed(handle, 'cashier');
+  const user = await call(handle, ctx('/api/users', {
+    cookie: admin, method: 'POST', body: { username: 'peer', role: 'cashier', password: 'cashier-test-123' },
+  }));
+  const peer = await authed(handle, 'peer', 'cashier-test-123');
+  const key = uuid();
+  const response = await call(handle, ctx('/api/income', {
+    cookie: peer, method: 'POST', headers: { 'idempotency-key': key },
+    body: { date: '2028-03-01', income_type: 'Monthly Bill', service_amount: 123, payment_method: 'Cash' },
+  }));
+  assert.equal(response.status, 201);
+  assert.equal(response.body.created_by, user.body.user.id);
+  const item = '/api/income/' + key;
+  assert.equal((await call(handle, ctx(item, { cookie: cashier }))).status, 200);
+  const edit = (cookie) => call(handle, ctx(item, { cookie, method: 'PATCH', body: { version: 1, service_amount: 125 } }));
+  assert.equal((await edit(cashier)).status, 403);
+  assert.equal((await edit(peer)).status, 200);
+  const list = await call(handle, ctx('/api/income?from=2028-03-01', { cookie: cashier }));
+  assert.equal(list.body.length, 1);
+  assert.equal(list.body[0].service_amount, '125');
+  assert.equal((await call(handle, ctx('/api/dashboard?month=2028-02', { cookie: cashier }))).body.received_mtd, 0);
 });

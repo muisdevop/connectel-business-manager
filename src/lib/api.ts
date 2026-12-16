@@ -112,7 +112,8 @@ export const api = {
   voidRow: (resource: string, id: string) =>
     request<Row>(`/api/${resource}/${id}`, { method: "DELETE" }),
 
-  dashboard: (month?: string) => request<Dashboard>(`/api/dashboard${qs({ month })}`),
+  dashboard: (month: string, since: number | undefined, signal: AbortSignal) =>
+    request<Dashboard>(`/api/dashboard${qs({ month, since })}`, { signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]) }),
   pnl: (from: string, to: string, group: "day" | "month" | "year") =>
     request<PnlReport>(`/api/pnl${qs({ from, to, group })}`),
   outstanding: () => request<OutstandingReport>("/api/outstanding"),

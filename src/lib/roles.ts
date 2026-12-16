@@ -12,10 +12,10 @@ export const ROLE_LABELS: Record<Role, string> = {
 export const ROLE_DESCRIPTIONS: Record<Role, string> = {
   admin: "Full module access preset, including user & permission administration.",
   accountant: "Create/edit registers, customers, employees & day closing; view reports.",
-  cashier: "Create/edit own Income, Expenses, Ledger & Day Closing entries; view customers.",
-  collector: "Collection-only scope: view assigned customers (masked phone, limited fields) & log payments.",
-  viewer: "Read-only preset across business modules.",
-  custom: "Granular module and action permissions configured specifically for this account.",
+  cashier: "View cashier and lower-level entries. Create and edit own income, expenses, ledger and closing entries.",
+  collector: "View assigned collections and eligible expenses. View assigned customers with masked phones and record their payments.",
+  viewer: "Read-only access. Financial entries are limited to viewer level.",
+  custom: "Custom module access. Financial entries are limited to this account.",
 };
 
 export const MODULE_LABELS: { module: Module; label: string; group: string }[] = [

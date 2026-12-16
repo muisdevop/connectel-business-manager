@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import {
   ArrowDownRight, ArrowUpRight, Banknote, ChevronLeft, ChevronRight, Coins,
   Contact, Cpu, Network, Receipt, Router, TrendingUp, Users, Wallet,
 } from "lucide-react";
 import { useAuth } from "@/auth/AuthContext";
-import { api, messageFor } from "@/lib/api";
+import { DailyReport } from "@/components/DailyReport";
+import { useLiveDashboard } from "@/lib/useLiveDashboard";
 import { currentMonth, formatDate, formatMonth, money, shiftMonth, todayISO } from "@/lib/format";
-import type { Dashboard as DashboardData } from "@/lib/types";
 import { PageHeader } from "@/components/PageHeader";
 import { KpiCard } from "@/components/KpiCard";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -27,26 +27,10 @@ function dueBadge(dueDate: string | null) {
 
 export function Dashboard() {
   const { can, user } = useAuth();
-  const allowed = can("dashboard", "view") && !user?.assigned_customers_only;
+  const allowed = can("dashboard", "view");
   const [month, setMonth] = useState(currentMonth());
-  const [data, setData] = useState<DashboardData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    if (!allowed) return;
-    setLoading(true);
-    setError(null);
-    try {
-      setData(await api.dashboard(month));
-    } catch (err) {
-      setError(messageFor(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [month, allowed]);
-
-  useEffect(() => { void load(); }, [load]);
+  const { data, loading, error, retry } = useLiveDashboard(month, allowed);
+  const detailed = data && !data.limited;
 
   if (!allowed) return <Forbidden section="Dashboard" />;
 
@@ -83,7 +67,7 @@ export function Dashboard() {
       <PageHeader
         title="Dashboard"
         badge={formatMonth(month)}
-        description="ConnecTEL ISP billing, receivings, date-by-date pendings & monthly recovery overview."
+        description={user?.assigned_customers_only ? "Live updates for assigned customers and permitted financial entries." : user?.role === "custom" ? "Live updates for your financial entries." : "Live updates for financial entries at your role level and below."}
         actions={
           <div className="flex items-center gap-1.5 rounded-lg border bg-card p-1 shadow-2xs">
             <Button variant="ghost" size="icon-sm" onClick={() => setMonth((m) => shiftMonth(m, -1))} aria-label="Previous month">
@@ -106,9 +90,10 @@ export function Dashboard() {
       />
 
       {error ? (
-        <Card><ErrorState message={error} onRetry={() => void load()} /></Card>
+        <Card><ErrorState message={error} onRetry={retry} /></Card>
       ) : (
         <>
+          {data?.daily && <DailyReport days={data.daily} month={month} />}
           <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
             <KpiCard
               label="Total Received (MTD)"
@@ -157,6 +142,7 @@ export function Dashboard() {
               loading={loading}
               hint={receivedTotal > 0 ? `${100 - cashPct}% via account / bank` : "Bank / account transfers"}
             />
+            {detailed && <>
             <KpiCard
               label="Migration Impact"
               value={`${migrationImpact > 0 ? "+" : ""}${money(migrationImpact)}`}
@@ -173,8 +159,10 @@ export function Dashboard() {
               loading={loading}
               hint={`${customSales.length} customer(s) sold above package price`}
             />
+            </>}
           </div>
 
+          {detailed && <>
           {/* Network Infrastructure: Service Ports & Separate GPON / EPON OLT Port Stats */}
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -381,9 +369,10 @@ export function Dashboard() {
             </div>
           </div>
 
+          </>}
           {/* Primary Operational Panels */}
           <div className="grid gap-5 lg:grid-cols-12">
-            <Card className="gap-0 overflow-hidden py-0 lg:col-span-7">
+            <Card className={detailed ? "gap-0 overflow-hidden py-0 lg:col-span-7" : "gap-0 overflow-hidden py-0 lg:col-span-12"}>
               <CardHeader className="flex flex-row items-start justify-between gap-2 border-b bg-muted/35 py-3.5">
                 <div>
                   <CardTitle className="text-base">Pendings (Date by Date)</CardTitle>
@@ -430,7 +419,7 @@ export function Dashboard() {
               </CardContent>
             </Card>
 
-            <Card className="gap-0 overflow-hidden py-0 lg:col-span-5">
+            {detailed && <Card className="gap-0 overflow-hidden py-0 lg:col-span-5">
               <CardHeader className="flex flex-row items-start justify-between gap-2 border-b bg-muted/35 py-3.5">
                 <div>
                   <CardTitle className="text-base">Package Migrations — {formatMonth(month)}</CardTitle>
@@ -483,9 +472,10 @@ export function Dashboard() {
                   </>
                 )}
               </CardContent>
-            </Card>
+            </Card>}
           </div>
 
+          {detailed && <>
           {/* Secondary Analytics Row */}
           <div className="grid gap-5 lg:grid-cols-2">
             <Card className="gap-0 overflow-hidden py-0">
@@ -580,6 +570,7 @@ export function Dashboard() {
               </CardContent>
             </Card>
           </div>
+          </>}
         </>
       )}
     </div>

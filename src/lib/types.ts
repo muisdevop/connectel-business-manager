@@ -146,7 +146,17 @@ export interface PortTotals {
   epon_agreed_bill: number;
 }
 
+export interface DailyCashFlow {
+  date: string;
+  income: number;
+  expenses: number;
+  net: number;
+}
+
 export interface Dashboard {
+  revision: number;
+  daily?: DailyCashFlow[];
+  limited?: boolean;
   month: string;
   service_income: number;
   other_income: number;
@@ -158,17 +168,17 @@ export interface Dashboard {
   billed_mtd: number;
   collected_mtd: number;
   operating_expenses: number;
-  salaries_paid: number;
-  monthly_pnl: number;
+  salaries_paid?: number;
+  monthly_pnl?: number;
   customer_outstanding: number;
-  migration_impact: number;
-  migration_count: number;
+  migration_impact?: number;
+  migration_count?: number;
   migration_upgrade_count?: number;
   migration_upgrade_impact?: number;
   migration_downgrade_count?: number;
   migration_downgrade_impact?: number;
-  migrations: MigrationRow[];
-  custom_sale_uplift: number;
+  migrations?: MigrationRow[];
+  custom_sale_uplift?: number;
   custom_sales?: CustomSaleRow[];
   customer_counts?: {
     total: number;
@@ -189,8 +199,8 @@ export interface Dashboard {
     port_totals?: PortTotals;
   };
   pendings_by_due: PendingDueGroup[];
-  stock_below_reorder: number;
-  salary_outstanding: number;
+  stock_below_reorder?: number;
+  salary_outstanding?: number;
 }
 
 export interface PnlTotals {

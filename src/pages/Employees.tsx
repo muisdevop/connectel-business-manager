@@ -285,18 +285,18 @@ export function Employees() {
                                     <CheckSquare /> Assign customers ({assignedCount})
                                   </DropdownMenuItem>
                                 ) : null}
-                                {canEdit ? (
+                                {canEdit && row.monthly_salary !== null ? (
                                   <DropdownMenuItem onClick={() => { setEditing(row); setDialogMode("edit"); setDialogOpen(true); }}>
                                     <Pencil /> Edit employee
                                   </DropdownMenuItem>
                                 ) : null}
-                                {canEdit ? (
+                                {canEdit && row.monthly_salary !== null ? (
                                   <DropdownMenuItem onClick={() => void toggleActive(row)}>
                                     {isAct ? <UserX /> : <UserCheck />}
                                     {isAct ? "Mark Inactive" : "Mark Active"}
                                   </DropdownMenuItem>
                                 ) : null}
-                                {canDelete ? (
+                                {canDelete && row.monthly_salary !== null ? (
                                   <>
                                     <DropdownMenuSeparator />
                                     <DropdownMenuItem variant="destructive" onClick={() => setVoidTarget(row)}>

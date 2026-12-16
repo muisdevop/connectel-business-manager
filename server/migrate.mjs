@@ -7,6 +7,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { createPool, createPostgresDb } from './db-postgres.mjs';
+import { FINANCIAL_TABLES, permissionsFor, ROLES } from '../functions/rbac.mjs';
 import { seedAll } from '../functions/seed.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -113,6 +114,35 @@ async function main() {
     ];
     for (const sql of alters) {
       await pool.query(sql);
+    }
+    // For pre-hierarchy entries use the higher of the creator and last editor.
+    // Unknown identities remain admin-only. Never recalculate an existing label.
+    for (const table of [...FINANCIAL_TABLES, 'employees']) {
+      await pool.query(`ALTER TABLE app.${table} ADD COLUMN IF NOT EXISTS financial_role text`);
+      await pool.query(`
+        UPDATE app.${table} AS r SET financial_role = COALESCE((
+          SELECT CASE WHEN creator.role = editor.role THEN creator.role
+            WHEN creator.role = ANY($1::text[]) AND editor.role = ANY($1::text[])
+              THEN ($1::text[])[LEAST(array_position($1, creator.role), array_position($1, editor.role))]
+            ELSE 'admin' END
+          FROM app.users creator, app.users editor
+          WHERE creator.id = r.created_by AND editor.id = r.updated_by
+        ), 'admin') WHERE r.financial_role IS NULL`, [ROLES]);
+    }
+    // Presets were copied into user rows. Only upgrade unchanged snapshots
+    // once, so later permission changes (including dashboard opt-outs) stick.
+    for (const role of ['cashier', 'collector']) {
+      const previous = permissionsFor(role);
+      previous.dashboard = [];
+      if (role === 'collector') previous.expenses = [];
+      await pool.query(`
+        WITH first_run AS (
+          INSERT INTO app.app_settings (key, value, updated_at, version)
+          VALUES ($1, 'true'::jsonb, NOW(), 1) ON CONFLICT (key) DO NOTHING RETURNING key
+        )
+        UPDATE app.users SET permissions = $2::jsonb, version = version + 1, updated_at = NOW()
+        WHERE role = $3 AND permissions = $4::jsonb AND EXISTS (SELECT 1 FROM first_run)
+      `, [`live_dashboard_${role}_v1`, permissionsFor(role), role, previous]);
     }
     console.log('[migrate] column upgrades applied');
 

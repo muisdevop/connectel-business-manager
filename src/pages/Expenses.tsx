@@ -37,6 +37,7 @@ export function Expenses() {
   const [rows, setRows] = useState<Row[]>([]);
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
+  const [mine, setMine] = useState(false);
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("ALL");
   const [methodFilter, setMethodFilter] = useState("ALL");
@@ -81,6 +82,7 @@ export function Expenses() {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return rows.filter((r) => {
+      if (mine && r.created_by !== user?.id) return false;
       if (categoryFilter !== "ALL" && String(r.category ?? "") !== categoryFilter) return false;
       if (methodFilter === "CASH" && r.payment_method !== "Cash") return false;
       if (methodFilter === "BANK" && r.payment_method === "Cash") return false;
@@ -88,7 +90,7 @@ export function Expenses() {
       return [r.description, r.category, r.voucher_ref, r.payment_method, r.approved_by, r.notes]
         .some((v) => String(v ?? "").toLowerCase().includes(q));
     });
-  }, [rows, search, categoryFilter, methodFilter]);
+  }, [rows, mine, user?.id, search, categoryFilter, methodFilter]);
 
   const stats = useMemo(() => {
     const active = filtered.filter((r) => !r.voided);
@@ -207,6 +209,7 @@ export function Expenses() {
             />
           </div>
 
+          <Button size="sm" variant={mine ? "secondary" : "outline"} aria-pressed={mine} onClick={() => setMine(!mine)}>My entries</Button>
           <Select value={categoryFilter} onValueChange={setCategoryFilter}>
             <SelectTrigger size="sm" className="w-[155px]">
               <SelectValue placeholder="Category" />

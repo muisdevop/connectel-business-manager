@@ -10,9 +10,13 @@ export const inRange = (date, from, to) => typeof date === 'string' && date >= f
 
 // ---- Customer outstanding (Customer Ledger -> Outstanding Summary) ----
 export function customerBalances(ledgerRows, customers) {
-  const ledger = active(ledgerRows);
+  const byCustomer = new Map();
+  for (const row of active(ledgerRows)) {
+    if (!byCustomer.has(row.customer_id)) byCustomer.set(row.customer_id, []);
+    byCustomer.get(row.customer_id).push(row);
+  }
   return active(customers).map((c) => {
-    const rows = ledger.filter((r) => r.customer_id === c.id);
+    const rows = byCustomer.get(c.id) ?? [];
     const bills = sum(rows, 'bill_amount');
     const payments = sum(rows, 'payment_amount');
     const wire_charges = sum(rows, 'wire_charge');
@@ -220,6 +224,22 @@ export function groupedPnl(data, from, to, group) {
   return [...buckets.entries()].map(([period, days]) => ({
     period, ...pnlForRange(data, days[0], days[days.length - 1]),
   }));
+}
+
+// Income already includes ledger receipts. Salary payments are a separate register.
+export function dailyCashFlow(income, expenses, month) {
+  const days = new Map(eachDay(`${month}-01`, monthEnd(month)).map((date) =>
+    [date, { date, income: 0, expenses: 0, net: 0 }]));
+  for (const row of active(income)) {
+    const day = days.get(row.date);
+    if (day) day.income = round2(day.income + num(row.service_amount) + num(row.other_amount));
+  }
+  for (const row of active(expenses)) {
+    const day = days.get(row.date);
+    if (day) day.expenses = round2(day.expenses + num(row.amount));
+  }
+  for (const day of days.values()) day.net = round2(day.income - day.expenses);
+  return [...days.values()];
 }
 
 // ---- Dashboard KPIs for a reporting month ('YYYY-MM') ----

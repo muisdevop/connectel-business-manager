@@ -432,7 +432,7 @@ export function refLabel(row: Record<string, unknown>): string {
 }
 
 const REPORT_MODULES_BLOCKED_WHEN_SCOPED: Module[] = [
-  "dashboard", "reconciliation", "pnl", "salary_liabilities", "audit", "stock",
+  "reconciliation", "pnl", "salary_liabilities", "audit", "stock",
 ];
 
 // First active nav route the role is allowed to view. Drives post-login landing and

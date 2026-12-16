@@ -15,7 +15,7 @@ import { sha256Hex } from './sessions.mjs';
 import { hashPassword } from './passwords.mjs';
 import { RESOURCES, validateFields, serializeFields } from './domain.mjs';
 import {
-  isRole, permissionsFor, resolveAssignedOnly, resolveEditOwnOnly,
+  FINANCIAL_TABLES, isRole, permissionsFor, resolveAssignedOnly, resolveEditOwnOnly,
   resolveLimitedVisibility, resolveMaskPhone,
 } from './rbac.mjs';
 
@@ -99,6 +99,7 @@ async function insertBusinessRow(db, resource, raw, actorId, idKey, now) {
     created_by: actorId, updated_by: actorId, created_at: now, updated_at: now,
     version: 1, voided: false, voided_by: null, voided_at: null, fingerprint,
   };
+  if (FINANCIAL_TABLES.includes(spec.table) || resource === 'employees') row.financial_role = 'admin';
   if (spec.byField) row[spec.byField] = typeof raw[spec.byField] === 'string' ? raw[spec.byField].trim().slice(0, 160) : '';
   const conflictCol = spec.uniqueField ?? 'id';
   const inserted = rows(await db.from(spec.table).insertIfAbsent(row, { onConflict: conflictCol }).select('id'));

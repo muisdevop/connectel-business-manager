@@ -58,6 +58,7 @@ export function Income() {
   const [error, setError] = useState<string | null>(null);
 
   const [tab, setTab] = useState("receivings");
+  const [mine, setMine] = useState(false);
   const [search, setSearch] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
@@ -95,6 +96,7 @@ export function Income() {
   const visibleReceivings = useMemo(() => {
     const q = search.trim().toLowerCase();
     return rows.filter((r) => {
+      if (mine && r.created_by !== user?.id) return false;
       if (methodFilter !== ALL && String(r.payment_method ?? "") !== methodFilter) return false;
       if (!q) return true;
       const text = [
@@ -102,7 +104,7 @@ export function Income() {
       ].map((v) => String(v ?? "")).join(" ").toLowerCase();
       return text.includes(q);
     });
-  }, [rows, methodFilter, search]);
+  }, [rows, mine, user?.id, methodFilter, search]);
 
   const receivingStats = useMemo(() => {
     const active = visibleReceivings.filter((r) => !r.voided);
@@ -199,8 +201,8 @@ export function Income() {
     <div className="space-y-5">
       <PageHeader
         title="Income &amp; Pendings"
-        badge="Auto-synced"
-        description="Auto-synced collections from Customer Ledger alongside all-across customer pendings date by date."
+        badge={mine && tab === "receivings" ? "My entries" : undefined}
+        description={canCreate ? "Add income directly or record a customer payment to update both income and the ledger." : "Receipts and outstanding balances within your access."}
         actions={
           <>
             <Button variant="outline" size="icon" onClick={() => void load()} aria-label="Refresh" title="Refresh">
@@ -208,7 +210,7 @@ export function Income() {
             </Button>
             {canCreate ? (
               <Button variant="outline" onClick={openManualCreate}>
-                <Plus /> Other income
+                <Plus /> Add Income
               </Button>
             ) : null}
             {canLedgerCreate ? (
@@ -246,7 +248,7 @@ export function Income() {
           hint="Bank / account transfers"
         />
         <KpiCard
-          label="Total Pending (All)"
+          label="Total Pending"
           value={money(pendingTotal)}
           icon={Receipt}
           tone={pendingTotal > 0 ? "warning" : "positive"}
@@ -295,6 +297,7 @@ export function Income() {
               </SelectContent>
             </Select>
             <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" variant={mine ? "secondary" : "outline"} aria-pressed={mine} onClick={() => setMine(!mine)}>My entries</Button>
               <DateRangeFilter from={from} to={to} onChange={(f, t) => { setFrom(f); setTo(t); }} />
               {canDelete ? (
                 <Button

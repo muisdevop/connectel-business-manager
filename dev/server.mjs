@@ -38,7 +38,10 @@ const server = createServer(async (incoming, outgoing) => {
       chunks.push(chunk);
     }
     const hasBody = !['GET', 'HEAD'].includes(incoming.method);
+    const abort = new AbortController();
+    outgoing.once('close', () => abort.abort());
     const request = new Request(url, {
+      signal: abort.signal,
       method: incoming.method,
       headers: incoming.headers,
       ...(hasBody ? { body: Buffer.concat(chunks) } : {}),

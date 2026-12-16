@@ -465,7 +465,6 @@ function UserDialog({
       }
       return { ...prev, [mod]: ACTIONS.filter((a) => curr.has(a)) };
     });
-    if (!self) setRole("custom");
   }
 
   function setModuleLevel(mod: Module, level: "none" | "view" | "edit" | "all") {
@@ -473,7 +472,6 @@ function UserDialog({
     const nextActs: Action[] =
       level === "none" ? [] : level === "view" ? ["view"] : level === "edit" ? ["view", "create", "edit"] : [...ACTIONS];
     setPerms((prev) => ({ ...prev, [mod]: nextActs }));
-    if (!self) setRole("custom");
   }
 
   async function handleSubmit(event: FormEvent) {
@@ -557,7 +555,7 @@ function UserDialog({
         <DialogHeader>
           <DialogTitle>{mode === "create" ? "Add user & configure permissions" : `Edit ${target?.username ?? "user"}`}</DialogTitle>
           <DialogDescription>
-            Pick a preset to pre-fill defaults or customize exact module permissions individually.
+            Select a role to set financial visibility and load its defaults. Adjusting individual permissions keeps that role.
           </DialogDescription>
         </DialogHeader>
 
@@ -582,14 +580,14 @@ function UserDialog({
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="u-role">Permission Preset / Label</Label>
+              <Label htmlFor="u-role">Financial role and permission preset</Label>
               <Select value={role} onValueChange={applyPreset} disabled={self}>
                 <SelectTrigger id="u-role" className="w-full" aria-invalid={Boolean(errors.role)}><SelectValue /></SelectTrigger>
                 <SelectContent>
                   {roles.map((r) => <SelectItem key={r} value={r}>{roleLabel(r)}</SelectItem>)}
                 </SelectContent>
               </Select>
-              {self ? <p className="text-xs text-muted-foreground">Cannot change your own label.</p> : null}
+              {self ? <p className="text-xs text-muted-foreground">Cannot change your own role.</p> : null}
             </div>
 
             <div className="space-y-1.5">
@@ -640,7 +638,7 @@ function UserDialog({
                 />
                 <div>
                   <p className="font-medium">Assigned customers only</p>
-                  <p className="text-xs text-muted-foreground">Shows only customers assigned to the linked Employee and blocks company reports.</p>
+                  <p className="text-xs text-muted-foreground">Limits customers and the ledger to the linked employee. Financial reports also respect the role hierarchy.</p>
                 </div>
               </label>
 

@@ -57,7 +57,7 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
       {NAV.map((group) => {
         const items = group.items.filter((item) => {
           if (!can(item.module, "view")) return false;
-          if (scoped && ["dashboard", "reconciliation", "pnl", "salary_liabilities", "audit", "stock"].includes(item.module)) {
+          if (scoped && ["reconciliation", "pnl", "salary_liabilities", "audit", "stock"].includes(item.module)) {
             return false;
           }
           return true;

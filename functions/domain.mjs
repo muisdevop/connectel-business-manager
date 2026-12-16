@@ -28,7 +28,7 @@ export const SALARY_KINDS = ['Monthly Salary', 'Advance'];
 const isUuid = (v) => typeof v === 'string'
   && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
 const isDate = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)
-  && !Number.isNaN(Date.parse(`${v}T00:00:00Z`));
+  && !Number.isNaN(Date.parse(v)) && new Date(v).toISOString().slice(0, 10) === v;
 
 function fail(field) {
   const err = new AppError('invalid_input', 400);

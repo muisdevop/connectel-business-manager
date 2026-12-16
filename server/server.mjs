@@ -95,7 +95,10 @@ async function serveApi(req, res) {
     chunks.push(chunk);
   }
   const hasBody = !['GET', 'HEAD'].includes(req.method);
+  const abort = new AbortController();
+  res.once('close', () => abort.abort());
   const request = new Request(url, {
+    signal: abort.signal,
     method: req.method,
     headers: req.headers,
     ...(hasBody ? { body: Buffer.concat(chunks) } : {}),

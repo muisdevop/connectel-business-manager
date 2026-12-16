@@ -28,12 +28,12 @@ const MATRIX = {
     salary_liabilities: EDIT, pnl: VIEW, reconciliation: EDIT, users: [], audit: VIEW,
   },
   cashier: {
-    dashboard: [], income: EDIT, expenses: EDIT, cashbook: EDIT, ledger: EDIT,
+    dashboard: VIEW, income: EDIT, expenses: EDIT, cashbook: EDIT, ledger: EDIT,
     customers: VIEW, salaries: [], stock: [], items: [], employees: [],
     salary_liabilities: [], pnl: [], reconciliation: EDIT, users: [], audit: [],
   },
   collector: {
-    dashboard: [], income: VIEW, expenses: [], cashbook: [], ledger: EDIT,
+    dashboard: VIEW, income: VIEW, expenses: VIEW, cashbook: [], ledger: EDIT,
     customers: VIEW, salaries: [], stock: [], items: [], employees: [],
     salary_liabilities: [], pnl: [], reconciliation: [], users: [], audit: [],
   },
@@ -162,6 +162,24 @@ export function redactLedgerRow(user, row) {
     only_shifting: false,
     notes: '',
   };
+}
+
+// ROLES is ordered from highest to lowest. Record the writer's level on
+// financial rows so demoting an account cannot publish its previous entries.
+export const FINANCIAL_TABLES = [
+  'income', 'expenses', 'cashbook', 'customer_ledger', 'salary_payments',
+  'stock_transactions', 'salary_liabilities', 'daily_salary_accrual', 'daily_reconciliation',
+];
+
+export function canSeeFinance(user, row) {
+  if (user.role === 'admin') return true;
+  if (user.role === 'custom') return row.financial_role === 'custom' && row.created_by === user.id;
+  const rank = ROLES.indexOf(user.role);
+  return rank >= 0 && ROLES.indexOf(row.financial_role) >= rank;
+}
+
+export function visibleRow(user, table, row) {
+  return !FINANCIAL_TABLES.includes(table) || canSeeFinance(user, row);
 }
 
 export function redactIncomeRow(user, row) {

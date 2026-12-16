@@ -106,6 +106,7 @@ CREATE TABLE app.items (
 );
 
 CREATE TABLE app.employees (
+  financial_role text,
   id uuid PRIMARY KEY,
   code text NOT NULL UNIQUE,
   name text NOT NULL,
@@ -128,6 +129,7 @@ CREATE TABLE app.employees (
 
 -- ---- Registers ----
 CREATE TABLE app.income (
+  financial_role text,
   id uuid PRIMARY KEY,
   date text NOT NULL,
   receipt_ref text NOT NULL,
@@ -154,6 +156,7 @@ CREATE INDEX income_date_idx ON app.income (date);
 CREATE INDEX income_ledger_entry_idx ON app.income (ledger_entry_id);
 
 CREATE TABLE app.expenses (
+  financial_role text,
   id uuid PRIMARY KEY,
   date text NOT NULL,
   voucher_ref text NOT NULL,
@@ -176,6 +179,7 @@ CREATE TABLE app.expenses (
 CREATE INDEX expenses_date_idx ON app.expenses (date);
 
 CREATE TABLE app.cashbook (
+  financial_role text,
   id uuid PRIMARY KEY,
   date text NOT NULL,
   opening_balance text NOT NULL,
@@ -198,6 +202,7 @@ CREATE TABLE app.cashbook (
 CREATE INDEX cashbook_date_idx ON app.cashbook (date);
 
 CREATE TABLE app.customer_ledger (
+  financial_role text,
   id uuid PRIMARY KEY,
   date text NOT NULL,
   customer_id uuid NOT NULL,
@@ -233,6 +238,7 @@ CREATE INDEX customer_ledger_customer_idx ON app.customer_ledger (customer_id);
 CREATE INDEX customer_ledger_date_idx ON app.customer_ledger (date);
 
 CREATE TABLE app.salary_payments (
+  financial_role text,
   id uuid PRIMARY KEY,
   payment_date text NOT NULL,
   employee_id uuid,
@@ -256,6 +262,7 @@ CREATE TABLE app.salary_payments (
 CREATE INDEX salary_payments_date_idx ON app.salary_payments (payment_date);
 
 CREATE TABLE app.stock_transactions (
+  financial_role text,
   id uuid PRIMARY KEY,
   date text NOT NULL,
   item_id uuid,
@@ -282,6 +289,7 @@ CREATE INDEX stock_transactions_item_idx ON app.stock_transactions (item_id);
 CREATE INDEX stock_transactions_date_idx ON app.stock_transactions (date);
 
 CREATE TABLE app.salary_liabilities (
+  financial_role text,
   id uuid PRIMARY KEY,
   month text NOT NULL,
   employee_id uuid NOT NULL,
@@ -304,6 +312,7 @@ CREATE INDEX salary_liabilities_employee_idx ON app.salary_liabilities (employee
 
 -- ---- Daily manual inputs (single row per date) ----
 CREATE TABLE app.daily_salary_accrual (
+  financial_role text,
   id uuid PRIMARY KEY,
   date text NOT NULL UNIQUE,
   salary_expense text NOT NULL,
@@ -320,6 +329,7 @@ CREATE TABLE app.daily_salary_accrual (
 );
 
 CREATE TABLE app.daily_reconciliation (
+  financial_role text,
   id uuid PRIMARY KEY,
   date text NOT NULL UNIQUE,
   opening_cash text NOT NULL,

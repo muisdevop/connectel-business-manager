@@ -314,7 +314,35 @@ const REPORTS = {
   '/api/audit': auditReport,
 };
 
-async function route(db, request, origin, enforceOrigin) {
+// A dashboard request can wait for the next committed write on this instance.
+// Bound the wait so other workers' writes and out-of-band changes also show up.
+function dashboardChanges() {
+  let revision = 0;
+  const waiting = new Set();
+  return {
+    get revision() { return revision; },
+    notify() {
+      revision++;
+      for (const finish of waiting) finish();
+    },
+    wait(signal) {
+      return new Promise((resolve) => {
+        function finish() {
+          clearTimeout(timer);
+          waiting.delete(finish);
+          signal.removeEventListener('abort', finish);
+          resolve();
+        }
+        const timer = setTimeout(finish, 12000);
+        waiting.add(finish);
+        signal.addEventListener('abort', finish, { once: true });
+        if (signal.aborted) finish();
+      });
+    },
+  };
+}
+
+async function route(db, request, origin, enforceOrigin, changes) {
   if (enforceOrigin) requireTrustedOrigin(request, origin);
   const path = applicationPath(request);
   const method = request.method;
@@ -340,7 +368,15 @@ async function route(db, request, origin, enforceOrigin) {
   // Everything below requires a valid application session.
   const session = await requireSession(db, request);
   const user = await loadUser(db, session.userId);
-  const ctx = { db, user, request, url, path };
+  if (path === '/api/dashboard' && method === 'GET' && can(user, 'dashboard', 'view')
+      && url.searchParams.get('since') === String(changes.revision)) {
+    await changes.wait(request.signal);
+    if (request.signal.aborted) return new Response(null, { status: 204 });
+    // The session, role or assignment may have changed during the wait.
+    const current = await requireSession(db, request);
+    return dashboardReport({ db, user: await loadUser(db, current.userId), url, revision: changes.revision });
+  }
+  const ctx = { db, user, request, url, path, revision: changes.revision };
 
   if (path === '/api/me') {
     if (method === 'GET') return json({ user, permissions: user.permissions });
@@ -391,9 +427,12 @@ async function route(db, request, origin, enforceOrigin) {
 // Dependency injection is for local tests; ctx is used only for its request.
 // enforceOrigin=false is for loopback HTTP dev only; tests and production enforce it.
 export function createApplication({ db, origin, enforceOrigin = true }) {
+  const changes = dashboardChanges();
   return async function handle(ctx) {
     try {
-      return await route(db, ctx.request, typeof origin === 'function' ? origin() : origin, enforceOrigin);
+      const response = await route(db, ctx.request, typeof origin === 'function' ? origin() : origin, enforceOrigin, changes);
+      if (response.ok && ctx.request.method !== 'GET') changes.notify();
+      return response;
     } catch (error) {
       if (error instanceof SessionRequired) return unauthorized(error.state);
       if (error instanceof AppError) return appErrorResponse(error);

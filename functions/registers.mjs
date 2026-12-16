@@ -7,12 +7,11 @@ import {
   RESOURCES, validateFields, serializeFields, deserializeFields, incomeTypeForCharge,
 } from './domain.mjs';
 import {
-  can, canEditRow, redactCustomerRow, redactIncomeRow, redactLedgerRow, resolveAssignedOnly,
+  can, canEditRow, redactCustomerRow, redactIncomeRow, redactLedgerRow, resolveAssignedOnly, canSeeFinance, FINANCIAL_TABLES, visibleRow,
 } from './rbac.mjs';
 import { inRange } from './calc.mjs';
 import { sha256Hex } from './sessions.mjs';
 
-const FETCH_LIMIT = 5000;
 const isUuid = (v) => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
 const isDate = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
 
@@ -25,14 +24,14 @@ function dateFieldOf(spec) {
 
 // Public shape: everything except the internal idempotency fingerprint.
 function present(row) {
-  const { fingerprint, ...rest } = row;
+  const { fingerprint, financial_role, ...rest } = row;
   return rest;
 }
 
 async function allowedCustomerSet(db, user) {
   if (!resolveAssignedOnly(user)) return null;
   if (!user.employee_id) return new Set();
-  const customers = rows(await db.from('customers').select('id,assigned_employee_id,voided').limit(FETCH_LIMIT));
+  const customers = rows(await db.from('customers').select('id,assigned_employee_id,voided'));
   return new Set(
     customers.filter((c) => !c.voided && c.assigned_employee_id === user.employee_id).map((c) => c.id),
   );
@@ -48,11 +47,20 @@ function isRowAllowedForScopedUser(resource, row, allowed, user) {
   return true;
 }
 
+function canReadRow(resource, row, allowed, user) {
+  return visibleRow(user, RESOURCES[resource].table, row) && isRowAllowedForScopedUser(resource, row, allowed, user);
+}
+
+function writerLevel(table, user) {
+  return FINANCIAL_TABLES.includes(table) || table === 'employees' ? { financial_role: user.role } : {};
+}
+
 function applyVisibility(user, resource, row) {
   const clean = present(row);
   if (resource === 'customers') return redactCustomerRow(user, clean);
   if (resource === 'ledger') return redactLedgerRow(user, clean);
   if (resource === 'income') return redactIncomeRow(user, clean);
+  if (resource === 'employees' && !canSeeFinance(user, row)) return { ...clean, monthly_salary: null };
   return clean;
 }
 
@@ -67,7 +75,7 @@ async function verifyEmployeeIfPresent(db, employeeId) {
 }
 
 async function fetchAll(db, table) {
-  return rows(await db.from(table).select('*').limit(FETCH_LIMIT));
+  return rows(await db.from(table).select('*'));
 }
 
 async function loadRow(db, table, id) {
@@ -76,8 +84,7 @@ async function loadRow(db, table, id) {
 }
 
 async function findIncomeByLedger(db, ledgerId) {
-  const all = rows(await db.from('income').select('*').limit(FETCH_LIMIT));
-  return all.find((r) => r.ledger_entry_id === ledgerId) ?? null;
+  return rows(await db.from('income').select('*').eq('ledger_entry_id', ledgerId).limit(1))[0] ?? null;
 }
 
 // When a ledger row carries a payment (> 0), mirror it into Income so collections/pendings stay in sync.
@@ -90,7 +97,7 @@ async function syncIncomeFromLedger(db, user, ledgerRow) {
   if (ledgerRow.voided || amount <= 0) {
     if (existing && !existing.voided) {
       await db.from('income').update({
-        voided: true, voided_by: user.id, voided_at: now,
+        financial_role: user.role, voided: true, voided_by: user.id, voided_at: now,
         version: existing.version + 1, updated_by: user.id, updated_at: now,
       }).eq('id', existing.id).eq('version', existing.version).select('id');
     }
@@ -136,7 +143,7 @@ async function syncIncomeFromLedger(db, user, ledgerRow) {
 
   if (existing) {
     await db.from('income').update({
-      ...serialized, received_by: receivedBy, fingerprint,
+      ...serialized, financial_role: user.role, received_by: receivedBy, fingerprint,
       voided: false, voided_by: null, voided_at: null,
       version: existing.version + 1, updated_by: user.id, updated_at: now,
     }).eq('id', existing.id).eq('version', existing.version).select('id');
@@ -145,7 +152,7 @@ async function syncIncomeFromLedger(db, user, ledgerRow) {
 
   const id = crypto.randomUUID();
   await db.from('income').insertIfAbsent({
-    id, ...serialized, received_by: receivedBy,
+    id, ...serialized, financial_role: user.role, received_by: receivedBy,
     created_by: user.id, updated_by: user.id, created_at: now, updated_at: now,
     version: 1, voided: false, voided_by: null, voided_at: null, fingerprint,
   }, { onConflict: 'id' }).select('id');
@@ -162,13 +169,13 @@ async function list(ctx, resource) {
   const [all, allowed] = await Promise.all([fetchAll(db, spec.table), allowedCustomerSet(db, user)]);
   const includeVoided = url.searchParams.get('include_voided') === 'true' && can(user, spec.module, 'delete');
   let out = all.filter((r) => (includeVoided ? true : !r.voided));
-  if (allowed) out = out.filter((r) => isRowAllowedForScopedUser(resource, r, allowed, user));
+  out = out.filter((r) => canReadRow(resource, r, allowed, user));
   const df = dateFieldOf(spec);
   const from = url.searchParams.get('from');
   const to = url.searchParams.get('to');
   if (from !== null && !isDate(from)) throw new AppError('invalid_input', 400);
   if (to !== null && !isDate(to)) throw new AppError('invalid_input', 400);
-  if (df && from && to) out = out.filter((r) => inRange(r[df], from, to));
+  if (df && (from || to)) out = out.filter((r) => inRange(r[df], from || '0000-01-01', to || '9999-12-31'));
   if (df) out.sort((a, b) => String(b[df] ?? '').localeCompare(String(a[df] ?? '')) || String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')));
   else out.sort((a, b) => String(a.code ?? a.name ?? '').localeCompare(String(b.code ?? b.name ?? '')));
   return json(out.map((r) => applyVisibility(user, resource, r)));
@@ -181,7 +188,7 @@ async function getOne(ctx, resource, id) {
   if (!isUuid(id)) throw new AppError('not_found', 404);
   const [row, allowed] = await Promise.all([loadRow(db, spec.table, id), allowedCustomerSet(db, user)]);
   if (!row) throw new AppError('not_found', 404);
-  if (allowed && !isRowAllowedForScopedUser(resource, row, allowed, user)) throw new AppError('forbidden', 403);
+  if (!canReadRow(resource, row, allowed, user)) throw new AppError('forbidden', 403);
   return json(applyVisibility(user, resource, row));
 }
 
@@ -191,6 +198,7 @@ async function create(ctx, resource) {
   requireAction(user, spec, 'create');
   const body = await readJson(request);
   const cleaned = validateFields(resource, body, { partial: false });
+  if (resource === 'income' && cleaned.ledger_entry_id) throw new AppError('invalid_input', 400);
   const allowed = await allowedCustomerSet(db, user);
   if (allowed) {
     if (resource === 'customers') {
@@ -218,7 +226,7 @@ async function create(ctx, resource) {
   }
 
   const row = {
-    id, ...serializeFields(resource, cleaned),
+    id, ...serializeFields(resource, cleaned), ...writerLevel(spec.table, user),
     created_by: user.id, updated_by: user.id, created_at: now, updated_at: now,
     version: 1, voided: false, voided_by: null, voided_at: null, fingerprint,
   };
@@ -233,6 +241,9 @@ async function create(ctx, resource) {
   const existing = rows(await db.from(spec.table).select('*').eq(conflictCol, row[conflictCol]).limit(1));
   if (existing.length !== 1) return errorJson('create_unconfirmed', 503);
   if (spec.uniqueField) return errorJson(spec.uniqueField === 'code' ? 'code_taken' : 'date_exists', 409);
+  if (existing[0].created_by !== user.id || !canReadRow(resource, existing[0], allowed, user)) {
+    return errorJson('idempotency_conflict', 409);
+  }
   if (existing[0].fingerprint !== fingerprint) return errorJson('idempotency_conflict', 409);
   return json(applyVisibility(user, resource, existing[0]), 200);
 }
@@ -245,12 +256,13 @@ async function update(ctx, resource, id) {
   const [current, allowed] = await Promise.all([loadRow(db, spec.table, id), allowedCustomerSet(db, user)]);
   if (!current || current.voided) throw new AppError('not_found', 404);
   if (!canEditRow(user, current)) throw new AppError('forbidden', 403);
-  if (allowed && !isRowAllowedForScopedUser(resource, current, allowed, user)) throw new AppError('forbidden', 403);
+  if (!canReadRow(resource, current, allowed, user)) throw new AppError('forbidden', 403);
 
   const body = await readJson(request);
   const version = body?.version;
   if (!Number.isInteger(version) || version < 1 || version >= 2147483647) throw new AppError('invalid_input', 400);
   const cleaned = validateFields(resource, body, { partial: true });
+  if (resource === 'income' && (current.ledger_entry_id || cleaned.ledger_entry_id)) throw new AppError('forbidden', 403);
   if (allowed) {
     if (resource === 'customers' && cleaned.assigned_employee_id !== undefined && cleaned.assigned_employee_id !== user.employee_id) {
       throw new AppError('forbidden', 403);
@@ -266,11 +278,12 @@ async function update(ctx, resource, id) {
     await verifyEmployeeIfPresent(db, cleaned.assigned_employee_id);
   }
 
+  if (resource === 'employees' && !canSeeFinance(user, current)) throw new AppError('forbidden', 403);
   const merged = { ...deserializeFields(resource, current), ...cleaned };
   const fingerprint = await sha256Hex(JSON.stringify(merged));
   const now = new Date().toISOString();
   const updated = rows(await db.from(spec.table)
-    .update({ ...serializeFields(resource, cleaned), version: version + 1, updated_by: user.id, updated_at: now, fingerprint })
+    .update({ ...serializeFields(resource, cleaned), ...writerLevel(spec.table, user), version: version + 1, updated_by: user.id, updated_at: now, fingerprint })
     .eq('id', id).eq('version', version).select('*'));
   if (updated.length !== 1) return errorJson('write_conflict', 409);
   if (resource === 'ledger') await syncIncomeFromLedger(db, user, updated[0]);
@@ -284,11 +297,14 @@ async function voidRow(ctx, resource, id) {
   if (!isUuid(id)) throw new AppError('not_found', 404);
   const [current, allowed] = await Promise.all([loadRow(db, spec.table, id), allowedCustomerSet(db, user)]);
   if (!current) throw new AppError('not_found', 404);
-  if (allowed && !isRowAllowedForScopedUser(resource, current, allowed, user)) throw new AppError('forbidden', 403);
+  if (!canReadRow(resource, current, allowed, user)) throw new AppError('forbidden', 403);
+  if (!canEditRow(user, current)) throw new AppError('forbidden', 403);
+  if (resource === 'income' && current.ledger_entry_id) throw new AppError('forbidden', 403);
+  if (resource === 'employees' && !canSeeFinance(user, current)) throw new AppError('forbidden', 403);
   if (current.voided) return json(applyVisibility(user, resource, current));
   const now = new Date().toISOString();
   const updated = rows(await db.from(spec.table)
-    .update({ voided: true, voided_by: user.id, voided_at: now, version: current.version + 1, updated_by: user.id, updated_at: now })
+    .update({ ...writerLevel(spec.table, user), voided: true, voided_by: user.id, voided_at: now, version: current.version + 1, updated_by: user.id, updated_at: now })
     .eq('id', id).eq('version', current.version).select('*'));
   if (updated.length !== 1) return errorJson('write_conflict', 409);
   if (resource === 'ledger') await syncIncomeFromLedger(db, user, updated[0]);

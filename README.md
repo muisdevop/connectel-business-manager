@@ -92,3 +92,27 @@ Notes:
   (enforcement auto-disables for non-https origins).
 - Data lives in the `db_data` volume; back it up. `docker compose down -v` deletes it.
 - The seed is synthetic demo data; the source workbook is not part of the image.
+
+## Financial visibility and daily reporting
+
+The role order is Admin / Owner, Accountant, Cashier, Collector, Viewer. A user can see
+entries from their own level and below within their permitted modules. Customer profiles
+and assignments retain their own access rules. Collectors still need an assigned customer
+for ledger activity. A custom role has access to its own financial entries only. The
+cashier preset allows editing only the cashier's own rows.
+
+Financial records store the writer's role. When someone at a higher level changes an
+entry, the revised entry is protected at that higher level. The same applies to
+ledger-generated receipts. Existing records are classified at migration using the
+higher of the creator's and last editor's available roles. Missing identities default
+to admin-only. Historical role changes before the migration cannot be reconstructed.
+
+Run `npm run migrate` before starting an existing PostgreSQL installation with this
+release. The Docker entrypoint runs it automatically. The upgrade also refreshes
+unchanged cashier and collector permission presets once.
+
+The dashboard groups active receipts and operating expenses by entry date in the
+selected month. Net equals service income plus other income less expenses. Salaries
+are separate. The visible tab uses long polling, refreshing on local server writes
+or after a 12-second wait for changes from other processes. Run `node --test dev/check.mjs`
+for the local API and accounting regression suite.
