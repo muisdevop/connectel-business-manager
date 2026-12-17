@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { useAuth } from "@/auth/AuthContext";
 import { api, messageFor, newIdempotencyKey } from "@/lib/api";
 import { formatDate, money, num, todayISO } from "@/lib/format";
-import { canEditRecord } from "@/lib/roles";
+import { canEditRecord, roleLabel } from "@/lib/roles";
 import { Link } from "@/lib/router";
 import { useSort } from "@/lib/sort";
 import type { OutstandingReport, OutstandingRow, PendingDueGroup, Row, User } from "@/lib/types";
@@ -64,6 +64,8 @@ export function CustomerLedger() {
   const [includeVoided, setIncludeVoided] = useState(false);
   const [chargeFilter, setChargeFilter] = useState(ALL);
   const [methodFilter, setMethodFilter] = useState(ALL);
+  const [userFilter, setUserFilter] = useState(ALL);
+  const [roleFilter, setRoleFilter] = useState(ALL);
 
   const [payOpen, setPayOpen] = useState(false);
   const [payCustId, setPayCustId] = useState<string | undefined>(undefined);
@@ -104,8 +106,32 @@ export function CustomerLedger() {
   const matchesSearch = useCallback((b: OutstandingRow) => {
     const q = search.trim().toLowerCase();
     if (!q) return true;
-    return [b.code, b.name, b.phone, b.package_speed, b.last_received_by].join(" ").toLowerCase().includes(q);
-  }, [search]);
+    const cust = customerMap.get(b.customer_id);
+    const cnic = (b as OutstandingRow & { cnic?: string }).cnic ?? cust?.cnic;
+    const roleText = cust?.created_by_role ? roleLabel(String(cust.created_by_role)) : "";
+    return [
+      b.code, b.name, b.phone, cnic, b.package_speed, b.last_received_by,
+      cust?.created_by_name, cust?.created_by_role, roleText,
+    ].map((v) => String(v ?? "")).join(" ").toLowerCase().includes(q);
+  }, [search, customerMap]);
+
+  const ledgerUsers = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of ledgerRows) {
+      const u = String(r.created_by_name ?? "").trim();
+      if (u) set.add(u);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [ledgerRows]);
+
+  const ledgerRoles = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of ledgerRows) {
+      const role = String(r.created_by_role ?? "").trim();
+      if (role) set.add(role);
+    }
+    return Array.from(set).sort((a, b) => roleLabel(a).localeCompare(roleLabel(b)));
+  }, [ledgerRows]);
 
   const oldBalances = useMemo(
     () => balances.filter((b) => (b.customer_kind || "Existing") === "Existing" && matchesSearch(b)),
@@ -132,33 +158,43 @@ export function CustomerLedger() {
       .filter((g) => g.rows.length > 0);
   }, [outstanding, search, matchesSearch]);
 
-  const filteredTransactions = useMemo(() => {
+  const searchedTransactions = useMemo(() => {
     const q = search.trim().toLowerCase();
+    if (!q) return ledgerRows;
     return ledgerRows.filter((r) => {
-      if (chargeFilter !== ALL && String(r.charge_kind ?? "") !== chargeFilter) return false;
-      if (methodFilter !== ALL && String(r.payment_method ?? "") !== methodFilter) return false;
-      if (!q) return true;
       const c = customerMap.get(String(r.customer_id ?? ""));
+      const roleText = r.created_by_role ? roleLabel(String(r.created_by_role)) : "";
       const text = [
-        c?.code, c?.name, c?.phone, r.charge_kind, r.entry_type, r.received_by, r.payment_method, r.invoice_ref, r.notes,
+        c?.code, c?.name, c?.phone, c?.cnic, r.charge_kind, r.entry_type, r.received_by,
+        r.payment_method, r.invoice_ref, r.notes, r.created_by_name, r.created_by_role, roleText,
       ].map((v) => String(v ?? "")).join(" ").toLowerCase();
       return text.includes(q);
     });
-  }, [ledgerRows, chargeFilter, methodFilter, search, customerMap]);
+  }, [ledgerRows, search, customerMap]);
+
+  const filteredTransactions = useMemo(() => {
+    return searchedTransactions.filter((r) => {
+      if (chargeFilter !== ALL && String(r.charge_kind ?? "") !== chargeFilter) return false;
+      if (methodFilter !== ALL && String(r.payment_method ?? "") !== methodFilter) return false;
+      if (userFilter !== ALL && String(r.created_by_name ?? "").trim() !== userFilter) return false;
+      if (roleFilter !== ALL && String(r.created_by_role ?? "").trim() !== roleFilter) return false;
+      return true;
+    });
+  }, [searchedTransactions, chargeFilter, methodFilter, userFilter, roleFilter]);
 
   const newEntries = useMemo(
-    () => filteredTransactions.filter((r) => {
+    () => searchedTransactions.filter((r) => {
       const c = customerMap.get(String(r.customer_id ?? ""));
       return c?.customer_kind === "New" || ["Installation", "Wire Charge", "Router Charge"].includes(String(r.charge_kind ?? ""));
     }),
-    [filteredTransactions, customerMap],
+    [searchedTransactions, customerMap],
   );
   const shiftedEntries = useMemo(
-    () => filteredTransactions.filter((r) => {
+    () => searchedTransactions.filter((r) => {
       const c = customerMap.get(String(r.customer_id ?? ""));
       return c?.customer_kind === "Shifted" || String(r.charge_kind ?? "") === "Shifting Charge";
     }),
-    [filteredTransactions, customerMap],
+    [searchedTransactions, customerMap],
   );
 
   if (!canView) return <Forbidden section="Customer Ledger" />;
@@ -285,7 +321,7 @@ export function CustomerLedger() {
             <Search className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               value={search} onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search customer, package, collector…" className="pl-9" aria-label="Search ledger"
+              placeholder="Search customer, phone, CNIC, user, collector…" className="pl-9" aria-label="Search ledger"
             />
           </div>
         </div>
@@ -304,6 +340,7 @@ export function CustomerLedger() {
           </div>
           <CustomerSectionTable
             rows={oldBalances}
+            customerMap={customerMap}
             loading={loading}
             error={error}
             onRetry={() => void load()}
@@ -331,6 +368,7 @@ export function CustomerLedger() {
           </div>
           <CustomerSectionTable
             rows={newBalances}
+            customerMap={customerMap}
             loading={loading}
             error={error}
             onRetry={() => void load()}
@@ -347,6 +385,8 @@ export function CustomerLedger() {
             rows={newEntries}
             customerMap={customerMap}
             user={user}
+            limited={limited}
+            showUserRoleFilters
             canEdit={canEdit}
             canDelete={canDelete}
             onEdit={openEditEntry}
@@ -368,6 +408,7 @@ export function CustomerLedger() {
           </div>
           <CustomerSectionTable
             rows={shiftedBalances}
+            customerMap={customerMap}
             loading={loading}
             error={error}
             onRetry={() => void load()}
@@ -384,6 +425,8 @@ export function CustomerLedger() {
             rows={shiftedEntries}
             customerMap={customerMap}
             user={user}
+            limited={limited}
+            showUserRoleFilters
             canEdit={canEdit}
             canDelete={canDelete}
             onEdit={openEditEntry}
@@ -408,6 +451,7 @@ export function CustomerLedger() {
                 <LedgerPendingGroupCard
                   key={group.label}
                   group={group}
+                  customerMap={customerMap}
                   canCreate={canCreate}
                   limited={limited}
                   onReceive={openReceivePayment}
@@ -435,6 +479,40 @@ export function CustomerLedger() {
                   {paymentMethods.map((m) => <SelectItem key={m} value={m}>{paymentMethodLabel(m)}</SelectItem>)}
                 </SelectContent>
               </Select>
+              <Select value={userFilter} onValueChange={setUserFilter}>
+                <SelectTrigger className="h-8 w-40" aria-label="Filter by user">
+                  <SelectValue placeholder="All users" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={ALL}>All users</SelectItem>
+                  {ledgerUsers.map((u) => <SelectItem key={u} value={u}>{u}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              <Select value={roleFilter} onValueChange={setRoleFilter}>
+                <SelectTrigger className="h-8 w-40" aria-label="Filter by role">
+                  <SelectValue placeholder="All roles" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={ALL}>All roles</SelectItem>
+                  {ledgerRoles.map((role) => <SelectItem key={role} value={role}>{roleLabel(role)}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              {(chargeFilter !== ALL || methodFilter !== ALL || userFilter !== ALL || roleFilter !== ALL) ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-8"
+                  onClick={() => {
+                    setChargeFilter(ALL);
+                    setMethodFilter(ALL);
+                    setUserFilter(ALL);
+                    setRoleFilter(ALL);
+                  }}
+                >
+                  Reset filters
+                </Button>
+              ) : null}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <DateRangeFilter from={from} to={to} onChange={(f, t) => { setFrom(f); setTo(t); }} />
@@ -455,6 +533,7 @@ export function CustomerLedger() {
             rows={filteredTransactions}
             customerMap={customerMap}
             user={user}
+            limited={limited}
             canEdit={canEdit}
             canDelete={canDelete}
             onEdit={openEditEntry}
@@ -501,11 +580,13 @@ export function CustomerLedger() {
 
 function LedgerPendingGroupCard({
   group,
+  customerMap,
   canCreate,
   limited,
   onReceive,
 }: {
   group: PendingDueGroup;
+  customerMap: Map<string, Row>;
   canCreate: boolean;
   limited: boolean;
   onReceive: (customerId: string) => void;
@@ -549,13 +630,16 @@ function LedgerPendingGroupCard({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {rows.map((b) => (
+              {rows.map((b) => {
+                const cnic = !limited ? ((b as OutstandingRow & { cnic?: string }).cnic ?? String(customerMap.get(b.customer_id)?.cnic ?? "")) : "";
+                return (
                 <TableRow key={b.customer_id}>
                   <TableCell>
                     <Link to={`/customers/${b.customer_id}`} className="block font-medium underline-offset-4 hover:text-primary hover:underline">
                       {b.name}
                     </Link>
                     <span className="block text-xs text-muted-foreground">{b.code}{b.phone ? ` · ${b.phone}` : ""}</span>
+                    {cnic ? <span className="block font-mono text-[11px] text-muted-foreground">{cnic}</span> : null}
                   </TableCell>
                   <TableCell className="hidden md:table-cell">
                     <span className="block text-sm">{b.package_speed || "—"}</span>
@@ -576,7 +660,8 @@ function LedgerPendingGroupCard({
                     </TableCell>
                   ) : null}
                 </TableRow>
-              ))}
+                );
+              })}
             </TableBody>
           </Table>
         </div>
@@ -587,6 +672,7 @@ function LedgerPendingGroupCard({
 
 function CustomerSectionTable({
   rows,
+  customerMap,
   loading,
   error,
   onRetry,
@@ -599,6 +685,7 @@ function CustomerSectionTable({
   onReceive,
 }: {
   rows: OutstandingRow[];
+  customerMap: Map<string, Row>;
   loading: boolean;
   error: string | null;
   onRetry: () => void;
@@ -614,6 +701,8 @@ function CustomerSectionTable({
     name: (b) => b.name,
     package_speed: (b) => b.package_speed,
     installation_date: (b) => b.agreed_billing_date ?? b.installation_date,
+    wire_router: (b) => (b.wire_charges ?? 0) + (b.router_charges ?? 0),
+    shift_details: (b) => (b.shifting_charges ?? 0) + (b.wire_charges ?? 0) + (b.router_charges ?? 0),
     agreed_bill_amount: (b) => b.agreed_bill_amount ?? 0,
     bills: (b) => b.bills,
     payments: (b) => b.payments,
@@ -640,8 +729,8 @@ function CustomerSectionTable({
                 <SortableHead label="Customer" sortKey="name" sort={sort} onSort={onSort} />
                 <SortableHead label="Package" sortKey="package_speed" sort={sort} onSort={onSort} className="hidden md:table-cell" />
                 <SortableHead label={limited ? "Agreed Billing" : "Installed / Billing"} sortKey="installation_date" sort={sort} onSort={onSort} className="hidden md:table-cell" />
-                {mode === "new" && !limited ? <TableHead>Wire / Router</TableHead> : null}
-                {mode === "shifted" && !limited ? <TableHead>Shift Work Details</TableHead> : null}
+                {mode === "new" && !limited ? <SortableHead label="Wire / Router" sortKey="wire_router" sort={sort} onSort={onSort} /> : null}
+                {mode === "shifted" && !limited ? <SortableHead label="Shift Work Details" sortKey="shift_details" sort={sort} onSort={onSort} /> : null}
                 {mode === "old" ? <SortableHead label="Agreed Bill" sortKey="agreed_bill_amount" sort={sort} onSort={onSort} align="right" /> : null}
                 <SortableHead label="Billed" sortKey="bills" sort={sort} onSort={onSort} align="right" />
                 <SortableHead label="Received" sortKey="payments" sort={sort} onSort={onSort} align="right" />
@@ -651,13 +740,16 @@ function CustomerSectionTable({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {sorted.map((b) => (
+              {sorted.map((b) => {
+                const cnic = !limited ? ((b as OutstandingRow & { cnic?: string }).cnic ?? String(customerMap.get(b.customer_id)?.cnic ?? "")) : "";
+                return (
                 <TableRow key={b.customer_id} className={cn(b.is_active === false && "opacity-65")}>
                   <TableCell className="align-top">
                     <Link to={`/customers/${b.customer_id}`} className="block font-medium underline-offset-4 hover:text-primary hover:underline">
                       {b.name}
                     </Link>
                     <span className="block text-xs text-muted-foreground">{b.code}{b.phone ? ` · ${b.phone}` : ""}</span>
+                    {cnic ? <span className="block font-mono text-[11px] text-muted-foreground">{cnic}</span> : null}
                     {b.is_active === false ? <StatusBadge value="Inactive" className="mt-1 text-[10px]" /> : null}
                   </TableCell>
                   <TableCell className="hidden align-top md:table-cell">
@@ -748,7 +840,8 @@ function CustomerSectionTable({
                     </TableCell>
                   ) : null}
                 </TableRow>
-              ))}
+                );
+              })}
             </TableBody>
           </Table>
         </div>
@@ -763,6 +856,8 @@ function LedgerTransactionCard({
   rows,
   customerMap,
   user,
+  limited = false,
+  showUserRoleFilters = false,
   canEdit,
   canDelete,
   onEdit,
@@ -773,26 +868,99 @@ function LedgerTransactionCard({
   rows: Row[];
   customerMap: Map<string, Row>;
   user: User | null;
+  limited?: boolean;
+  showUserRoleFilters?: boolean;
   canEdit: boolean;
   canDelete: boolean;
   onEdit: (r: Row) => void;
   onVoid: (r: Row) => void;
 }) {
-  const { sort, onSort, rows: sorted } = useSort(rows, {
+  const [cardUserFilter, setCardUserFilter] = useState(ALL);
+  const [cardRoleFilter, setCardRoleFilter] = useState(ALL);
+
+  const cardUsers = useMemo(() => {
+    if (!showUserRoleFilters) return [];
+    const set = new Set<string>();
+    for (const r of rows) {
+      const u = String(r.created_by_name ?? "").trim();
+      if (u) set.add(u);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [rows, showUserRoleFilters]);
+
+  const cardRoles = useMemo(() => {
+    if (!showUserRoleFilters) return [];
+    const set = new Set<string>();
+    for (const r of rows) {
+      const role = String(r.created_by_role ?? "").trim();
+      if (role) set.add(role);
+    }
+    return Array.from(set).sort((a, b) => roleLabel(a).localeCompare(roleLabel(b)));
+  }, [rows, showUserRoleFilters]);
+
+  const filtered = useMemo(() => {
+    if (!showUserRoleFilters) return rows;
+    return rows.filter((r) => {
+      if (cardUserFilter !== ALL && String(r.created_by_name ?? "").trim() !== cardUserFilter) return false;
+      if (cardRoleFilter !== ALL && String(r.created_by_role ?? "").trim() !== cardRoleFilter) return false;
+      return true;
+    });
+  }, [rows, showUserRoleFilters, cardUserFilter, cardRoleFilter]);
+
+  const { sort, onSort, rows: sorted } = useSort(filtered, {
     date: (r) => r.date,
     customer: (r) => customerMap.get(String(r.customer_id ?? ""))?.name ?? "",
     charge_kind: (r) => `${String(r.entry_type ?? "")} ${String(r.charge_kind ?? "")}`,
+    details: (r) => String(r.notes || r.invoice_ref || r.package_to || ""),
     bill_amount: (r) => num(r.bill_amount),
     payment_amount: (r) => num(r.payment_amount),
     received_by: (r) => r.received_by || r.payment_method,
+    entered_by: (r) => `${String(r.created_by_name ?? "")} ${String(r.created_by_role ?? "")}`,
     due_date: (r) => r.due_date,
   });
 
   return (
     <Card className="gap-0 overflow-hidden py-0 shadow-xs">
-      <CardHeader className="border-b bg-muted/35 py-3">
-        <CardTitle className="text-sm font-semibold">{title} ({rows.length})</CardTitle>
-        {description ? <CardDescription className="text-xs">{description}</CardDescription> : null}
+      <CardHeader className="flex flex-col gap-2 border-b bg-muted/35 py-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <CardTitle className="text-sm font-semibold">
+            {title} ({filtered.length}{filtered.length !== rows.length ? ` of ${rows.length}` : ""})
+          </CardTitle>
+          {description ? <CardDescription className="text-xs">{description}</CardDescription> : null}
+        </div>
+        {showUserRoleFilters ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <Select value={cardUserFilter} onValueChange={setCardUserFilter}>
+              <SelectTrigger className="h-8 w-[145px] text-xs" aria-label="Filter entries by user">
+                <SelectValue placeholder="All users" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL}>All users</SelectItem>
+                {cardUsers.map((u) => <SelectItem key={u} value={u}>{u}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <Select value={cardRoleFilter} onValueChange={setCardRoleFilter}>
+              <SelectTrigger className="h-8 w-[145px] text-xs" aria-label="Filter entries by role">
+                <SelectValue placeholder="All roles" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL}>All roles</SelectItem>
+                {cardRoles.map((role) => <SelectItem key={role} value={role}>{roleLabel(role)}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            {(cardUserFilter !== ALL || cardRoleFilter !== ALL) ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-8 text-xs"
+                onClick={() => { setCardUserFilter(ALL); setCardRoleFilter(ALL); }}
+              >
+                Reset
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
       </CardHeader>
       <CardContent className="p-0">
         {sorted.length === 0 ? (
@@ -805,10 +973,11 @@ function LedgerTransactionCard({
                   <SortableHead label="Date" sortKey="date" sort={sort} onSort={onSort} />
                   <SortableHead label="Customer" sortKey="customer" sort={sort} onSort={onSort} />
                   <SortableHead label="Type / Charge" sortKey="charge_kind" sort={sort} onSort={onSort} />
-                  <TableHead className="hidden md:table-cell">Details</TableHead>
+                  <SortableHead label="Details" sortKey="details" sort={sort} onSort={onSort} className="hidden md:table-cell" />
                   <SortableHead label="Bill (Rs)" sortKey="bill_amount" sort={sort} onSort={onSort} align="right" />
                   <SortableHead label="Received (Rs)" sortKey="payment_amount" sort={sort} onSort={onSort} align="right" />
                   <SortableHead label="Method & By" sortKey="received_by" sort={sort} onSort={onSort} className="hidden md:table-cell" />
+                  <SortableHead label="Entered By / Role" sortKey="entered_by" sort={sort} onSort={onSort} className="hidden xl:table-cell" />
                   <SortableHead label="Billing Date" sortKey="due_date" sort={sort} onSort={onSort} className="hidden sm:table-cell" />
                   {(canEdit || canDelete) ? <TableHead className="w-px"><span className="sr-only">Actions</span></TableHead> : null}
                 </TableRow>
@@ -834,6 +1003,9 @@ function LedgerTransactionCard({
                           <span className="block font-medium">{cust ? `${String(cust.name)}${cust.voided ? " (Voided)" : ""}` : "Customer"}</span>
                         )}
                         <span className="block text-xs text-muted-foreground">{String(cust?.code ?? "")}</span>
+                        {!limited && cust?.cnic ? (
+                          <span className="block font-mono text-[11px] text-muted-foreground">{String(cust.cnic)}</span>
+                        ) : null}
                       </TableCell>
                       <TableCell className="align-top">
                         <div className="flex flex-wrap gap-1">
@@ -866,6 +1038,18 @@ function LedgerTransactionCard({
                             <span className="block text-muted-foreground">{String(r.received_by || "—")}</span>
                           </>
                         ) : "—"}
+                      </TableCell>
+                      <TableCell className="hidden align-top text-xs xl:table-cell">
+                        {r.created_by_name ? (
+                          <>
+                            <span className="block font-medium">{String(r.created_by_name)}</span>
+                            {r.created_by_role ? (
+                              <span className="block text-[11px] text-muted-foreground">{roleLabel(String(r.created_by_role))}</span>
+                            ) : null}
+                          </>
+                        ) : (
+                          <span className="text-muted-foreground">—</span>
+                        )}
                       </TableCell>
                       <TableCell className="hidden whitespace-nowrap align-top text-xs sm:table-cell">{formatDate(r.due_date)}</TableCell>
                       {(canEdit || canDelete) ? (

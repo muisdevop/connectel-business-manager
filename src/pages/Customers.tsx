@@ -7,10 +7,16 @@ import {
 import { toast } from "sonner";
 import { useAuth } from "@/auth/AuthContext";
 import { api, ApiError, messageFor, newIdempotencyKey } from "@/lib/api";
+import {
+  CNIC_ERROR_MESSAGE, isMaskedCnic, isValidPakCnic, saveCustomerCnicImages,
+  type CnicImagesPayload,
+} from "@/lib/cnic";
 import { formatDate, money, num, todayISO } from "@/lib/format";
+import { roleLabel } from "@/lib/roles";
 import { Link, useRouteSearch } from "@/lib/router";
 import { useSort } from "@/lib/sort";
 import type { OutstandingRow, Row } from "@/lib/types";
+import { CnicAttachmentBadges, CnicFields } from "@/components/CnicFields";
 import { PageHeader } from "@/components/PageHeader";
 import { KpiCard } from "@/components/KpiCard";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -67,6 +73,8 @@ export function Customers() {
   const [distributorFilter, setDistributorFilter] = useState(ALL);
   const [rechargeFilter, setRechargeFilter] = useState(ALL);
   const [collectorFilter, setCollectorFilter] = useState(ALL);
+  const [userFilter, setUserFilter] = useState(ALL);
+  const [roleFilter, setRoleFilter] = useState(ALL);
   const [includeVoided, setIncludeVoided] = useState(false);
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -211,6 +219,24 @@ export function Customers() {
     return Array.from(set);
   }, [meta?.distributors, rows]);
 
+  const creatorUsers = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of rows) {
+      const u = String(r.created_by_name ?? "").trim();
+      if (u) set.add(u);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [rows]);
+
+  const creatorRoles = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of rows) {
+      const role = String(r.created_by_role ?? "").trim();
+      if (role) set.add(role);
+    }
+    return Array.from(set).sort((a, b) => roleLabel(a).localeCompare(roleLabel(b)));
+  }, [rows]);
+
   const visibleCollective = useMemo(() => {
     const q = search.trim().toLowerCase();
     return rows.filter((r) => {
@@ -220,6 +246,8 @@ export function Customers() {
       if (activeFilter === "inactive" && isAct) return false;
       if (!limitedVisibility && distributorFilter !== ALL && String(r.distributor ?? "") !== distributorFilter) return false;
       if (rechargeFilter !== ALL && String(r.recharge_status || "On Time") !== rechargeFilter) return false;
+      if (userFilter !== ALL && String(r.created_by_name ?? "").trim() !== userFilter) return false;
+      if (roleFilter !== ALL && String(r.created_by_role ?? "").trim() !== roleFilter) return false;
       if (showCollectorAdmin && collectorFilter !== ALL) {
         const empId = String(r.assigned_employee_id ?? "");
         if (collectorFilter === "__unassigned__" && empId !== "") return false;
@@ -227,17 +255,20 @@ export function Customers() {
       }
       if (!q) return true;
       const empName = employeeMap.get(String(r.assigned_employee_id ?? "")) ?? "";
+      const roleText = r.created_by_role ? roleLabel(String(r.created_by_role)) : "";
       const text = [
-        r.code, r.name, r.phone, r.address, r.distributor, r.package_speed,
-        r.router_model, r.service_port, r.olt_type, r.recharge_status, empName, r.notes,
+        r.code, r.name, r.phone, r.cnic, r.address, r.distributor, r.package_speed,
+        r.router_model, r.service_port, r.olt_type, r.recharge_status, empName,
+        r.created_by_name, r.created_by_role, roleText, r.notes,
       ].map((v) => String(v ?? "")).join(" ").toLowerCase();
       return text.includes(q);
     });
-  }, [rows, segment, activeFilter, limitedVisibility, distributorFilter, rechargeFilter, showCollectorAdmin, collectorFilter, employeeMap, search]);
+  }, [rows, segment, activeFilter, limitedVisibility, distributorFilter, rechargeFilter, userFilter, roleFilter, showCollectorAdmin, collectorFilter, employeeMap, search]);
 
   const collectiveSort = useSort(visibleCollective, {
     code: (r) => r.code,
     name: (r) => r.name,
+    cnic: (r) => r.cnic,
     is_active: (r) => (r.is_active !== false ? 1 : 0),
     collector: (r) => employeeMap.get(String(r.assigned_employee_id ?? "")) ?? "",
     distributor: (r) => r.distributor,
@@ -247,6 +278,7 @@ export function Customers() {
     recharge_date: (r) => r.recharge_date,
     agreed_bill_amount: (r) => num(r.agreed_bill_amount),
     pending: (r) => balanceMap.get(r.id)?.outstanding ?? 0,
+    created_by: (r) => r.created_by_name,
   });
 
   const visiblePorts = useMemo(() => {
@@ -255,18 +287,22 @@ export function Customers() {
       if (servicePortFilter !== ALL && String(r.service_port || "Unassigned") !== servicePortFilter) return false;
       if (oltTypeFilter !== ALL && String(r.olt_type || "Unassigned") !== oltTypeFilter) return false;
       if (oltPortFilter !== ALL && String(r.olt_port || "Unassigned") !== oltPortFilter) return false;
+      if (userFilter !== ALL && String(r.created_by_name ?? "").trim() !== userFilter) return false;
+      if (roleFilter !== ALL && String(r.created_by_role ?? "").trim() !== roleFilter) return false;
       if (!q) return true;
+      const roleText = r.created_by_role ? roleLabel(String(r.created_by_role)) : "";
       const text = [
-        r.code, r.name, r.phone, r.distributor, r.package_speed, r.router_model,
-        r.service_port, r.olt_type, r.olt_port,
+        r.code, r.name, r.phone, r.cnic, r.distributor, r.package_speed, r.router_model,
+        r.service_port, r.olt_type, r.olt_port, r.created_by_name, r.created_by_role, roleText,
       ].map((v) => String(v ?? "")).join(" ").toLowerCase();
       return text.includes(q);
     });
-  }, [rows, servicePortFilter, oltTypeFilter, oltPortFilter, search]);
+  }, [rows, servicePortFilter, oltTypeFilter, oltPortFilter, userFilter, roleFilter, search]);
 
   const portsSort = useSort(visiblePorts, {
     code: (r) => r.code,
     name: (r) => r.name,
+    cnic: (r) => r.cnic,
     is_active: (r) => (r.is_active !== false ? 1 : 0),
     package_speed: (r) => r.package_speed,
     service_port: (r) => r.service_port,
@@ -434,7 +470,7 @@ export function Customers() {
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search ID, name, phone, distributor, port…"
+              placeholder="Search ID, name, phone, CNIC, user, port…"
               className="pl-9"
               aria-label="Search customers"
             />
@@ -498,6 +534,45 @@ export function Customers() {
                   <SelectItem value="Late">Late</SelectItem>
                 </SelectContent>
               </Select>
+
+              <Select value={userFilter} onValueChange={setUserFilter}>
+                <SelectTrigger className="h-8 w-[150px]" aria-label="Filter by user">
+                  <SelectValue placeholder="All users" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={ALL}>All users</SelectItem>
+                  {creatorUsers.map((u) => <SelectItem key={u} value={u}>{u}</SelectItem>)}
+                </SelectContent>
+              </Select>
+
+              <Select value={roleFilter} onValueChange={setRoleFilter}>
+                <SelectTrigger className="h-8 w-[150px]" aria-label="Filter by role">
+                  <SelectValue placeholder="All roles" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={ALL}>All roles</SelectItem>
+                  {creatorRoles.map((role) => <SelectItem key={role} value={role}>{roleLabel(role)}</SelectItem>)}
+                </SelectContent>
+              </Select>
+
+              {(segment !== "all" || activeFilter !== "all" || distributorFilter !== ALL || rechargeFilter !== ALL || collectorFilter !== ALL || userFilter !== ALL || roleFilter !== ALL) ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-8"
+                  onClick={() => {
+                    setSegment("all");
+                    setActiveFilter("all");
+                    setDistributorFilter(ALL);
+                    setRechargeFilter(ALL);
+                    setCollectorFilter(ALL);
+                    setUserFilter(ALL);
+                    setRoleFilter(ALL);
+                  }}
+                >
+                  Reset filters
+                </Button>
+              ) : null}
             </div>
 
             {canDelete ? (
@@ -546,9 +621,9 @@ export function Customers() {
               <ErrorState message={error} onRetry={() => void load()} />
             ) : collectiveSort.rows.length === 0 ? (
               <EmptyState
-                title={search || segment !== "all" || activeFilter !== "all" || distributorFilter !== ALL || rechargeFilter !== ALL || collectorFilter !== ALL ? "No matching customers" : "No customers yet"}
-                description={scopedOnly ? "Ask your administrator to assign customers to your linked employee profile." : search || segment !== "all" || activeFilter !== "all" ? "Try clearing your search or filters." : "Add your first customer to start billing."}
-                action={canCreate && !scopedOnly && !search && segment === "all" ? <Button size="sm" onClick={openCreate}><Plus /> Add customer</Button> : undefined}
+                title={search || segment !== "all" || activeFilter !== "all" || distributorFilter !== ALL || rechargeFilter !== ALL || collectorFilter !== ALL || userFilter !== ALL || roleFilter !== ALL ? "No matching customers" : "No customers yet"}
+                description={scopedOnly ? "Ask your administrator to assign customers to your linked employee profile." : search || segment !== "all" || activeFilter !== "all" || userFilter !== ALL || roleFilter !== ALL ? "Try clearing your search or filters." : "Add your first customer to start billing."}
+                action={canCreate && !scopedOnly && !search && segment === "all" && userFilter === ALL && roleFilter === ALL ? <Button size="sm" onClick={openCreate}><Plus /> Add customer</Button> : undefined}
               />
             ) : (
               <div className="overflow-x-auto">
@@ -566,6 +641,9 @@ export function Customers() {
                       ) : null}
                       <SortableHead label="Customer ID" sortKey="code" sort={collectiveSort.sort} onSort={collectiveSort.onSort} />
                       <SortableHead label="Client Name & Phone" sortKey="name" sort={collectiveSort.sort} onSort={collectiveSort.onSort} />
+                      {!limitedVisibility ? (
+                        <SortableHead label="CNIC" sortKey="cnic" sort={collectiveSort.sort} onSort={collectiveSort.onSort} className="hidden md:table-cell" />
+                      ) : null}
                       <SortableHead label="Status" sortKey="is_active" sort={collectiveSort.sort} onSort={collectiveSort.onSort} />
                       {showCollectorAdmin ? (
                         <SortableHead label="Collector" sortKey="collector" sort={collectiveSort.sort} onSort={collectiveSort.onSort} className="hidden md:table-cell" />
@@ -581,6 +659,7 @@ export function Customers() {
                       <SortableHead label="Recharge" sortKey="recharge_date" sort={collectiveSort.sort} onSort={collectiveSort.onSort} className="hidden sm:table-cell" />
                       <SortableHead label="Agreed Bill" sortKey="agreed_bill_amount" sort={collectiveSort.sort} onSort={collectiveSort.onSort} align="right" />
                       <SortableHead label="Pending" sortKey="pending" sort={collectiveSort.sort} onSort={collectiveSort.onSort} align="right" />
+                      <SortableHead label="Entered By" sortKey="created_by" sort={collectiveSort.sort} onSort={collectiveSort.onSort} className="hidden 2xl:table-cell" />
                       <TableHead className="w-px"><span className="sr-only">Actions</span></TableHead>
                     </TableRow>
                   </TableHeader>
@@ -618,12 +697,28 @@ export function Customers() {
                               {String(r.name ?? "")}
                             </Link>
                             <span className="block font-mono text-xs text-muted-foreground">{String(r.phone || "—")}</span>
+                            {!limitedVisibility && (r.cnic || r.has_cnic_front || r.has_cnic_back) ? (
+                              <div className="mt-0.5 flex flex-wrap items-center gap-1 md:hidden">
+                                {r.cnic ? <span className="font-mono text-[11px] text-muted-foreground">{String(r.cnic)}</span> : null}
+                                <CnicAttachmentBadges hasFront={Boolean(r.has_cnic_front)} hasBack={Boolean(r.has_cnic_back)} />
+                              </div>
+                            ) : null}
                             {r.address ? (
                               <span className="mt-0.5 block max-w-[22ch] truncate text-xs text-muted-foreground" title={String(r.address)}>
                                 {String(r.address)}
                               </span>
                             ) : null}
                           </TableCell>
+                          {!limitedVisibility ? (
+                            <TableCell className="hidden align-top whitespace-nowrap md:table-cell">
+                              <span className="block font-mono text-xs">{String(r.cnic || "—")}</span>
+                              <CnicAttachmentBadges
+                                hasFront={Boolean(r.has_cnic_front)}
+                                hasBack={Boolean(r.has_cnic_back)}
+                                className="mt-1"
+                              />
+                            </TableCell>
+                          ) : null}
                           <TableCell className="align-top">
                             <StatusBadge value={isAct ? "Active" : "Inactive"} className="text-[11px]" />
                             {r.voided ? <StatusBadge value="voided" className="ml-1 text-[11px]" /> : null}
@@ -678,6 +773,18 @@ export function Customers() {
                               <span className="inline-flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400">
                                 <CheckCircle2 className="size-3.5" /> Clear
                               </span>
+                            )}
+                          </TableCell>
+                          <TableCell className="hidden align-top text-xs 2xl:table-cell">
+                            {r.created_by_name ? (
+                              <>
+                                <span className="block font-medium">{String(r.created_by_name)}</span>
+                                {r.created_by_role ? (
+                                  <span className="block text-[11px] text-muted-foreground">{roleLabel(String(r.created_by_role))}</span>
+                                ) : null}
+                              </>
+                            ) : (
+                              <span className="text-muted-foreground">—</span>
                             )}
                           </TableCell>
                           <TableCell className="text-right align-top">
@@ -839,8 +946,26 @@ export function Customers() {
                 {oltPorts.map((p) => <SelectItem key={p} value={p}>{p}</SelectItem>)}
               </SelectContent>
             </Select>
-            {(servicePortFilter !== ALL || oltTypeFilter !== ALL || oltPortFilter !== ALL) ? (
-              <Button variant="ghost" size="sm" className="h-8" onClick={() => { setServicePortFilter(ALL); setOltTypeFilter(ALL); setOltPortFilter(ALL); }}>
+            <Select value={userFilter} onValueChange={setUserFilter}>
+              <SelectTrigger className="h-8 w-40" aria-label="Filter by user">
+                <SelectValue placeholder="All users" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL}>All users</SelectItem>
+                {creatorUsers.map((u) => <SelectItem key={u} value={u}>{u}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <Select value={roleFilter} onValueChange={setRoleFilter}>
+              <SelectTrigger className="h-8 w-40" aria-label="Filter by role">
+                <SelectValue placeholder="All roles" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL}>All roles</SelectItem>
+                {creatorRoles.map((role) => <SelectItem key={role} value={role}>{roleLabel(role)}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            {(servicePortFilter !== ALL || oltTypeFilter !== ALL || oltPortFilter !== ALL || userFilter !== ALL || roleFilter !== ALL) ? (
+              <Button variant="ghost" size="sm" className="h-8" onClick={() => { setServicePortFilter(ALL); setOltTypeFilter(ALL); setOltPortFilter(ALL); setUserFilter(ALL); setRoleFilter(ALL); }}>
                 Reset filters
               </Button>
             ) : null}
@@ -858,6 +983,7 @@ export function Customers() {
                     <TableRow className="hover:bg-transparent">
                       <SortableHead label="Customer ID" sortKey="code" sort={portsSort.sort} onSort={portsSort.onSort} />
                       <SortableHead label="Client Name & Phone" sortKey="name" sort={portsSort.sort} onSort={portsSort.onSort} />
+                      <SortableHead label="CNIC" sortKey="cnic" sort={portsSort.sort} onSort={portsSort.onSort} className="hidden md:table-cell" />
                       <SortableHead label="Status" sortKey="is_active" sort={portsSort.sort} onSort={portsSort.onSort} />
                       <SortableHead label="Package" sortKey="package_speed" sort={portsSort.sort} onSort={portsSort.onSort} />
                       <SortableHead label="Service Port" sortKey="service_port" sort={portsSort.sort} onSort={portsSort.onSort} />
@@ -880,6 +1006,14 @@ export function Customers() {
                             {String(r.name ?? "")}
                           </Link>
                           <span className="block text-xs text-muted-foreground">{String(r.phone || "—")}</span>
+                        </TableCell>
+                        <TableCell className="hidden whitespace-nowrap md:table-cell">
+                          <span className="block font-mono text-xs">{String(r.cnic || "—")}</span>
+                          <CnicAttachmentBadges
+                            hasFront={Boolean(r.has_cnic_front)}
+                            hasBack={Boolean(r.has_cnic_back)}
+                            className="mt-1"
+                          />
                         </TableCell>
                         <TableCell><StatusBadge value={r.is_active !== false ? "Active" : "Inactive"} className="text-[11px]" /></TableCell>
                         <TableCell>{String(r.package_speed || "—")}</TableCell>
@@ -1038,6 +1172,7 @@ export function CustomerDialog({
   onSaved: () => void;
 }) {
   const { user, can, meta } = useAuth();
+  const limitedVisibility = Boolean(user?.limited_visibility);
   const canEmployeesView = can("employees", "view") && !user?.assigned_customers_only;
   const customerKinds = meta?.customer_kinds ?? ["Existing", "New", "Shifted"];
   const servicePorts = meta?.service_ports ?? ["Unassigned", "Port 1", "Port 2", "Port 3", "Port 4"];
@@ -1056,6 +1191,13 @@ export function CustomerDialog({
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
+  const [cnic, setCnic] = useState("");
+  const [cnicFront, setCnicFront] = useState("");
+  const [cnicBack, setCnicBack] = useState("");
+  const [dirtyFront, setDirtyFront] = useState(false);
+  const [dirtyBack, setDirtyBack] = useState(false);
+  const [loadingCnicImages, setLoadingCnicImages] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
   const [address, setAddress] = useState("");
   const [customerKind, setCustomerKind] = useState("Existing");
   const [isActive, setIsActive] = useState(true);
@@ -1077,15 +1219,36 @@ export function CustomerDialog({
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const keyRef = useRef<string>(newIdempotencyKey());
+  const cnicInputRef = useRef<HTMLInputElement | null>(null);
+  const initialCnicRef = useRef<string>("");
+  const latestVersionRef = useRef<number | null>(null);
+  const dirtyFrontRef = useRef(false);
+  const dirtyBackRef = useRef(false);
 
   useEffect(() => {
     if (!open) return;
+    let cancelled = false;
     keyRef.current = newIdempotencyKey();
     setError(null);
+    setSubmitted(false);
+    setDirtyFront(false);
+    setDirtyBack(false);
+    dirtyFrontRef.current = false;
+    dirtyBackRef.current = false;
+    setLoadingCnicImages(false);
+
     if (mode === "edit" && row) {
+      const existingCnic = String(row.cnic ?? "");
+      const existingFront = String(row.cnic_front_image ?? "");
+      const existingBack = String(row.cnic_back_image ?? "");
+      initialCnicRef.current = existingCnic;
+      latestVersionRef.current = row.version;
       setCode(String(row.code ?? ""));
       setName(String(row.name ?? ""));
       setPhone(String(row.phone ?? ""));
+      setCnic(existingCnic);
+      setCnicFront(existingFront);
+      setCnicBack(existingBack);
       setAddress(String(row.address ?? ""));
       setCustomerKind(String(row.customer_kind || "Existing"));
       setIsActive(row.is_active !== false);
@@ -1104,11 +1267,36 @@ export function CustomerDialog({
       setOltType(String(row.olt_type || "Unassigned"));
       setOltPort(String(row.olt_port || "Unassigned"));
       setNotes(String(row.notes ?? ""));
+
+      const needsFetchImages =
+        !limitedVisibility &&
+        ((Boolean(row.has_cnic_front) && !existingFront) || (Boolean(row.has_cnic_back) && !existingBack));
+      if (needsFetchImages) {
+        setLoadingCnicImages(true);
+        api.get("customers", row.id)
+          .then((full) => {
+            if (cancelled) return;
+            if (!dirtyFrontRef.current) setCnicFront(String(full.cnic_front_image ?? ""));
+            if (!dirtyBackRef.current) setCnicBack(String(full.cnic_back_image ?? ""));
+            if (typeof full.version === "number") latestVersionRef.current = full.version;
+          })
+          .catch(() => {
+            // Keep existing metadata; user can still upload new images if needed.
+          })
+          .finally(() => {
+            if (!cancelled) setLoadingCnicImages(false);
+          });
+      }
     } else {
       const today = todayISO();
+      initialCnicRef.current = "";
+      latestVersionRef.current = null;
       setCode("");
       setName("");
       setPhone("");
+      setCnic("");
+      setCnicFront("");
+      setCnicBack("");
       setAddress("");
       setCustomerKind("Existing");
       setIsActive(true);
@@ -1128,7 +1316,10 @@ export function CustomerDialog({
       setOltPort("Unassigned");
       setNotes("");
     }
-  }, [open, mode, row]);
+    return () => {
+      cancelled = true;
+    };
+  }, [open, mode, row, limitedVisibility]);
 
   function onRechargeDateChange(next: string) {
     setRechargeDate(next);
@@ -1143,10 +1334,18 @@ export function CustomerDialog({
   const agreedNum = num(agreedBill);
   const uplift = listNum > 0 && agreedNum > listNum ? agreedNum - listNum : 0;
 
+  const maskedUnchanged = mode === "edit" && isMaskedCnic(initialCnicRef.current) && cnic === initialCnicRef.current;
+
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    setSubmitted(true);
     if (!code.trim() || !name.trim()) {
       setError("Customer ID and Client Name are required.");
+      return;
+    }
+    if (!limitedVisibility && !maskedUnchanged && !isValidPakCnic(cnic)) {
+      setError(CNIC_ERROR_MESSAGE);
+      cnicInputRef.current?.focus();
       return;
     }
     setPending(true);
@@ -1155,6 +1354,7 @@ export function CustomerDialog({
       code: code.trim(),
       name: name.trim(),
       phone: phone.trim(),
+      ...(!limitedVisibility && !maskedUnchanged ? { cnic: cnic.trim() } : {}),
       address: address.trim(),
       customer_kind: customerKind,
       is_active: isActive,
@@ -1176,13 +1376,29 @@ export function CustomerDialog({
     };
 
     try {
+      let savedRow: Row | null = null;
       if (mode === "create") {
-        await api.create("customers", body, keyRef.current);
-        toast.success("Customer added.");
+        const res = await api.create("customers", body, keyRef.current);
+        savedRow = res.row;
       } else if (row) {
-        await api.update("customers", row.id, { ...body, version: row.version });
-        toast.success("Customer updated.");
+        savedRow = await api.update("customers", row.id, { ...body, version: latestVersionRef.current ?? row.version });
       }
+
+      if (savedRow && !limitedVisibility && (dirtyFront || dirtyBack)) {
+        const imgPayload: CnicImagesPayload = { version: savedRow.version };
+        if (dirtyFront) imgPayload.cnic_front_image = cnicFront;
+        if (dirtyBack) imgPayload.cnic_back_image = cnicBack;
+        try {
+          await saveCustomerCnicImages(savedRow.id, imgPayload);
+        } catch (imgErr) {
+          onSaved();
+          toast.error(`Customer saved, but CNIC images failed: ${messageFor(imgErr)}`);
+          onOpenChange(false);
+          return;
+        }
+      }
+
+      toast.success(mode === "create" ? "Customer added." : "Customer updated.");
       onSaved();
       onOpenChange(false);
     } catch (err) {
@@ -1277,6 +1493,31 @@ export function CustomerDialog({
               <Textarea id="c-addr" value={address} maxLength={300} onChange={(e) => setAddress(e.target.value)} />
             </div>
           </div>
+
+          {!limitedVisibility ? (
+            <CnicFields
+              cnic={cnic}
+              onCnicChange={setCnic}
+              frontImage={cnicFront}
+              backImage={cnicBack}
+              onFrontImageChange={(val) => {
+                setCnicFront(val);
+                setDirtyFront(true);
+                dirtyFrontRef.current = true;
+              }}
+              onBackImageChange={(val) => {
+                setCnicBack(val);
+                setDirtyBack(true);
+                dirtyBackRef.current = true;
+              }}
+              loadingImages={loadingCnicImages}
+              limited={limitedVisibility}
+              disabled={pending}
+              submitted={submitted}
+              maskedUnchanged={maskedUnchanged}
+              cnicInputRef={cnicInputRef}
+            />
+          ) : null}
 
           <div className="space-y-3 rounded-lg border bg-muted/20 p-3">
             <p className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Package, Billing &amp; Recharge</p>

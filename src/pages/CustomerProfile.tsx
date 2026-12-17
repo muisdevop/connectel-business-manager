@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  ArrowLeft, CalendarClock, CheckCircle2, Coins, Network, Pencil, Plus,
-  Receipt, RefreshCw, Router, Tag, Trash2, UserCheck, Users, UserX, Wallet,
+  ArrowLeft, CalendarClock, CheckCircle2, Coins, CreditCard, Network, Pencil, Plus,
+  Receipt, RefreshCw, Router, Search, Tag, Trash2, UserCheck, Users, UserX, Wallet,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/auth/AuthContext";
+import { CnicCardSection } from "@/components/CnicFields";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { KpiCard } from "@/components/KpiCard";
 import { LedgerEntryDialog, QuickPaymentDialog, paymentMethodLabel } from "@/components/LedgerDialogs";
@@ -15,15 +16,20 @@ import { EmptyState, ErrorState, Forbidden, Loading } from "@/components/states"
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { api, messageFor } from "@/lib/api";
+import { saveCustomerCnicImages } from "@/lib/cnic";
 import { formatDate, money, num } from "@/lib/format";
-import { canEditRecord } from "@/lib/roles";
+import { canEditRecord, roleLabel } from "@/lib/roles";
 import { navigate } from "@/lib/router";
 import { useSort } from "@/lib/sort";
 import type { OutstandingRow, Row } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { CustomerDialog } from "@/pages/Customers";
+
+const ALL = "__all__";
 
 export function CustomerProfile({ customerId }: { customerId: string }) {
   const { user, can } = useAuth();
@@ -43,6 +49,9 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
   const [allBalances, setAllBalances] = useState<OutstandingRow[]>([]);
   const [collectorName, setCollectorName] = useState<string>("");
   const [showVoided, setShowVoided] = useState(false);
+  const [ledgerSearch, setLedgerSearch] = useState("");
+  const [ledgerUserFilter, setLedgerUserFilter] = useState(ALL);
+  const [ledgerRoleFilter, setLedgerRoleFilter] = useState(ALL);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -86,15 +95,59 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
 
   useEffect(() => { void load(); }, [load]);
 
-  const { sort, onSort, rows: sortedLedger } = useSort(ledgerRows, {
+  const ledgerUsers = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of ledgerRows) {
+      const u = String(r.created_by_name ?? "").trim();
+      if (u) set.add(u);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [ledgerRows]);
+
+  const ledgerRoles = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of ledgerRows) {
+      const role = String(r.created_by_role ?? "").trim();
+      if (role) set.add(role);
+    }
+    return Array.from(set).sort((a, b) => roleLabel(a).localeCompare(roleLabel(b)));
+  }, [ledgerRows]);
+
+  const filteredLedgerRows = useMemo(() => {
+    const q = ledgerSearch.trim().toLowerCase();
+    return ledgerRows.filter((r) => {
+      if (ledgerUserFilter !== ALL && String(r.created_by_name ?? "").trim() !== ledgerUserFilter) return false;
+      if (ledgerRoleFilter !== ALL && String(r.created_by_role ?? "").trim() !== ledgerRoleFilter) return false;
+      if (!q) return true;
+      const roleText = r.created_by_role ? roleLabel(String(r.created_by_role)) : "";
+      const text = [
+        r.date, r.entry_type, r.charge_kind, r.notes, r.invoice_ref,
+        r.payment_method, r.received_by, r.created_by_name, r.created_by_role, roleText,
+      ].map((v) => String(v ?? "")).join(" ").toLowerCase();
+      return text.includes(q);
+    });
+  }, [ledgerRows, ledgerSearch, ledgerUserFilter, ledgerRoleFilter]);
+
+  const { sort, onSort, rows: sortedLedger } = useSort(filteredLedgerRows, {
     date: (r) => r.date,
     entry_type: (r) => r.entry_type,
     charge_kind: (r) => r.charge_kind,
+    details: (r) => String(r.notes || r.invoice_ref || ""),
     bill_amount: (r) => num(r.bill_amount),
     payment_amount: (r) => num(r.payment_amount),
     payment_method: (r) => r.payment_method,
     received_by: (r) => r.received_by,
+    entered_by: (r) => r.created_by_name,
   });
+
+  const filteredTotals = useMemo(() => {
+    const active = filteredLedgerRows.filter((r) => !r.voided);
+    return {
+      count: active.length,
+      billed: active.reduce((a, r) => a + num(r.bill_amount), 0),
+      paid: active.reduce((a, r) => a + num(r.payment_amount), 0),
+    };
+  }, [filteredLedgerRows]);
 
   const totals = useMemo(() => {
     const active = ledgerRows.filter((r) => !r.voided);
@@ -138,6 +191,22 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
     }
   }
 
+  async function handleQuickSaveCnicImages(patch: { cnic_front_image?: string; cnic_back_image?: string }) {
+    if (!canEdit || !customer || limited) return;
+    try {
+      const updated = await saveCustomerCnicImages(customer.id, {
+        version: customer.version,
+        ...patch,
+      });
+      setCustomer(updated);
+      toast.success("CNIC image updated.");
+    } catch (err) {
+      const msg = messageFor(err);
+      toast.error(msg);
+      throw new Error(msg);
+    }
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3 border-b border-border/70 pb-4 sm:flex-row sm:items-start sm:justify-between">
@@ -148,6 +217,12 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">{String(customer.name)}</h1>
             <Badge variant="outline" className="font-mono text-xs">{String(customer.code)}</Badge>
+            {!limited && customer.cnic ? (
+              <Badge variant="outline" className="gap-1 font-mono text-xs">
+                <CreditCard className="size-3 text-muted-foreground" aria-hidden="true" />
+                {String(customer.cnic)}
+              </Badge>
+            ) : null}
             <StatusBadge value={isActive ? "Active" : "Inactive"} />
             <StatusBadge value={String(customer.customer_kind || "Existing")} />
             {collectorName ? (
@@ -257,6 +332,10 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
             {!limited ? (
               <>
                 <div>
+                  <p className="text-xs text-muted-foreground">CNIC Number</p>
+                  <p className="mt-1 font-mono text-sm font-medium">{String(customer.cnic || "—")}</p>
+                </div>
+                <div>
                   <p className="text-xs text-muted-foreground">Distributor Label</p>
                   <p className="mt-1 font-medium">{String(customer.distributor || "—")}</p>
                 </div>
@@ -339,18 +418,82 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
         ) : null}
       </div>
 
+      {/* CNIC & Identity Documents Card */}
+      {!limited ? (
+        <CnicCardSection
+          cnic={String(customer.cnic ?? "")}
+          frontImage={String(customer.cnic_front_image ?? "")}
+          backImage={String(customer.cnic_back_image ?? "")}
+          customerName={String(customer.name ?? "Customer")}
+          canEdit={canEdit && !customer.voided}
+          onEdit={() => setEditOpen(true)}
+          onQuickSaveImages={canEdit && !customer.voided ? handleQuickSaveCnicImages : undefined}
+        />
+      ) : null}
+
       {/* Ledger History Table */}
       <Card className="gap-0 overflow-hidden py-0 shadow-xs">
-        <CardHeader className="flex flex-row items-center justify-between border-b bg-muted/35 py-3">
-          <div>
-            <CardTitle className="text-base">Customer Ledger History ({totals.count})</CardTitle>
-            <CardDescription>All bills, installation/shifting charges, recharges, and Cash/Account receipts.</CardDescription>
+        <CardHeader className="flex flex-col gap-3 border-b bg-muted/35 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="text-base">
+                Customer Ledger History ({filteredLedgerRows.length}{filteredLedgerRows.length !== ledgerRows.length ? ` of ${ledgerRows.length}` : ""})
+              </CardTitle>
+              <CardDescription>All bills, installation/shifting charges, recharges, and Cash/Account receipts.</CardDescription>
+            </div>
+            {canLedgerDelete ? (
+              <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+                <input type="checkbox" checked={showVoided} onChange={(e) => setShowVoided(e.target.checked)} className="accent-primary" />
+                Show voided
+              </label>
+            ) : null}
           </div>
-          {canLedgerDelete ? (
-            <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
-              <input type="checkbox" checked={showVoided} onChange={(e) => setShowVoided(e.target.checked)} className="accent-primary" />
-              Show voided
-            </label>
+          {canViewLedger ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative w-full sm:max-w-xs">
+                <Search className="absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  value={ledgerSearch}
+                  onChange={(e) => setLedgerSearch(e.target.value)}
+                  placeholder="Search type, notes, collector, user…"
+                  className="h-8 pl-8 text-xs"
+                  aria-label="Search customer ledger history"
+                />
+              </div>
+              <Select value={ledgerUserFilter} onValueChange={setLedgerUserFilter}>
+                <SelectTrigger className="h-8 w-[150px] text-xs" aria-label="Filter ledger by user">
+                  <SelectValue placeholder="All users" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={ALL}>All users</SelectItem>
+                  {ledgerUsers.map((u) => <SelectItem key={u} value={u}>{u}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              <Select value={ledgerRoleFilter} onValueChange={setLedgerRoleFilter}>
+                <SelectTrigger className="h-8 w-[150px] text-xs" aria-label="Filter ledger by role">
+                  <SelectValue placeholder="All roles" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={ALL}>All roles</SelectItem>
+                  {ledgerRoles.map((role) => <SelectItem key={role} value={role}>{roleLabel(role)}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              {(ledgerSearch || ledgerUserFilter !== ALL || ledgerRoleFilter !== ALL) ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-8 text-xs"
+                  onClick={() => {
+                    setLedgerSearch("");
+                    setLedgerUserFilter(ALL);
+                    setLedgerRoleFilter(ALL);
+                  }}
+                >
+                  Reset filters
+                </Button>
+              ) : null}
+            </div>
           ) : null}
         </CardHeader>
         <CardContent className="p-0">
@@ -358,8 +501,8 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
             <p className="py-8 text-center text-sm text-muted-foreground">Your account does not have Ledger view permission.</p>
           ) : sortedLedger.length === 0 ? (
             <EmptyState
-              title="No ledger entries for this customer yet"
-              description="Add a monthly bill, installation charge, or record a payment."
+              title={ledgerSearch || ledgerUserFilter !== ALL || ledgerRoleFilter !== ALL ? "No matching ledger entries" : "No ledger entries for this customer yet"}
+              description={ledgerSearch || ledgerUserFilter !== ALL || ledgerRoleFilter !== ALL ? "Try clearing your search or user/role filters." : "Add a monthly bill, installation charge, or record a payment."}
             />
           ) : (
             <div className="overflow-x-auto">
@@ -369,11 +512,12 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
                     <SortableHead label="Date" sortKey="date" sort={sort} onSort={onSort} />
                     <SortableHead label="Type" sortKey="entry_type" sort={sort} onSort={onSort} />
                     <SortableHead label="Charge Kind" sortKey="charge_kind" sort={sort} onSort={onSort} />
-                    <TableHead className="hidden md:table-cell">Details / Notes</TableHead>
+                    <SortableHead label="Details / Notes" sortKey="details" sort={sort} onSort={onSort} className="hidden md:table-cell" />
                     <SortableHead label="Bill (Rs)" sortKey="bill_amount" sort={sort} onSort={onSort} align="right" />
                     <SortableHead label="Paid (Rs)" sortKey="payment_amount" sort={sort} onSort={onSort} align="right" />
                     <SortableHead label="Method" sortKey="payment_method" sort={sort} onSort={onSort} className="hidden md:table-cell" />
                     <SortableHead label="Collected By" sortKey="received_by" sort={sort} onSort={onSort} className="hidden lg:table-cell" />
+                    <SortableHead label="Entered By" sortKey="entered_by" sort={sort} onSort={onSort} className="hidden xl:table-cell" />
                     {(canLedgerEdit || canLedgerDelete) ? <TableHead className="w-px"><span className="sr-only">Actions</span></TableHead> : null}
                   </TableRow>
                 </TableHeader>
@@ -404,6 +548,18 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
                         <TableCell className="hidden text-xs text-muted-foreground lg:table-cell">
                           {String(r.received_by || "—")}
                         </TableCell>
+                        <TableCell className="hidden text-xs xl:table-cell">
+                          {r.created_by_name ? (
+                            <>
+                              <span className="block font-medium">{String(r.created_by_name)}</span>
+                              {r.created_by_role ? (
+                                <span className="block text-[11px] text-muted-foreground">{roleLabel(String(r.created_by_role))}</span>
+                              ) : null}
+                            </>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </TableCell>
                         {(canLedgerEdit || canLedgerDelete) ? (
                           <TableCell className="text-right">
                             <div className="inline-flex items-center gap-1">
@@ -426,10 +582,13 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
                 </TableBody>
                 <TableFooter>
                   <TableRow>
-                    <TableCell colSpan={4} className="font-medium">Active Ledger Summary</TableCell>
-                    <TableCell className="text-right font-semibold tabular-nums">{money(totals.billed)}</TableCell>
-                    <TableCell className="text-right font-semibold text-emerald-600 tabular-nums dark:text-emerald-400">{money(totals.paid)}</TableCell>
-                    <TableCell colSpan={(canLedgerEdit || canLedgerDelete) ? 3 : 2} className="text-xs text-muted-foreground">
+                    <TableCell colSpan={3} className="font-medium">
+                      {ledgerSearch || ledgerUserFilter !== ALL || ledgerRoleFilter !== ALL ? "Filtered Ledger Summary" : "Active Ledger Summary"}
+                    </TableCell>
+                    <TableCell className="hidden md:table-cell" />
+                    <TableCell className="text-right font-semibold tabular-nums">{money(filteredTotals.billed)}</TableCell>
+                    <TableCell className="text-right font-semibold text-emerald-600 tabular-nums dark:text-emerald-400">{money(filteredTotals.paid)}</TableCell>
+                    <TableCell colSpan={(canLedgerEdit || canLedgerDelete) ? 4 : 3} className="hidden text-xs text-muted-foreground md:table-cell">
                       Balance: {money(pending)}
                     </TableCell>
                   </TableRow>
