@@ -7,6 +7,7 @@ import { initials } from "@/lib/format";
 import { roleLabel } from "@/lib/roles";
 import { APP_VERSION } from "@/lib/version";
 import { ThemeToggle } from "@/components/ThemeToggle";
+import { RegisterStatusBar } from "@/components/RegisterStatusBar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
@@ -37,6 +38,7 @@ function activeNavLabel(
 ): string {
   const resolved = path === "/" ? firstAccessibleRoute(permissions, assignedCustomersOnly) : path;
   if (resolved.startsWith("/customers/")) return "Customer Profile";
+  if (resolved === "/registers") return "Registers & Shifts";
   for (const g of NAV) {
     for (const item of g.items) {
       if (item.path === resolved) return item.label;
@@ -57,7 +59,8 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
       {NAV.map((group) => {
         const items = group.items.filter((item) => {
           if (!can(item.module, "view")) return false;
-          if (scoped && ["reconciliation", "pnl", "salary_liabilities", "audit", "stock"].includes(item.module)) {
+          if (item.roles && (!user || !item.roles.includes(user.role))) return false;
+          if (scoped && ["reconciliation", "cashbook", "pnl", "salary_liabilities", "audit", "stock"].includes(item.module)) {
             return false;
           }
           return true;
@@ -221,7 +224,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </SheetContent>
 
         <div className="flex min-h-dvh flex-col md:pl-64">
-          <header className="sticky top-0 z-20 flex h-14 items-center gap-3 border-b border-border/80 bg-background/85 px-3 backdrop-blur-md sm:px-6">
+          <header className="sticky top-0 z-20 flex h-14 items-center gap-1.5 border-b border-border/80 bg-background/85 px-2.5 backdrop-blur-md sm:gap-3 sm:px-6">
             <SheetTrigger asChild>
               <Button variant="ghost" size="icon" className="md:hidden" aria-label="Open navigation">
                 <Menu />
@@ -235,7 +238,8 @@ export function AppShell({ children }: { children: ReactNode }) {
               <span className="text-xs text-muted-foreground/50">/</span>
               <span className="text-sm font-semibold text-foreground">{sectionName}</span>
             </div>
-            <div className="ml-auto flex items-center gap-2">
+            <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
+              <RegisterStatusBar />
               <Badge variant="outline" className="hidden border-border/80 bg-card font-mono text-[11px] font-normal text-muted-foreground sm:inline-flex">
                 v{APP_VERSION}
               </Badge>

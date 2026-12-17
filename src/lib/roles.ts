@@ -26,9 +26,9 @@ export const MODULE_LABELS: { module: Module; label: string; group: string }[] =
   { module: "expenses", label: "Expenses", group: "Operations & Cash" },
   { module: "salaries", label: "Salaries", group: "Operations & Team" },
   { module: "employees", label: "Employees", group: "Operations & Team" },
-  { module: "reconciliation", label: "Day Start & Closing", group: "Operations & Cash" },
+  { module: "reconciliation", label: "Registers & Shifts", group: "Accounting" },
   { module: "users", label: "Users & RBAC", group: "Administration" },
-  { module: "cashbook", label: "Cashbook (Legacy)", group: "Future / Reports" },
+  { module: "cashbook", label: "Cashbook & Journal", group: "Accounting" },
   { module: "stock", label: "Stock", group: "Future / Reports" },
   { module: "items", label: "Items", group: "Future / Reports" },
   { module: "salary_liabilities", label: "Salary Liabilities", group: "Future / Reports" },
@@ -46,7 +46,7 @@ export function canEditRecord(user: User | null, row: Row, hasEditPermission: bo
   if (user.role === "cashier" && ("income_type" in row || "voucher_ref" in row || "entry_type" in row)) {
     return row.created_by === user.id && (row.approval_status === "pending" || row.approval_status === "rejected");
   }
-  if (user.role === "cashier" && "transfer_kind" in row) {
+  if ((user.role === "cashier" || user.role === "accountant") && "transfer_kind" in row) {
     return row.created_by === user.id && (row.status === "pending" || row.status === "rejected");
   }
   return user.edit_own_only ? row.created_by === user.id : true;

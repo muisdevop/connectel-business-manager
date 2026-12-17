@@ -4,15 +4,23 @@ import { can, ROLES, resolveAssignedOnly, resolveLimitedVisibility, resolveMaskP
 
 const userFields = ['username', 'display_name', 'role', 'permissions', 'edit_own_only', 'employee_id',
   'assigned_customers_only', 'limited_visibility', 'mask_phone', 'is_active'];
-const specialModules = { users: 'users', sessions: 'users', administration: 'users', settings: 'customers' };
+const specialModules = { users: 'users', sessions: 'users', administration: 'users', settings: 'customers', journal_entries: 'cashbook' };
 const moduleOf = (resource) => RESOURCES[resource]?.module ?? specialModules[resource];
 
 // Only domain fields enter history. Authentication material, request bodies,
 // idempotency fingerprints and session identifiers are never copied.
 function differences(resource, before, after) {
   const spec = RESOURCES[resource];
-  const fields = spec ? [...Object.keys(spec.fields), spec.byField, 'voided', 'approval_status', 'status', 'from_register_owner', 'to_register_owner', 'review_note', 'reviewed_by', 'reviewed_at'].filter(Boolean)
-    : resource === 'users' ? userFields : resource === 'settings' ? ['value'] : [];
+  const fields = spec ? [
+    ...Object.keys(spec.fields), spec.byField, 'voided', 'approval_status', 'status',
+    'from_register_owner', 'to_register_owner', 'settlement_date', 'review_note', 'reviewed_by', 'reviewed_at',
+    'owner_role', 'opened_at', 'opened_by', 'opening_override_reason', 'closed_at', 'closed_by',
+    'variance_reason', 'denominations', 'reopened_at', 'reopened_by', 'reopen_reason', 'reopen_count',
+    'handover_cash', 'handover_bank', 'retained_closing_cash', 'retained_closing_bank',
+  ].filter(Boolean)
+    : resource === 'users' ? userFields
+      : resource === 'journal_entries' ? ['voucher_no', 'date', 'description', 'reference', 'source_type', 'is_reversed', 'reverses_entry_id', 'total_amount', 'reason']
+        : resource === 'settings' ? ['value'] : [];
   const changes = {};
   for (const key of fields) {
     const oldValue = before?.[key] ?? null;

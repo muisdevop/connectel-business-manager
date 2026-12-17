@@ -17,6 +17,8 @@ import { resourceRoute, reviewQueue, reviewEntry, updateCustomerCnicImages, revi
 import {
   dashboardReport, pnlReport, outstandingReport, stockReport, salaryLiabilitiesReport, reconciliationReport, accountRegistersReport,
 } from './reports.mjs';
+import { assertRegisterOpen, closeRegister, getRegisterStatus, openRegister, reopenRegister } from './register-sessions.mjs';
+import { cashbookReport, createManualJournal, journalReport, reverseManualJournal, syncAccountOpeningJournal, trialBalanceReport } from './journal.mjs';
 import { listUsers, createUser, updateUser, deactivateUser } from './users.mjs';
 import { auditReport, recordEvent } from './audit.mjs';
 import { seedAll } from './seed.mjs';
@@ -42,6 +44,7 @@ function unauthorized(state) {
 function appErrorResponse(error) {
   const body = { error: error.code };
   if (error.field) body.field = error.field;
+  if (error.details) body.details = error.details;
   return json(body, error.status);
 }
 
@@ -158,6 +161,7 @@ async function seedRoute(db, request) {
 }
 
 const BUSINESS_TABLES = [
+  'journal_lines', 'journal_entries',
   'income', 'customer_ledger', 'expenses', 'cashbook', 'salary_payments', 'stock_transactions',
   'salary_liabilities', 'daily_salary_accrual', 'daily_reconciliation', 'register_transfers', 'customers', 'items', 'employees',
 ];
@@ -172,6 +176,12 @@ async function clearBusinessDataRoute(ctx) {
     const res = await db.from(table).deleteAll();
     if (res.error) throw new AppError('database_unavailable', 503);
     cleared[table] = Array.isArray(res.data) ? res.data.length : 0;
+  }
+  // Keep preserved treasury account opening balances mirrored in the journal.
+  for (const acct of rows(await db.from('accounts').select('*'))) {
+    if (!acct.voided && Number(acct.opening_balance) > 0) {
+      await syncAccountOpeningJournal(db, user, acct, { deterministic: true, now: acct.created_at });
+    }
   }
   await recordEvent(db, user, 'administration', null, {}, {
     action: 'cleared', label: 'Cleared ' + Object.values(cleared).reduce((sum, count) => sum + count, 0) + ' business records',
@@ -348,6 +358,9 @@ const REPORTS = {
   '/api/salary-liabilities': salaryLiabilitiesReport,
   '/api/reconciliation': reconciliationReport,
   '/api/account-registers': accountRegistersReport,
+  '/api/registers/status': getRegisterStatus,
+  '/api/trial-balance': trialBalanceReport,
+  '/api/cashbook': cashbookReport,
   '/api/audit': auditReport,
 };
 
@@ -422,6 +435,28 @@ async function route(db, request, origin, enforceOrigin, changes) {
   }
   if (path === '/api/register-transfers/review') {
     if (method === 'POST') return reviewTransfer(ctx);
+    throw new AppError('method_not_allowed', 405);
+  }
+  if (path === '/api/registers/open') {
+    if (method === 'POST') return openRegister(ctx);
+    throw new AppError('method_not_allowed', 405);
+  }
+  if (path === '/api/registers/close') {
+    if (method === 'POST') return closeRegister(ctx);
+    throw new AppError('method_not_allowed', 405);
+  }
+  if (path === '/api/registers/reopen') {
+    if (method === 'POST') return reopenRegister(ctx);
+    throw new AppError('method_not_allowed', 405);
+  }
+  if (path === '/api/journal') {
+    if (method === 'GET') return journalReport(ctx);
+    if (method === 'POST') return createManualJournal(ctx, assertRegisterOpen);
+    throw new AppError('method_not_allowed', 405);
+  }
+  const journalRev = path.match(/^\/api\/journal\/([0-9a-f-]{36})\/reverse$/);
+  if (journalRev && UUID_RE.test(journalRev[1])) {
+    if (method === 'POST') return reverseManualJournal(ctx, journalRev[1], assertRegisterOpen);
     throw new AppError('method_not_allowed', 405);
   }
   if (path === '/api/me') {

@@ -16,12 +16,15 @@ import { Expenses } from "@/pages/Expenses";
 import { Salaries } from "@/pages/Salaries";
 import { Employees } from "@/pages/Employees";
 import { Reconciliation } from "@/pages/Reconciliation";
+import { Accounts } from "@/pages/Accounts";
+import { Transfers } from "@/pages/Transfers";
 import { Users } from "@/pages/Users";
 import { ComingSoon } from "@/pages/ComingSoon";
 import { NotFound } from "@/pages/NotFound";
 
 const Pnl = lazy(() => import("@/pages/Pnl").then(({ Pnl }) => ({ default: Pnl })));
 const Audit = lazy(() => import("@/pages/Audit").then(({ Audit }) => ({ default: Audit })));
+const Cashbook = lazy(() => import("@/pages/Cashbook").then(({ Cashbook }) => ({ default: Cashbook })));
 
 function Page({ path }: { path: string }) {
   const { permissions, user } = useAuth();
@@ -36,6 +39,7 @@ function Page({ path }: { path: string }) {
   switch (resolved) {
     case "/pnl": return <Suspense fallback={<Loading />}><Pnl /></Suspense>;
     case "/audit": return <Suspense fallback={<Loading />}><Audit /></Suspense>;
+    case "/cashbook": return <Suspense fallback={<Loading />}><Cashbook /></Suspense>;
     case "/dashboard": return <Dashboard />;
     case "/customers": return <Customers />;
     case "/ledger": return <CustomerLedger />;
@@ -43,7 +47,10 @@ function Page({ path }: { path: string }) {
     case "/expenses": return <Expenses />;
     case "/salaries": return <Salaries />;
     case "/employees": return <Employees />;
-    case "/reconciliation": return <Reconciliation />;
+    case "/reconciliation":
+    case "/registers": return <Reconciliation />;
+    case "/accounts": return <Accounts />;
+    case "/transfers": return <Transfers />;
     case "/users": return <Users />;
     default: return <NotFound />;
   }

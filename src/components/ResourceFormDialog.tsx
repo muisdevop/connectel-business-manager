@@ -10,6 +10,8 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { AccountSelect } from "@/components/AccountSelect";
+import { RegisterGateNotice } from "@/components/RegisterGateNotice";
 import { useAuth } from "@/auth/AuthContext";
 import { api, ApiError, messageFor, newIdempotencyKey } from "@/lib/api";
 import { currentMonth, todayISO } from "@/lib/format";
@@ -222,6 +224,8 @@ export function ResourceFormDialog({
   }
 
   const wide = config.fields.length > 6;
+  const isGated = ["income", "expenses", "salaries", "ledger"].includes(resource);
+  const activeDate = config.dateField ? (values[config.dateField] ?? "") : "";
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!pending) onOpenChange(next); }}>
@@ -230,6 +234,8 @@ export function ResourceFormDialog({
           <DialogTitle>{mode === "create" ? `Add ${config.singular}` : `Edit ${config.singular}`}</DialogTitle>
           <DialogDescription>{config.description}</DialogDescription>
         </DialogHeader>
+
+        {isGated ? <RegisterGateNotice date={activeDate} enabled={open} onNavigate={() => onOpenChange(false)} /> : null}
 
         {uncertain ? (
           <Alert variant="destructive">
@@ -253,6 +259,19 @@ export function ResourceFormDialog({
             if (field.showWhen) {
               const current = values[field.showWhen.field] ?? "";
               if (!field.showWhen.values.includes(current)) return null;
+            }
+            if (field.name === "account_id") {
+              return (
+                <AccountSelect
+                  key={field.name}
+                  id={`field-${field.name}`}
+                  label={field.label}
+                  paymentMethod={values.payment_method || "Cash"}
+                  value={values.account_id === NONE ? "" : (values.account_id ?? "")}
+                  onChange={(next) => setValue("account_id", next || NONE)}
+                  accounts={refData.accounts}
+                />
+              );
             }
             return (
               <FieldControl

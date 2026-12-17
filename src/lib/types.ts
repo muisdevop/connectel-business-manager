@@ -180,6 +180,7 @@ export type Submission = { resource: "income" | "expenses" | "ledger"; cashier: 
 
 export interface Dashboard {
   cashier_days?: CashierDay[];
+  accountant_days?: CashierDay[];
   pending_handovers?: number;
   revision: number;
   daily?: DailyCashFlow[];
@@ -350,8 +351,29 @@ export interface SalaryLiabilitiesReport {
   total: number;
 }
 
+export type ShiftStatus = "not_started" | "open" | "closed";
+
+export interface RegisterDenominations {
+  "5000"?: number;
+  "1000"?: number;
+  "500"?: number;
+  "100"?: number;
+  "50"?: number;
+  "20"?: number;
+  "10"?: number;
+  coins?: number;
+  total?: number;
+}
+
 export interface ReconciliationRow {
   date: string;
+  register_owner?: string;
+  owner_role?: string;
+  owner_name?: string;
+  owner_username?: string;
+  status: ShiftStatus;
+  session_id: string | null;
+  version: number | null;
   opening_cash: number;
   cash_received: number;
   cash_paid: number;
@@ -368,15 +390,40 @@ export interface ReconciliationRow {
   register_cash_paid: number;
   register_bank_received: number;
   register_bank_paid: number;
+  bank_activity_received?: number;
+  bank_activity_paid?: number;
   transfers_cash_in?: number;
   transfers_cash_out?: number;
   transfers_bank_in?: number;
   transfers_bank_out?: number;
+  operating_cash_out?: number;
+  operating_bank_out?: number;
+  handover_cash_accepted?: number;
+  handover_bank_accepted?: number;
+  handover_cash_pending?: number;
+  handover_bank_pending?: number;
+  pending_in_cash?: number;
+  pending_in_bank?: number;
   pending_handovers_cash?: number;
   pending_handovers_bank?: number;
+  journal_cash_net?: number;
+  journal_bank_net?: number;
   retained_cash?: number;
   retained_bank?: number;
   checked_by: string;
+  notes?: string;
+  opened_at?: string | null;
+  opened_by?: string | null;
+  opening_override_reason?: string | null;
+  closed_at?: string | null;
+  closed_by?: string | null;
+  variance_reason?: string | null;
+  denominations?: RegisterDenominations | null;
+  reopened_at?: string | null;
+  reopened_by?: string | null;
+  reopen_reason?: string | null;
+  reopen_count?: number;
+  can_reopen?: boolean;
   has_record: boolean;
 }
 
@@ -386,29 +433,59 @@ export interface ReconciliationReport {
   rows: ReconciliationRow[];
 }
 
+export interface CloseBlocker {
+  code: string;
+  count: number;
+  names?: string[];
+  message: string;
+}
+
+export interface RegisterStatus {
+  date: string;
+  today: string;
+  register_owner: string;
+  owner_role: string;
+  requires_own_register: boolean;
+  can_reconciliation: boolean;
+  office_status: ShiftStatus;
+  office_open_date: string | null;
+  open_session: ReconciliationRow | null;
+  current_session: ReconciliationRow | null;
+  expected_opening: { cash: number; bank: number; source_date: string | null; source_label: string };
+  blockers: CloseBlocker[];
+  pending_handovers_in: number;
+  pending_handovers_out: number;
+  gl_balance: { cash: number; bank: number } | null;
+}
+
 export type AccountType = "cash" | "bank" | "wallet";
-export type TransferKind = "cashier_handover" | "contra" | "upper_handover";
+export type TransferKind = "cashier_handover" | "accountant_handover" | "float_funding" | "contra" | "collector_settlement" | "upper_handover";
 export type TransferChannel = "Cash" | "Bank";
 export type TransferStatus = "pending" | "accepted" | "rejected";
+export type GlType = "asset" | "liability" | "equity" | "revenue" | "expense";
 
 export interface Account extends Row {
   code: string;
   name: string;
   account_type: AccountType;
   opening_balance: string | null;
+  opening_date?: string | null;
+  is_system?: boolean;
   is_active: boolean;
   notes: string;
 }
 
 export interface RegisterTransfer extends Row {
   date: string;
+  settlement_date?: string | null;
   transfer_kind: TransferKind;
   channel: TransferChannel;
   amount: string;
   from_register_owner: string;
   from_account_id: string | null;
+  from_user_id?: string | null;
   to_register_owner: string;
-  to_account_id: string;
+  to_account_id: string | null;
   to_user_id: string | null;
   status: TransferStatus;
   reviewed_by: string | null;
@@ -420,20 +497,29 @@ export interface RegisterTransfer extends Row {
   from_account_code?: string;
   to_account_name?: string;
   to_account_code?: string;
+  from_label?: string;
+  to_label?: string;
+  from_user_name?: string;
   to_user_name?: string;
+  to_user_role?: string;
+  can_review?: boolean;
 }
 
 export interface AccountLedgerEntry {
   id: string;
+  entry_id?: string;
+  voucher_no?: string;
   date: string;
   created_at: string;
-  source: "opening" | "income" | "expense" | "salary" | "transfer_in" | "transfer_out";
+  source: string;
   description: string;
   reference: string;
+  memo?: string;
   channel: string;
   inflow: number;
   outflow: number;
   running_balance: number;
+  is_reversed?: boolean;
   actor_name?: string;
   actor_role?: string;
   transfer_kind?: string;
@@ -444,36 +530,63 @@ export interface AccountRegisterSummary {
   code: string;
   name: string;
   account_type: AccountType;
+  is_system?: boolean;
   is_active: boolean;
+  opening_date?: string | null;
   notes?: string;
   version?: number;
   opening_balance?: number;
+  period_opening?: number;
   total_in?: number;
   total_out?: number;
   balance?: number;
   pending_in?: number;
+  pending_out?: number;
   ledger?: AccountLedgerEntry[];
 }
 
 export interface CashierRegisterSummary {
+  owner_id?: string;
   cashier_id: string;
+  owner_role?: string;
+  name?: string;
   cashier_name: string;
+  username?: string;
   cashier_username: string;
+  date?: string | null;
   last_date: string | null;
+  status?: ShiftStatus;
+  session_id?: string | null;
+  version?: number | null;
+  open_date?: string | null;
   opening_cash: number;
   opening_bank: number;
   income_cash: number;
   income_bank: number;
   expenses_cash: number;
   expenses_bank: number;
+  bank_activity_received?: number;
+  bank_activity_paid?: number;
+  transfers_cash_in?: number;
+  transfers_bank_in?: number;
+  operating_cash_out?: number;
+  operating_bank_out?: number;
+  expected_cash?: number;
+  expected_bank?: number;
   closing_cash: number | null;
   closing_bank: number | null;
+  cash_difference?: number | null;
+  bank_difference?: number | null;
   handed_over_cash: number;
   handed_over_bank: number;
   pending_handover_cash: number;
   pending_handover_bank: number;
   retained_cash: number;
   retained_bank: number;
+  gl_cash_balance?: number;
+  gl_bank_balance?: number;
+  reopen_count?: number;
+  variance_reason?: string | null;
   total_handed_over_cash: number;
   total_handed_over_bank: number;
   total_pending_cash: number;
@@ -484,12 +597,27 @@ export interface UpperUserOption {
   id: string;
   username: string;
   display_name: string;
-  role: "admin" | "accountant";
+  role: Role;
+}
+
+export interface ConsolidatedTotals {
+  office_cash: number;
+  office_bank: number;
+  office_wallet: number;
+  office_total: number;
+  accountants_cash: number;
+  cashiers_cash: number;
+  cashiers_bank: number;
+  collectors_clearing: number;
+  in_transit: number;
+  grand_total_funds: number;
 }
 
 export interface AccountRegisterReport {
-  role_view: "office" | "cashier";
+  role_view: "office" | "accountant" | "cashier";
+  date?: string;
   accounts: AccountRegisterSummary[];
+  target_accounts?: AccountRegisterSummary[];
   totals?: {
     cash_balance: number;
     bank_balance: number;
@@ -497,11 +625,138 @@ export interface AccountRegisterReport {
     total_balance: number;
     pending_handovers_total: number;
   };
+  consolidated_totals?: ConsolidatedTotals;
   pending_handovers?: RegisterTransfer[];
   transfers: RegisterTransfer[];
   cashier_registers?: CashierRegisterSummary[];
+  accountant_registers?: CashierRegisterSummary[];
+  collector_registers?: CashierRegisterSummary[];
   cashier_summary?: CashierRegisterSummary;
+  accountant_summary?: CashierRegisterSummary | null;
+  office_summary?: ReconciliationRow | null;
+  team_shifts?: ReconciliationRow[];
   upper_users: UpperUserOption[];
+  admin_users?: UpperUserOption[];
+  accountant_users?: UpperUserOption[];
+  cashier_users?: UpperUserOption[];
+  collector_users?: UpperUserOption[];
+}
+
+export interface ChartOfAccountItem {
+  gl_code: string;
+  gl_name: string;
+  gl_type: GlType;
+  account_id: string | null;
+  custody_owner: string | null;
+  channel: string | null;
+  manual_allowed: boolean;
+  account_type?: AccountType;
+}
+
+export interface JournalLine {
+  id: string;
+  line_no: number;
+  gl_code: string;
+  gl_name: string;
+  gl_type: GlType;
+  account_id: string | null;
+  custody_owner: string | null;
+  channel: string | null;
+  debit: number;
+  credit: number;
+  memo: string;
+}
+
+export interface JournalEntry {
+  id: string;
+  voucher_no: string;
+  date: string;
+  source_type: string;
+  source_id: string | null;
+  description: string;
+  reference: string;
+  register_owner: string;
+  is_reversed: boolean;
+  reverses_entry_id: string | null;
+  created_by: string;
+  created_by_name: string;
+  created_by_role: string;
+  created_at: string;
+  total_debit: number;
+  total_credit: number;
+  lines: JournalLine[];
+}
+
+export interface JournalReport {
+  rows: JournalEntry[];
+  total: number;
+  total_debit: number;
+  total_credit: number;
+  is_balanced: boolean;
+  chart_of_accounts: ChartOfAccountItem[];
+}
+
+export interface TrialBalanceRow {
+  gl_code: string;
+  gl_name: string;
+  gl_type: GlType;
+  total_debit: number;
+  total_credit: number;
+  net_debit: number;
+  net_credit: number;
+}
+
+export interface TrialBalanceReport {
+  as_of: string;
+  from: string | null;
+  rows: TrialBalanceRow[];
+  totals: {
+    total_debit: number;
+    total_credit: number;
+    net_debit: number;
+    net_credit: number;
+    difference: number;
+    is_balanced: boolean;
+  };
+}
+
+export interface CashbookBookOption {
+  gl_code: string;
+  label: string;
+  kind: string;
+  account_id?: string;
+  custody_owner: string | null;
+  channel: string;
+}
+
+export interface CashbookRow {
+  id: string;
+  entry_id: string;
+  voucher_no: string;
+  date: string;
+  source_type: string;
+  description: string;
+  reference: string;
+  memo: string;
+  debit: number;
+  credit: number;
+  running_balance: number;
+  is_reversed: boolean;
+  actor_name: string;
+  actor_role: string;
+  created_at: string;
+}
+
+export interface CashbookReport {
+  from: string | null;
+  to: string | null;
+  selected_book: CashbookBookOption | null;
+  books: CashbookBookOption[];
+  opening_balance: number;
+  total_in: number;
+  total_out: number;
+  closing_balance: number;
+  rows: CashbookRow[];
 }
 
 export interface AuditEvent {

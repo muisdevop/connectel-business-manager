@@ -6,6 +6,8 @@ import { api, ApiError, messageFor, newIdempotencyKey } from "@/lib/api";
 import { formatDate, money, num, todayISO } from "@/lib/format";
 import type { OutstandingRow, Row } from "@/lib/types";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { AccountSelect } from "@/components/AccountSelect";
+import { RegisterGateNotice } from "@/components/RegisterGateNotice";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -53,6 +55,7 @@ export function QuickPaymentDialog({
   const [chargeKind, setChargeKind] = useState("Monthly Billing");
   const [paymentAmount, setPaymentAmount] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("Cash");
+  const [accountId, setAccountId] = useState("");
   const [receivedBy, setReceivedBy] = useState("");
   const [invoiceRef, setInvoiceRef] = useState("");
   const [notes, setNotes] = useState("");
@@ -75,6 +78,7 @@ export function QuickPaymentDialog({
     setError(null);
     setDate(todayISO());
     setPaymentMethod("Cash");
+    setAccountId("");
     setReceivedBy(user?.display_name || user?.username || "");
     setInvoiceRef("");
     setNotes("");
@@ -130,6 +134,7 @@ export function QuickPaymentDialog({
         bill_amount: 0,
         payment_amount: amt,
         payment_method: paymentMethod,
+        account_id: accountId || null,
         received_by: receivedBy.trim(),
         invoice_ref: invoiceRef.trim(),
         notes: notes.trim(),
@@ -161,6 +166,8 @@ export function QuickPaymentDialog({
               : "Saves to Customer Ledger and automatically updates Income and pending balances."}
           </DialogDescription>
         </DialogHeader>
+
+        <RegisterGateNotice date={date} enabled={open} onNavigate={() => onOpenChange(false)} />
 
         {error ? (
           <Alert variant="destructive">
@@ -225,6 +232,8 @@ export function QuickPaymentDialog({
               </SelectContent>
             </Select>
           </div>
+
+          <AccountSelect id="qp-account" paymentMethod={paymentMethod} value={accountId} onChange={setAccountId} />
 
           <div className="space-y-1.5">
             <Label htmlFor="qp-received-by">Received By (Collector)<span className="text-destructive">*</span></Label>
@@ -295,6 +304,7 @@ export function LedgerEntryDialog({
   const [billAmount, setBillAmount] = useState("");
   const [paymentAmount, setPaymentAmount] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("Cash");
+  const [accountId, setAccountId] = useState("");
   const [receivedBy, setReceivedBy] = useState("");
   const [wireInstalled, setWireInstalled] = useState(false);
   const [routerInstalled, setRouterInstalled] = useState(false);
@@ -338,6 +348,7 @@ export function LedgerEntryDialog({
     if (mode === "edit" && row) {
       setCustomerId(String(row.customer_id ?? ""));
       setDate(String(row.date ?? todayISO()));
+      setAccountId(String(row.account_id ?? ""));
       setDueDate(String(row.due_date ?? ""));
       setEntryType(String(row.entry_type ?? "Invoice"));
       setChargeKind(String(row.charge_kind ?? "Monthly Billing"));
@@ -371,6 +382,7 @@ export function LedgerEntryDialog({
     setDueDate(String(defaultCust?.agreed_billing_date ?? todayISO()));
     setPaymentAmount("");
     setPaymentMethod("Cash");
+    setAccountId("");
     setReceivedBy(user?.display_name || user?.username || "");
     setPackageFrom(String(defaultCust?.package_speed ?? ""));
     setPackageTo("");
@@ -486,6 +498,7 @@ export function LedgerEntryDialog({
       bill_amount: bill,
       payment_amount: paid,
       payment_method: paymentMethod,
+      account_id: paid > 0 ? (accountId || null) : null,
       received_by: receivedBy.trim(),
       wire_charge: wireCharge === "" ? 0 : Number(wireCharge),
       router_charge: routerCharge === "" ? 0 : Number(routerCharge),
@@ -550,6 +563,8 @@ export function LedgerEntryDialog({
               : "Record billing charges, installation or shifting details and payments. Receipts post automatically to Income."}
           </DialogDescription>
         </DialogHeader>
+
+        <RegisterGateNotice date={date} enabled={open} onNavigate={() => onOpenChange(false)} />
 
         {error ? (
           <Alert variant="destructive">
@@ -809,6 +824,8 @@ export function LedgerEntryDialog({
               </SelectContent>
             </Select>
           </div>
+
+          <AccountSelect id="le-account" paymentMethod={paymentMethod} value={accountId} onChange={setAccountId} />
 
           <div className="space-y-1.5">
             <Label htmlFor="le-recby">Received By</Label>

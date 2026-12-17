@@ -37,6 +37,24 @@ const TONES: Record<string, string> = {
   "Monthly Salary": "bg-secondary text-secondary-foreground border-border",
   created: "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/20",
   updated: "bg-sky-500/12 text-sky-700 dark:text-sky-400 border-sky-500/20",
+  // accounting & register lifecycle
+  Open: "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/25",
+  Closed: "bg-slate-500/12 text-slate-700 dark:text-slate-300 border-slate-500/25",
+  "Not Started": "bg-amber-500/12 text-amber-800 dark:text-amber-300 border-amber-500/25",
+  Accepted: "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/25",
+  Rejected: "bg-destructive/12 text-destructive border-destructive/25",
+  Balanced: "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/25",
+  Short: "bg-destructive/12 text-destructive border-destructive/25",
+  Over: "bg-amber-500/12 text-amber-800 dark:text-amber-300 border-amber-500/25",
+  Reversed: "bg-secondary text-muted-foreground border-border",
+  cash: "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/20",
+  bank: "bg-sky-500/12 text-sky-700 dark:text-sky-400 border-sky-500/20",
+  wallet: "bg-violet-500/12 text-violet-700 dark:text-violet-400 border-violet-500/20",
+  asset: "bg-sky-500/12 text-sky-700 dark:text-sky-400 border-sky-500/20",
+  liability: "bg-amber-500/12 text-amber-700 dark:text-amber-400 border-amber-500/20",
+  equity: "bg-violet-500/12 text-violet-700 dark:text-violet-400 border-violet-500/20",
+  revenue: "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/20",
+  expense: "bg-rose-500/12 text-rose-700 dark:text-rose-400 border-rose-500/20",
 };
 
 export function StatusBadge({ value, className }: { value: string; className?: string }) {

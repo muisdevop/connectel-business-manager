@@ -3,8 +3,10 @@
 // Uncertain outcomes (network / 5xx) are flagged so the UI never blind-retries.
 
 import type {
-  AccountRegisterReport, AuditReport, Dashboard, Meta, OutstandingReport, Permissions, PnlReport,
-  PublicUser, ReconciliationReport, RegisterTransfer, Row, SalaryLiabilitiesReport, StockReport, User,
+  AccountRegisterReport, AuditReport, CashbookReport, Dashboard, JournalEntry, JournalReport, Meta,
+  OutstandingReport, Permissions, PnlReport, PublicUser, ReconciliationReport, ReconciliationRow,
+  RegisterDenominations, RegisterStatus, RegisterTransfer, Row, SalaryLiabilitiesReport, StockReport,
+  TrialBalanceReport, User,
 } from "./types";
 
 const BASE = "/functions/v1/app";
@@ -13,13 +15,15 @@ export class ApiError extends Error {
   code: string;
   status: number;
   field?: string;
+  details?: Record<string, unknown>;
   uncertain: boolean;
-  constructor(code: string, status = 0, field?: string, uncertain = false) {
+  constructor(code: string, status = 0, field?: string, uncertain = false, details?: Record<string, unknown>) {
     super(code);
     this.name = "ApiError";
     this.code = code;
     this.status = status;
     this.field = field;
+    this.details = details;
     this.uncertain = uncertain;
   }
 }
@@ -59,10 +63,11 @@ async function send(path: string, init: SendInit = {}): Promise<{ status: number
   if (!response.ok) {
     const code = typeof body?.error === "string" ? body.error : "request_failed";
     const field = typeof body?.field === "string" ? body.field : undefined;
+    const details = body?.details && typeof body.details === "object" ? body.details : undefined;
     if (response.status === 401 && code === "login_required") {
       window.dispatchEvent(new CustomEvent("app:unauthorized"));
     }
-    throw new ApiError(code, response.status, field, response.status >= 500 || response.status === 408);
+    throw new ApiError(code, response.status, field, response.status >= 500 || response.status === 408, details);
   }
   return { status: response.status, body };
 }
@@ -122,11 +127,49 @@ export const api = {
   reconciliation: (from: string, to: string) => request<ReconciliationReport>(`/api/reconciliation${qs({ from, to })}`),
   accountRegisters: (params: { from?: string; to?: string; date?: string } = {}) =>
     request<AccountRegisterReport>(`/api/account-registers${qs(params)}`),
-  reviewTransfer: (id: string, version: number, decision: "accepted" | "rejected", note?: string) =>
+  registerStatus: (date?: string) => request<RegisterStatus>(`/api/registers/status${qs({ date })}`),
+  openRegister: (body: {
+    date: string;
+    opening_cash?: number;
+    opening_bank?: number;
+    opening_override_reason?: string;
+    notes?: string;
+  }) => request<{ session: Row; computed: ReconciliationRow }>("/api/registers/open", { method: "POST", body }),
+  closeRegister: (body: {
+    date: string;
+    version: number;
+    actual_closing_cash: number;
+    actual_closing_bank?: number | null;
+    variance_reason?: string;
+    denominations?: RegisterDenominations | null;
+    handover_cash?: number;
+    handover_cash_to_user_id?: string | null;
+    handover_cash_to_account_id?: string | null;
+    handover_bank?: number;
+    handover_bank_to_user_id?: string | null;
+    handover_bank_to_account_id?: string | null;
+    handover_reference?: string;
+    notes?: string;
+  }) => request<{ session: Row; computed: ReconciliationRow; variance_entry: JournalEntry | null; transfers: RegisterTransfer[] }>(
+    "/api/registers/close", { method: "POST", body },
+  ),
+  reopenRegister: (id: string, version: number, reason: string) =>
+    request<{ session: Row }>("/api/registers/reopen", { method: "POST", body: { id, version, reason } }),
+  reviewTransfer: (id: string, version: number, decision: "accepted" | "rejected", note?: string, settlement_date?: string) =>
     request<RegisterTransfer>("/api/register-transfers/review", {
       method: "POST",
-      body: { id, version, decision, note },
+      body: { id, version, decision, note, ...(settlement_date ? { settlement_date } : {}) },
     }),
+  journal: (params: { from?: string; to?: string; gl_code?: string; account_id?: string; source_type?: string; q?: string; include_reversed?: boolean; limit?: number; offset?: number } = {}) =>
+    request<JournalReport>(`/api/journal${qs(params)}`),
+  createJournal: (body: { date: string; description: string; reference?: string; lines: { gl_code: string; debit: number; credit: number; memo?: string }[] }) =>
+    request<JournalEntry>("/api/journal", { method: "POST", body }),
+  reverseJournal: (id: string, reason: string, date?: string) =>
+    request<JournalEntry>(`/api/journal/${id}/reverse`, { method: "POST", body: { reason, ...(date ? { date } : {}) } }),
+  trialBalance: (params: { as_of?: string; from?: string } = {}) =>
+    request<TrialBalanceReport>(`/api/trial-balance${qs(params)}`),
+  cashbook: (params: { from?: string; to?: string; gl_code?: string; channel?: string } = {}) =>
+    request<CashbookReport>(`/api/cashbook${qs(params)}`),
   updateCustomerCnicImages: (id: string, body: { version: number; cnic_front_image?: string; cnic_back_image?: string }) =>
     request<Row>(`/api/customers/${id}/cnic-images`, { method: "PUT", body }),
   audit: (filters: { limit: number; offset: number; resource: string; action: string; actor_role?: string; q: string; from: string; to: string }, signal: AbortSignal) =>
@@ -209,11 +252,66 @@ const MESSAGES: Record<string, string> = {
   payload_too_large: "That entry is too large to save.",
   logout_unconfirmed: "Sign-out couldn't be confirmed. Please try again.",
   application_auth_not_configured: "Sign-in isn't configured yet. Contact the site administrator.",
+  register_not_open: "Your register for this date is not open. Start Day before recording entries.",
+  register_closed: "The register for this date is closed and locked. Reopen it before modifying entries.",
+  register_not_closed: "Close your register for this date before submitting a closing handover.",
+  previous_register_open: "An earlier register shift is still open. Close it first so its retained float carries forward.",
+  opening_locked: "Opening balance is locked to your prior closed retained float. Request an Opening Float transfer to add starting cash.",
+  reason_required: "Please enter a reason for the audit trail.",
+  variance_reason_required: "Counted closing differs from expected balance. Enter a variance reason to post Cash Short & Over.",
+  pending_entries_exist: "You have unapproved entries on this date. Approve or reject them before closing.",
+  pending_handovers_exist: "Accept or reject pending incoming handover/float transfers before closing.",
+  subordinate_registers_open: "Close all open subordinate registers on this date before closing.",
+  receiver_register_not_open: "Open your register for the settlement date before accepting this transfer.",
+  receiver_register_closed: "Your register for that date is closed. Pick an open shift date as settlement date or reopen that shift.",
+  insufficient_balance: "Amount exceeds the available balance.",
+  unbalanced_journal: "Journal entry must balance: total Debit must equal total Credit.",
+  register_action_required: "Use Start Day, Close Day, or Reopen Shift to manage register sessions.",
+  system_account_locked: "Default system treasury accounts cannot be voided.",
 };
 
+function fmtIso(v: unknown): string {
+  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return "";
+  const [y, m, d] = v.split("-");
+  return `${d}-${m}-${y}`;
+}
+
 export function messageFor(error: unknown): string {
-  const code = error instanceof ApiError ? error.code : "";
+  if (!(error instanceof ApiError)) return "Something went wrong. Please try again.";
+  const { code, details } = error;
+  const d = fmtIso(details?.date);
+  const od = fmtIso(details?.open_date);
+  if (code === "register_not_open" && d) {
+    return details?.scope === "office"
+      ? `Office register for ${d} is not open. Ask Admin to Start Day for this date.`
+      : `Your register for ${d} is not open. Click Start Day in Registers & Shifts before recording entries.`;
+  }
+  if (code === "register_closed" && d) {
+    return `Register for ${d} is closed and locked. Ask a supervisor to reopen it before changing entries.`;
+  }
+  if (code === "register_not_closed" && d) {
+    return `Close your register for ${d} before submitting a handover.`;
+  }
+  if (code === "previous_register_open" && od) {
+    return `Your shift for ${od} is still open. Close it first so its closing float carries forward.`;
+  }
+  if (code === "insufficient_balance" && typeof details?.available === "number") {
+    return `Amount exceeds available balance (Rs ${details.available.toLocaleString("en-US")}).`;
+  }
+  if (code === "subordinate_registers_open" && Array.isArray(details?.names) && details.names.length) {
+    return `Close open subordinate register(s) first: ${(details.names as string[]).join(", ")}.`;
+  }
+  if (code === "receiver_register_not_open" && d) {
+    return `Open your register for ${d} (or choose your currently open shift date as Settlement Date) before accepting.`;
+  }
+  if (code === "receiver_register_closed" && d) {
+    return `Your register for ${d} is closed. Choose an open shift date as Settlement Date or reopen ${d}.`;
+  }
   return MESSAGES[code] ?? "Something went wrong. Please try again.";
+}
+
+export function notifyRegisterChanged(): void {
+  window.dispatchEvent(new CustomEvent("app:register-changed"));
 }
 
 export function isUncertain(error: unknown): boolean {

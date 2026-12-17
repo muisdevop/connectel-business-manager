@@ -36,8 +36,12 @@ function numericAmount({ row: r, resource }: Submission): number {
 }
 
 type ExtendedCashierDay = CashierDay & {
+  transfers_in?: number | null;
   handed_over?: number | null;
+  pending_handover?: number | null;
   retained?: number | null;
+  variance?: number | null;
+  status?: string;
 };
 
 export function CashierReviews({ revision, resource, onEdit, onChange }: {
@@ -258,15 +262,27 @@ export function CashierReviews({ revision, resource, onEdit, onChange }: {
   );
 }
 
-export function CashierTotals({ days }: { days: ExtendedCashierDay[] }) {
+export function CashierTotals({
+  days,
+  title = "Cashier day totals",
+  ariaLabel = "Cashier day totals",
+  entityLabel = "Cashier",
+}: {
+  days: ExtendedCashierDay[];
+  title?: string;
+  ariaLabel?: string;
+  entityLabel?: string;
+}) {
   const [search, setSearch] = useState("");
+  const entityLower = entityLabel.toLowerCase();
   const userRole = useUserRoleFilter(days, {
     userResolver: (d) => d.cashier,
     roleResolver: () => "",
   });
 
+  const hasTransfersIn = useMemo(() => days.some((d) => num(d.transfers_in) > 0), [days]);
   const hasHandover = useMemo(
-    () => days.some((d) => d.handed_over !== undefined || d.retained !== undefined),
+    () => days.some((d) => d.handed_over !== undefined || d.pending_handover !== undefined || d.retained !== undefined),
     [days],
   );
 
@@ -285,57 +301,61 @@ export function CashierTotals({ days }: { days: ExtendedCashierDay[] }) {
     income: (d) => d.income,
     expenses: (d) => d.expenses,
     net: (d) => d.income - d.expenses,
+    transfers_in: (d) => num(d.transfers_in),
     closing: (d) => d.closing,
-    handed_over: (d) => d.handed_over,
+    handed_over: (d) => num(d.handed_over) + num(d.pending_handover),
     retained: (d) => d.retained,
-    variance: (d) => (d.closing == null ? null : d.closing - num(d.opening) - d.income + d.expenses),
+    variance: (d) => (d.variance !== undefined ? d.variance : (d.closing == null ? null : d.closing - num(d.opening) - d.income + d.expenses)),
   });
 
   const income = shown.reduce((n, d) => n + d.income, 0);
   const expenses = shown.reduce((n, d) => n + d.expenses, 0);
+  const transfersInTotal = shown.reduce((n, d) => n + num(d.transfers_in), 0);
   const handedOverTotal = shown.reduce((n, d) => n + num(d.handed_over), 0);
+  const pendingHandoverTotal = shown.reduce((n, d) => n + num(d.pending_handover), 0);
   const retainedTotal = shown.reduce((n, d) => n + num(d.retained), 0);
 
   return (
-    <Card className="gap-3 overflow-hidden py-4" aria-label="Cashier day totals">
+    <Card className="gap-3 overflow-hidden py-4" aria-label={ariaLabel}>
       <div className="flex flex-wrap items-center justify-between gap-2 px-4">
         <div>
-          <h2 className="font-semibold">Cashier day totals</h2>
+          <h2 className="font-semibold">{title}</h2>
           <p className="text-xs text-muted-foreground">Approved entries in the selected month · Cash and bank combined</p>
         </div>
         <UserRoleFilterControls
           search={search}
           onSearchChange={setSearch}
-          searchPlaceholder="Search cashier or date…"
-          searchLabel="Search cashier day totals"
+          searchPlaceholder={`Search ${entityLower} or date…`}
+          searchLabel={`Search ${entityLower} day totals`}
           showUserFilter
           userFilter={userRole.userFilter}
           onUserFilterChange={userRole.setUserFilter}
           users={userRole.users}
           userAriaLabel="Filter by user"
-          userAllLabel="All cashiers"
+          userAllLabel={`All ${entityLower}s`}
           showRoleFilter={false}
         />
       </div>
 
       {!sorted.length ? (
-        <p className="px-4 text-sm text-muted-foreground">No matching cashier activity.</p>
+        <p className="px-4 text-sm text-muted-foreground">No matching {entityLower} activity.</p>
       ) : (
         <div
           role="region"
           tabIndex={0}
-          aria-label="Cashier day totals table"
+          aria-label={`${title} table`}
           className="max-h-80 overflow-auto"
         >
           <Table>
             <TableHeader className="bg-muted/40">
               <TableRow className="hover:bg-transparent">
                 <SortableHead label="Date" sortKey="date" sort={sort} onSort={onSort} />
-                <SortableHead label="Cashier" sortKey="cashier" sort={sort} onSort={onSort} />
+                <SortableHead label={entityLabel} sortKey="cashier" sort={sort} onSort={onSort} />
                 <SortableHead label="Opening" sortKey="opening" sort={sort} onSort={onSort} align="right" />
                 <SortableHead label="Income" sortKey="income" sort={sort} onSort={onSort} align="right" />
                 <SortableHead label="Expenses" sortKey="expenses" sort={sort} onSort={onSort} align="right" />
                 <SortableHead label="Net" sortKey="net" sort={sort} onSort={onSort} align="right" />
+                {hasTransfersIn && <SortableHead label="Transfers in" sortKey="transfers_in" sort={sort} onSort={onSort} align="right" />}
                 <SortableHead label="Counted close" sortKey="closing" sort={sort} onSort={onSort} align="right" />
                 {hasHandover && (
                   <>
@@ -355,14 +375,20 @@ export function CashierTotals({ days }: { days: ExtendedCashierDay[] }) {
                   <TableCell>{money(d.income)}</TableCell>
                   <TableCell>{money(d.expenses)}</TableCell>
                   <TableCell>{money(d.income - d.expenses)}</TableCell>
+                  {hasTransfersIn && <TableCell>{num(d.transfers_in) > 0 ? money(d.transfers_in) : "—"}</TableCell>}
                   <TableCell>{d.closing == null ? (d.opening == null ? "Not started" : "Open") : money(d.closing)}</TableCell>
                   {hasHandover && (
                     <>
-                      <TableCell>{d.handed_over == null ? "—" : money(d.handed_over)}</TableCell>
+                      <TableCell>
+                        <span>{d.handed_over == null ? "—" : money(d.handed_over)}</span>
+                        {num(d.pending_handover) > 0 ? (
+                          <span className="block text-[10px] text-amber-700 dark:text-amber-400">+{money(d.pending_handover)} pending</span>
+                        ) : null}
+                      </TableCell>
                       <TableCell>{d.retained == null ? "—" : money(d.retained)}</TableCell>
                     </>
                   )}
-                  <TableCell>{d.closing == null ? "—" : money(d.closing - num(d.opening) - d.income + d.expenses)}</TableCell>
+                  <TableCell>{d.closing == null ? "—" : money(d.variance !== undefined ? d.variance : (d.closing - num(d.opening) - d.income + d.expenses))}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
@@ -372,10 +398,16 @@ export function CashierTotals({ days }: { days: ExtendedCashierDay[] }) {
                 <TableCell>{money(income)}</TableCell>
                 <TableCell>{money(expenses)}</TableCell>
                 <TableCell>{money(income - expenses)}</TableCell>
+                {hasTransfersIn && <TableCell>{money(transfersInTotal)}</TableCell>}
                 <TableCell />
                 {hasHandover && (
                   <>
-                    <TableCell>{money(handedOverTotal)}</TableCell>
+                    <TableCell>
+                      <span>{money(handedOverTotal)}</span>
+                      {pendingHandoverTotal > 0 ? (
+                        <span className="block text-[10px] font-normal text-amber-700 dark:text-amber-400">+{money(pendingHandoverTotal)} pending</span>
+                      ) : null}
+                    </TableCell>
                     <TableCell>{money(retainedTotal)}</TableCell>
                   </>
                 )}

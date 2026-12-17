@@ -65,7 +65,7 @@ async function checkSort(p, label) {
 async function accountBalance(p, code) {
   const card = p.locator('[data-slot="card"]').filter({ hasText: code }).first();
   await visible(card);
-  const raw = await card.locator('span.text-lg').first().innerText();
+  const raw = await card.locator('p.text-2xl').first().innerText();
   return Number(raw.replace(/Rs |,/g, ''));
 }
 async function kpiMoney(p, label) {
@@ -73,6 +73,30 @@ async function kpiMoney(p, label) {
   await visible(card);
   const raw = await card.locator('p').first().innerText();
   return Number(raw.replace(/Rs |,/g, ''));
+}
+function fmtDate(iso) {
+  const [y, m, d] = iso.split('-');
+  return `${d}-${m}-${y}`;
+}
+async function setRange(p, fromDate = month + '-01', toDate = month + '-31') {
+  if (toDate) await p.getByLabel('To date').fill(toDate);
+  if (fromDate) await p.getByLabel('From date').fill(fromDate);
+  await missing(main(p).locator('div[role=status]'));
+}
+async function openShift(p, targetDay = day, { expectOpening } = {}) {
+  await nav(p, 'reconciliation');
+  await p.getByLabel('Working date').fill(targetDay);
+  const label = fmtDate(targetDay);
+  await visible(main(p).getByText(new RegExp(label)).first());
+  await visible(btn(p, 'Start Day'));
+  await btn(p, 'Start Day').click();
+  await visible(dialog(p).getByText(new RegExp(`Start Day — ${label}`)));
+  if (expectOpening !== undefined) {
+    await visible(dialog(p).getByText('Rs ' + expectOpening).first());
+  }
+  await btn(dialog(p), 'Confirm & Open Register').click();
+  await missing(dialog(p));
+  await visible(btn(p, 'Close Day'));
 }
 async function choose(p, trigger, name) {
   await trigger.click();
@@ -124,7 +148,7 @@ async function addUser(p, username, role, linked = false) {
   await choose(p, p.locator('#u-role'), role);
   if (linked) await choose(p, p.locator('#u-employee'), /Field One/);
   if (username === 'custom') {
-    for (const name of ['Employees view', 'Salaries view', 'Day Start & Closing view', 'Income create', 'Expenses create']) {
+    for (const name of ['Employees view', 'Salaries view', 'Registers & Shifts view', 'Income create', 'Expenses create']) {
       await p.getByRole('checkbox', { name, exact: true }).click();
     }
   }
@@ -250,9 +274,22 @@ async function run() {
   await collector.goto(base + blockedProfile);
   await visible(text(collector, /permission|not found/i));
   pass('Collector assignment, masked phone, CNIC & image redaction, direct unassigned URL rejection and empty scope');
-  await Promise.all([admin, accountant, cashier, peer, viewer, custom].map(reportMonth));
+  // Verify strict Start Day gate before any register is opened
   await nav(collector, 'ledger');
   await visible(row(collector, 'Test Fibre'));
+  await btn(collector, 'Receive payment').click();
+  await collector.fill('#qp-date', day);
+  await visible(dialog(collector).getByText(/not open yet/i));
+  await collector.fill('#qp-amount', '110');
+  await collector.fill('#qp-ref', 'BLOCKED-01');
+  await dialog(collector).locator('button[type=submit]').click();
+  await visible(dialog(collector).getByText(/not open/i).first());
+  await btn(dialog(collector), 'Cancel').click();
+  await missing(dialog(collector));
+  // Open independent registers for Admin, Accountant, Cashier and Peer
+  await Promise.all([admin, accountant, cashier, peer].map((p) => openShift(p, day)));
+  pass('Strict Start Day gate blocks entries before opening; Admin, Accountant and Cashiers open independent shifts');
+  await Promise.all([admin, accountant, cashier, peer, viewer, custom].map(reportMonth));
   await btn(collector, 'Receive payment').click();
   await submit(collector, { 'qp-date': day, 'qp-amount': '110', 'qp-ref': 'FIELD-01' });
   await nav(collector, 'income');
@@ -338,14 +375,14 @@ async function run() {
   await runReports({ admin, accountant, cashier, peer, collector, viewer, custom });
 }
 
-const routes = ['dashboard', 'customers', 'ledger', 'income', 'expenses', 'employees', 'salaries', 'reconciliation', 'pnl', 'audit', 'users'];
+const routes = ['dashboard', 'customers', 'ledger', 'income', 'expenses', 'employees', 'salaries', 'reconciliation', 'accounts', 'transfers', 'cashbook', 'pnl', 'audit', 'users'];
 const allowed = {
   admin: routes,
   accountant: routes.slice(0, -1),
   viewer: routes.slice(0, -1),
-  cashier: [...routes.slice(0, 5), 'reconciliation'],
-  collector: routes.slice(0, 5),
-  custom: [...routes.slice(0, 5), 'pnl', 'audit'],
+  cashier: ['dashboard', 'customers', 'ledger', 'income', 'expenses', 'reconciliation', 'transfers', 'cashbook'],
+  collector: ['dashboard', 'customers', 'ledger', 'income', 'expenses'],
+  custom: ['dashboard', 'customers', 'ledger', 'income', 'expenses', 'cashbook', 'pnl', 'audit'],
 };
 const writes = {
   customers: 'Add customer', ledger: 'Add charge', income: 'Add Income', expenses: 'Add Expense',
@@ -391,7 +428,7 @@ async function routesFor(name, p, width) {
       assert.equal(await btn(p, writes[path]).isVisible(), editors[name].includes(path), name + ' ' + path + ' action');
     }
     if (name === 'viewer') {
-      assert.equal(await main(p).getByRole('button', {name: /^(Edit |Void |Receive(?: |$)|Record |Start Day|Close Day|Add )/}).count(), 0, path);
+      assert.equal(await main(p).getByRole('button', { name: /^(Edit|Void|Receive(?: |$)|Record |Start Day|Close Day|Add |Reopen|Hand Over|Issue Opening Float|Contra Transfer|Manual Journal Entry|Settle Collector|Reverse Entry)/ }).count(), 0, path);
     }
     const initialOverflow = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     if (initialOverflow > 1) overflow.add(name + ' ' + width + ' ' + path + ' initial +' + initialOverflow);
@@ -400,7 +437,7 @@ async function routesFor(name, p, width) {
     }
     if (path === 'income') await tab(p, /Pendings Date by Date/);
     if (path === 'customers' && name !== 'collector') await tab(p, /Ports & OLT/);
-    if (path === 'reconciliation') {
+    if (path === 'reconciliation' || path === 'cashbook') {
       for (const trigger of await main(p).getByRole('tab').all()) await trigger.click();
     }
     if (path === 'pnl') {
@@ -526,45 +563,52 @@ async function audit({ admin, accountant, custom, viewer }) {
 
 
 async function closing(cashier, peer) {
+  // Cashier closes 2031-03-16 via 4-step wizard using the PKR denomination counter (0 + 220 - 25 = 195)
   await nav(cashier, 'reconciliation');
   await cashier.getByLabel('Working date').fill(day);
   await visible(text(cashier, /Counter fuel/));
-  await btn(cashier, 'Start Day').click();
-  await visible(btn(dialog(cashier), 'Sync from Register'));
-  await submit(cashier, { 'open-cash': '100', 'open-bank': '0' });
-  await visible(btn(cashier, 'Edit Day Start'));
+  assert.equal(await btn(cashier, 'Edit Day Start').count(), 0);
   await btn(cashier, 'Close Day').click();
-  await btn(dialog(cashier), 'Sync from Register').click();
-  assert.ok(!await cashier.locator('#in-cash').isEditable());
-  assert.equal(await cashier.inputValue('#in-cash'), '220');
-  assert.equal(await cashier.inputValue('#out-cash'), '25');
-  await submit(cashier, { 'act-cash': '295', 'act-bank': '0', 'dc-notes': 'QA balanced' });
-  await visible(btn(cashier, 'Update Closing'));
+  await visible(dialog(cashier).getByText(/All checks passed/));
+  await btn(dialog(cashier), 'Continue').click();
+  assert.equal(await cashier.inputValue('#cd-cash'), '195');
+  await dialog(cashier).getByLabel(/PKR denomination counter/).click();
+  await cashier.fill('#denom-100', '1');
+  await cashier.fill('#denom-50', '1');
+  await cashier.fill('#denom-20', '2');
+  await cashier.fill('#denom-coins', '5');
+  assert.equal(await cashier.inputValue('#cd-cash'), '195');
+  await btn(dialog(cashier), 'Continue').click();
+  await visible(dialog(cashier).getByText(/zero variance/i));
+  await btn(dialog(cashier), 'Continue').click();
+  await cashier.fill('#cd-notes', 'QA balanced');
+  await btn(dialog(cashier), 'Confirm & Lock Shift').click();
+  await missing(dialog(cashier));
+  await visible(main(cashier).getByText('Locked', { exact: true }));
+  assert.equal(await btn(cashier, 'Close Day').count(), 0);
+  assert.equal(await btn(cashier, 'Update Closing').count(), 0);
+  await screenshot(cashier, 'cashier-closing');
+
+  // Peer closes 2031-03-16 independently (0 + 10 - 5 = 5)
   await nav(peer, 'reconciliation');
   await peer.getByLabel('Working date').fill(day);
   await visible(text(peer, /Peer fuel/));
-  await visible(text(peer, 'Not Started'));
   assert.doesNotMatch(await main(peer).innerText(), /Counter fuel|QA balanced/);
-  await btn(peer, 'Start Day').click();
-  await visible(btn(dialog(peer), 'Sync from Register'));
-  await submit(peer, { 'open-cash': '15', 'open-bank': '0' });
-  await visible(btn(peer, 'Edit Day Start'));
   await btn(peer, 'Close Day').click();
-  await btn(dialog(peer), 'Sync from Register').click();
-  assert.equal(await peer.inputValue('#in-cash'), '10');
-  assert.equal(await peer.inputValue('#out-cash'), '5');
-  await submit(peer, { 'act-cash': '20', 'act-bank': '0' });
-  await visible(btn(peer, 'Update Closing'));
+  await visible(dialog(peer).getByText(/All checks passed/));
+  await btn(dialog(peer), 'Continue').click();
+  assert.equal(await peer.inputValue('#cd-cash'), '5');
+  await btn(dialog(peer), 'Continue').click();
+  await btn(dialog(peer), 'Continue').click();
+  await btn(dialog(peer), 'Confirm & Lock Shift').click();
+  await missing(dialog(peer));
+  await visible(main(peer).getByText('Locked', { exact: true }));
   await screenshot(peer, 'peer-closing');
-  await peer.getByLabel('To date').fill(month + '-31');
-  await missing(main(peer).locator('div[role=status]'));
-  await peer.getByLabel('From date').fill(month + '-01');
-  await visible(peer.getByRole('tab', { name: /History & Snapshots/ }));
-  await tab(peer, /History & Snapshots/);
-  await visible(text(peer, /Saved Day Start \/ Closing Snapshots \(1\)/));
+  await setRange(peer);
+  await visible(text(peer, /Shift History \(1\)/));
   await visible(row(peer, '16-03-2031'));
-  await visible(btn(peer, 'Edit snapshot ' + day));
-  pass('Two cashiers independently open and close the same date using only their own approved entries');
+  assert.equal(await btn(peer, 'Edit snapshot ' + day).count(), 0);
+  pass('Two cashiers independently close and lock shifts via 4-step wizard (with PKR denomination counter) using only their own approved entries');
 }
 async function customerChecks(pages) {
   const { admin, collector } = pages;
@@ -729,115 +773,189 @@ async function tableFilterSortChecks(admin) {
   pass('Entry tables support user & role filters, aria-sort sorting, and search across Income, Expenses, Ledger and Customers');
 }
 
-async function accountRegisterFlow({ admin, accountant, cashier }) {
-  // 1. Admin creates a new wallet account and records initial balances
-  await nav(admin, 'reconciliation');
-  await admin.getByLabel('To date').fill(month + '-31');
-  await admin.getByLabel('From date').fill(month + '-01');
-  await admin.getByLabel('Working date').fill(day);
-  await tab(admin, /Account Registers & Ledgers/);
+async function accountRegisterFlow({ admin, accountant, cashier, peer }) {
+  // 1. Admin creates a new wallet account on Cash & Bank Accounts (/accounts) and records consolidated totals
+  await nav(admin, 'accounts');
+  await setRange(admin);
   const cashBefore = await accountBalance(admin, 'CASH-OFFICE');
   const bankBefore = await accountBalance(admin, 'BANK-MAIN');
   await btn(admin, 'Add Account').click();
-  await choose(admin, admin.locator('#acct-type'), 'Wallet / Digital');
+  await choose(admin, admin.locator('#acc-type'), 'Mobile Wallet (JazzCash, Easypaisa)');
   await submit(admin, {
-    'acct-code': 'WALLET-QA',
-    'acct-name': 'QA EasyPaisa Wallet',
-    'acct-opening': '500',
-    'acct-notes': 'QA wallet register',
+    'acc-code': 'WALLET-QA',
+    'acc-name': 'QA EasyPaisa Wallet',
+    'acc-ob': '500',
+    'acc-od': day,
+    'acc-notes': 'QA wallet register',
   });
+  await visible(main(admin).getByText('WALLET-QA'));
   assert.equal(await accountBalance(admin, 'WALLET-QA'), 500);
-  const totalBeforeHandover = await kpiMoney(admin, 'Total Office Funds');
+  const grandBefore = await kpiMoney(admin, 'Total Company Funds');
+  await visible(text(admin, /Collector Clearing/));
+  await screenshot(admin, 'admin-accounts');
 
-  // 2. Cashier hands over closed drawer cash -> Upper Role (Office Cash Safe), testing over-handover guard first
-  await nav(cashier, 'reconciliation');
-  await cashier.getByLabel('To date').fill(month + '-31');
-  await cashier.getByLabel('From date').fill(month + '-01');
-  await cashier.getByLabel('Working date').fill(day);
-  await visible(text(cashier, 'Rs 295'));
-  await btn(cashier, 'Hand Over to Upper Role').click();
+  // 2. Cashier submits handover to Accountant on Handovers & Transfers (/transfers), testing over-handover guard first
+  await nav(cashier, 'transfers');
+  await setRange(cashier);
+  await btn(cashier, 'Hand Over Closed Shift').click();
+  await cashier.fill('#tx-date', day);
   await cashier.fill('#tx-amount', '500');
-  await visible(dialog(cashier).getByText(/Blocked: Day/));
-  assert.ok(await btn(dialog(cashier), 'Submit Handover').isDisabled());
+  await dialog(cashier).locator('button[type=submit]').click();
+  await visible(dialog(cashier).getByRole('alert'));
   await submit(cashier, {
     'tx-date': day,
-    'tx-amount': '200',
+    'tx-amount': '150',
     'tx-ref': 'BAG-QA-01',
-    'tx-notes': 'Evening safe drop',
+    'tx-notes': 'Evening handover to accountant',
   });
-  await visible(text(cashier, /Rs 200 Pending Receipt/));
-  await tab(cashier, /Handovers & Transfers/);
   await visible(row(cashier, 'BAG-QA-01').getByText('Pending'));
 
-  // 3. Admin and Accountant see Pending Handover Approvals LIVE on Dashboard; Accountant rejects, Cashier corrects & resubmits, Admin accepts
+  // 3. Only designated recipient (Accountant) sees BAG-QA-01; rejects -> Cashier fixes -> Accountant accepts into open shift
   await reportMonth(admin);
   await reportMonth(accountant);
-  await visible(row(handoverQueue(admin), 'BAG-QA-01'));
   await visible(row(handoverQueue(accountant), 'BAG-QA-01'));
-  await screenshot(admin, 'dashboard-handover-approvals');
-
+  assert.equal(await row(handoverQueue(admin), 'BAG-QA-01').count(), 0, 'Admin must not see cashier handover addressed to Accountant');
   await btn(row(handoverQueue(accountant), 'BAG-QA-01'), 'Reject').click();
   await accountant.fill('#handover-review-note', 'Recount bag slip');
   await btn(dialog(accountant), 'Reject Handover').click();
   await missing(dialog(accountant));
   await missing(handoverQueue(accountant));
-  await missing(handoverQueue(admin));
 
   await btn(cashier, 'Refresh').click();
   await visible(row(cashier, 'BAG-QA-01').getByText('Rejected'));
   await visible(row(cashier, 'BAG-QA-01').getByText('Recount bag slip'));
-  await btn(row(cashier, 'BAG-QA-01'), 'Edit transfer 16-03-2031').click();
-  await submit(cashier, { 'tx-amount': '180' });
+  await btn(row(cashier, 'BAG-QA-01'), 'Fix').click();
+  await submit(cashier, { 'tx-amount': '120' });
   await visible(row(cashier, 'BAG-QA-01').getByText('Pending'));
 
-  await visible(row(handoverQueue(admin), 'BAG-QA-01').getByText('180'));
-  await btn(row(handoverQueue(admin), 'BAG-QA-01'), 'Accept').click();
-  await btn(dialog(admin), 'Accept & Post').click();
+  await visible(row(handoverQueue(accountant), 'BAG-QA-01').getByText('120'));
+  await screenshot(accountant, 'accountant-handover-queue');
+  await btn(row(handoverQueue(accountant), 'BAG-QA-01'), 'Accept').click();
+  assert.equal(await accountant.inputValue('#handover-settle-date'), day);
+  await btn(dialog(accountant), 'Accept Handover').click();
+  await missing(dialog(accountant));
+  await missing(handoverQueue(accountant));
+
+  // Verify cashier retained float decreased (195 -> 75)
+  await nav(cashier, 'reconciliation');
+  await cashier.getByLabel('Working date').fill(day);
+  await visible(text(cashier, 'Rs 75'));
+
+  // 4. Accountant closes personal Cash Register (0 + 60 income + 120 handover - 20 expense - 50 salary = 110) and hands over 80 to Admin
+  await nav(accountant, 'reconciliation');
+  await accountant.getByLabel('Working date').fill(day);
+  await visible(btn(accountant, 'Close Day'));
+  await btn(accountant, 'Close Day').click();
+  await visible(dialog(accountant).getByText(/All checks passed/));
+  await btn(dialog(accountant), 'Continue').click();
+  assert.equal(await accountant.inputValue('#cd-cash'), '110');
+  await btn(dialog(accountant), 'Continue').click();
+  await visible(dialog(accountant).getByText(/zero variance/i));
+  await btn(dialog(accountant), 'Continue').click();
+  await accountant.fill('#cd-ho-cash', '80');
+  await accountant.fill('#cd-ref', 'SAFE-QA-01');
+  await visible(dialog(accountant).getByText('Rs 30'));
+  await btn(dialog(accountant), 'Confirm & Lock Shift').click();
+  await missing(dialog(accountant));
+  await visible(main(accountant).getByText('Locked', { exact: true }));
+  await screenshot(accountant, 'accountant-closing');
+
+  // Admin accepts Accountant's handover on Dashboard
+  await visible(row(handoverQueue(admin), 'SAFE-QA-01').getByText('80'));
+  await screenshot(admin, 'dashboard-handover-approvals');
+  await btn(row(handoverQueue(admin), 'SAFE-QA-01'), 'Accept').click();
+  assert.equal(await admin.inputValue('#handover-settle-date'), day);
+  await btn(dialog(admin), 'Accept Handover').click();
   await missing(dialog(admin));
   await missing(handoverQueue(admin));
 
-  // 4. Verify cashier retained float decreased (295 -> 115) & office cash safe increased (+180)
-  await btn(cashier, 'Refresh').click();
-  await tab(cashier, /Daily Control & Closing/);
-  await visible(text(cashier, 'Rs 115'));
-
-  await nav(admin, 'reconciliation');
-  await admin.getByLabel('To date').fill(month + '-31');
-  await admin.getByLabel('From date').fill(month + '-01');
-  await admin.getByLabel('Working date').fill(day);
-  await tab(admin, /Account Registers & Ledgers/);
-  assert.equal(await accountBalance(admin, 'CASH-OFFICE'), cashBefore + 180);
-  assert.equal(await kpiMoney(admin, 'Total Office Funds'), totalBeforeHandover + 180);
-  await visible(row(admin, 'BAG-QA-01'));
-
-  // 5. Contra transfer moves Rs 100 from Office Cash Safe -> Main Bank Account with zero total balance change and zero P&L impact
+  // 5. Contra transfer (CASH-OFFICE -> BANK-MAIN Rs 100) + Collector settlement (Rs 110 -> CASH-OFFICE)
+  await nav(admin, 'transfers');
+  await setRange(admin);
   await btn(admin, 'Contra Transfer').click();
+  await choose(admin, admin.locator('#tx-c-from'), /CASH-OFFICE/);
+  await choose(admin, admin.locator('#tx-c-to'), /BANK-MAIN/);
   await submit(admin, {
     'tx-date': day,
     'tx-amount': '100',
     'tx-ref': 'CONTRA-QA-01',
     'tx-notes': 'Bank deposit from office safe',
   });
-  assert.equal(await accountBalance(admin, 'CASH-OFFICE'), cashBefore + 80);
+  await visible(row(admin, 'CONTRA-QA-01'));
+  await btn(admin, 'Settle Collector').click();
+  await submit(admin, {
+    'tx-date': day,
+    'tx-amount': '110',
+    'tx-ref': 'COLL-SET-01',
+    'tx-notes': 'Field collection settled',
+  });
+  await visible(row(admin, 'COLL-SET-01'));
+  await screenshot(admin, 'admin-transfers');
+
+  // Verify exact balance changes and strict conservation of Total Company Funds (zero double-counting)
+  await nav(admin, 'accounts');
+  await setRange(admin);
+  assert.equal(await accountBalance(admin, 'CASH-OFFICE'), cashBefore + 80 - 100 + 110);
   assert.equal(await accountBalance(admin, 'BANK-MAIN'), bankBefore + 100);
-  assert.equal(await kpiMoney(admin, 'Total Office Funds'), totalBeforeHandover + 180);
+  assert.equal(await kpiMoney(admin, 'Total Company Funds'), grandBefore);
+  assert.equal(await kpiMoney(admin, 'Funds in Transit'), 0);
   await screenshot(admin, 'account-registers-contra');
 
-  // 6. Verify P&L is 100% unchanged after handover + contra transfer
+  // 6. Verify Cashbook Ledger, General Journal & Trial Balance (Dr = Cr)
+  await nav(admin, 'cashbook');
+  await setRange(admin);
+  await visible(row(admin, 'CONTRA-QA-01'));
+  await choose(admin, admin.getByLabel('Select cashbook register'), /CASH-OFFICE/);
+  await visible(row(admin, 'SAFE-QA-01'));
+  await visible(row(admin, 'CONTRA-QA-01'));
+  await visible(row(admin, 'COLL-SET-01'));
+  await tab(admin, /General Journal/);
+  await visible(text(admin, /All balanced/));
+  await screenshot(admin, 'admin-journal');
+  await tab(admin, /Trial Balance/);
+  await admin.fill('#tb-asof', month + '-31');
+  await visible(text(admin, /Trial Balance Matched \(Dr = Cr\)/));
+  await screenshot(admin, 'admin-trial-balance');
+
+  // 7. Verify Supervisor Reopen on closed shift and re-close
+  await nav(admin, 'reconciliation');
+  await admin.getByLabel('Working date').fill(day);
+  const peerTeamRow = row(admin.locator('[aria-label="Team registers table"]'), 'peer');
+  await visible(btn(peerTeamRow, 'Reopen'));
+  await screenshot(admin, 'admin-registers');
+  await btn(peerTeamRow, 'Reopen').click();
+  await admin.fill('#ro-reason', 'QA audit recount check');
+  await btn(dialog(admin), 'Reopen Shift').click();
+  await missing(dialog(admin));
+  await visible(peerTeamRow.getByText('Open', { exact: true }));
+  await nav(peer, 'reconciliation');
+  await peer.getByLabel('Working date').fill(day);
+  await btn(peer, 'Refresh').click();
+  await visible(btn(peer, 'Close Day'));
+  await btn(peer, 'Close Day').click();
+  await btn(dialog(peer), 'Continue').click();
+  await btn(dialog(peer), 'Continue').click();
+  await btn(dialog(peer), 'Continue').click();
+  await btn(dialog(peer), 'Confirm & Lock Shift').click();
+  await missing(dialog(peer));
+
+  // 8. Verify P&L is 100% unchanged after 3-tier handovers, contra transfer, and collector settlement
   await nav(admin, 'pnl');
-  await admin.getByLabel('To date').fill(month + '-31');
-  await admin.getByLabel('From date').fill(month + '-01');
+  await setRange(admin);
   await checkProfit(admin, [540, 0, 58, 50, 432]);
 
-  // 7. Verify Audit Trail records Accounts and Account transfers with Accepted action
+  // 9. Verify Audit Trail records Cash & bank accounts, Handovers & transfers, and Reopened shift
   await nav(admin, 'audit');
-  await choose(admin, admin.getByRole('combobox', { name: 'All modules' }), 'Accounts');
+  await choose(admin, admin.getByRole('combobox', { name: 'All modules' }), 'Cash & bank accounts');
   await visible(text(admin, 'QA EasyPaisa Wallet'));
-  await choose(admin, admin.getByRole('combobox', { name: 'All modules' }), 'Account transfers');
+  await choose(admin, admin.getByRole('combobox', { name: 'All modules' }), 'Handovers & transfers');
   await choose(admin, admin.getByRole('combobox', { name: 'All actions' }), 'Accepted');
-  await visible(text(admin, /Accepted/));
+  await visible(text(admin, /Accepted/).first());
+  await choose(admin, admin.getByRole('combobox', { name: 'All modules' }), 'Registers & shifts');
+  await choose(admin, admin.getByRole('combobox', { name: 'All actions' }), 'Reopened');
+  await visible(text(admin, /Reopened/).first());
   await btn(admin, 'Reset').click();
-  pass('Account registers, cashier handover (guard, reject, resubmit, live dashboard accept), retained float, contra transfer and zero P&L impact verified');
+  pass('3-tier custody (Cashier -> Accountant -> Admin), recipient lock, contra, collector settlement, conservation of funds, Trial Balance, supervisor reopen and zero P&L impact verified');
 }
 
 async function runReports(pages) {
@@ -874,9 +992,10 @@ async function runReports(pages) {
   }));
   pass('Dashboard Financial Overview cards (Income, Expenses, Profit/Loss) match role visibility across six roles with legacy daily table removed');
   const cashierDays = admin.locator('[aria-label="Cashier day totals"]');
-  await visible(row(cashierDays, 'cashier').getByText('Rs 295'));
-  await visible(row(cashierDays, 'peer').getByText('Rs 20'));
+  await visible(row(cashierDays, 'cashier').getByText('Rs 195'));
+  await visible(row(cashierDays, 'peer').getByText('Rs 5'));
   assert.deepEqual((await cashierDays.locator('tfoot td').allInnerTexts()).slice(1,4), ['Rs 230','Rs 30','Rs 200']);
+  await visible(row(admin.locator('[aria-label="Accountant register totals"]'), 'accountant'));
   await screenshot(admin, 'cashier-days');
   pass('Admin sees both personal closing counts and cashier-only income, expenses and net');
   await tableFilterSortChecks(admin);
@@ -884,6 +1003,8 @@ async function runReports(pages) {
   await audit(pages);
   await accountRegisterFlow(pages);
   await reportMonth(admin, '2031-04', 'Apr 2031');
+  // Open cashier's next shift on 2031-04-02 and verify retained Rs 75 carried forward automatically
+  await openShift(cashier, '2031-04-02', { expectOpening: '75' });
   await nav(cashier, 'ledger');
   await visible(row(cashier, 'Alpha Traders'));
   await btn(cashier, 'Receive payment').click();

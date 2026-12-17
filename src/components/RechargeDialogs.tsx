@@ -18,6 +18,8 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { paymentMethodLabel } from "@/components/LedgerDialogs";
+import { AccountSelect } from "@/components/AccountSelect";
+import { RegisterGateNotice } from "@/components/RegisterGateNotice";
 
 export function RechargeBadge({
   date,
@@ -101,6 +103,7 @@ export function RechargeDialog({
   const [recordPayment, setRecordPayment] = useState(true);
   const [amountPaid, setAmountPaid] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("Cash");
+  const [accountId, setAccountId] = useState("");
   const [receivedBy, setReceivedBy] = useState("");
   const [advanceCycle, setAdvanceCycle] = useState(false);
   const [notes, setNotes] = useState("");
@@ -120,6 +123,7 @@ export function RechargeDialog({
     const agreedAmt = num(customer.agreed_bill_amount);
     setAmountPaid(agreedAmt > 0 ? String(agreedAmt) : "");
     setPaymentMethod("Cash");
+    setAccountId("");
     setReceivedBy(user?.display_name || user?.username || "");
     setAdvanceCycle(false);
     setNotes("");
@@ -171,6 +175,7 @@ export function RechargeDialog({
           bill_amount: 0,
           payment_amount: payAmt,
           payment_method: paymentMethod,
+          account_id: accountId || null,
           received_by: receivedBy.trim(),
           notes: notes.trim() ? `${timingNote} — ${notes.trim()}` : timingNote,
         }, keyRef.current);
@@ -204,6 +209,8 @@ export function RechargeDialog({
             Log recharge date and Advance / On Time / Late timing{agreedBillingDate ? ` (Agreed billing date: ${formatDate(agreedBillingDate)})` : ""}.
           </DialogDescription>
         </DialogHeader>
+
+        {recordPayment && canLedgerCreate ? <RegisterGateNotice date={rechargeDate} enabled={open} onNavigate={() => onOpenChange(false)} /> : null}
 
         {error ? (
           <Alert variant="destructive"><TriangleAlert /><AlertDescription>{error}</AlertDescription></Alert>
@@ -272,6 +279,9 @@ export function RechargeDialog({
                         {paymentMethods.map((m) => <SelectItem key={m} value={m}>{paymentMethodLabel(m)}</SelectItem>)}
                       </SelectContent>
                     </Select>
+                  </div>
+                  <div className="space-y-1.5 sm:col-span-2">
+                    <AccountSelect id="rec-account" paymentMethod={paymentMethod} value={accountId} onChange={setAccountId} />
                   </div>
                   <div className="space-y-1.5 sm:col-span-2">
                     <Label htmlFor="rec-by">Received By</Label>

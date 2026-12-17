@@ -18,6 +18,7 @@ import {
   FINANCIAL_TABLES, isRole, permissionsFor, resolveAssignedOnly, resolveEditOwnOnly,
   resolveLimitedVisibility, resolveMaskPhone,
 } from './rbac.mjs';
+import { backfillJournal } from './journal.mjs';
 
 // Deterministic UUID-shaped id from a stable natural key (Postgres uuid accepts any 32 hex).
 export async function detId(key) {
@@ -90,8 +91,8 @@ const DEFAULT_ACCOUNTS = [
 ];
 
 export const DEFAULT_REGISTER_ACCOUNTS = [
-  { code: 'CASH-OFFICE', name: 'Office Cash Safe', account_type: 'cash', opening_balance: 0, is_active: true, notes: '' },
-  { code: 'BANK-MAIN', name: 'Primary Bank Account', account_type: 'bank', opening_balance: 0, is_active: true, notes: '' },
+  { code: 'CASH-OFFICE', name: 'Office Cash Safe', account_type: 'cash', opening_balance: 0, opening_date: '2026-01-01', is_system: true, is_active: true, notes: '' },
+  { code: 'BANK-MAIN', name: 'Primary Bank Account', account_type: 'bank', opening_balance: 0, opening_date: '2026-01-01', is_system: true, is_active: true, notes: '' },
 ];
 
 export async function seedDefaultAccounts(db, actorId, now = new Date().toISOString()) {
@@ -115,7 +116,31 @@ async function insertBusinessRow(db, resource, raw, actorId, idKey, now) {
   if (FINANCIAL_TABLES.includes(spec.table) || resource === 'employees') row.financial_role = 'admin';
   if (spec.byField) row[spec.byField] = typeof raw[spec.byField] === 'string' ? raw[spec.byField].trim().slice(0, 160) : '';
   if (resource === 'customers') { row.cnic_front_image = ''; row.cnic_back_image = ''; }
-  if (resource === 'daily_reconciliation') row.register_owner = 'office';
+  if (resource === 'accounts') {
+    row.is_system = Boolean(raw.is_system);
+    if (!row.opening_date) row.opening_date = '2026-01-01';
+  }
+  if (resource === 'daily_reconciliation') {
+    row.register_owner = 'office';
+    row.owner_role = 'admin';
+    const hasClose = raw.actual_closing_cash != null || raw.actual_closing_bank != null;
+    row.status = hasClose ? 'closed' : 'open';
+    row.opened_at = now;
+    row.opened_by = actorId;
+    row.opening_override_reason = null;
+    row.closed_at = hasClose ? now : null;
+    row.closed_by = hasClose ? actorId : null;
+    row.variance_reason = null;
+    row.denominations = null;
+    row.reopened_at = null;
+    row.reopened_by = null;
+    row.reopen_reason = null;
+    row.reopen_count = 0;
+    row.handover_cash = '0';
+    row.handover_bank = '0';
+    row.retained_closing_cash = hasClose ? String(raw.actual_closing_cash ?? 0) : null;
+    row.retained_closing_bank = hasClose ? String(raw.actual_closing_bank ?? 0) : null;
+  }
   const conflictCol = spec.uniqueField ?? 'id';
   const inserted = rows(await db.from(spec.table).insertIfAbsent(row, { onConflict: conflictCol }).select('id'));
   return inserted.length === 1;
@@ -128,6 +153,7 @@ export async function seedBusinessData(db, actorId, now = new Date().toISOString
     counts[resource] = (counts[resource] ?? 0) + (await insertBusinessRow(db, resource, raw, actorId, idKey, now) ? 1 : 0);
   };
 
+  counts.accounts = await seedDefaultAccounts(db, actorId, now);
   for (const c of SHEET_DATA.customers) await add('customers', { ...c, notes: '' }, `customer:${c.code}`);
   for (const it of SHEET_DATA.items) await add('items', { ...it, notes: '' }, `item:${it.code}`);
   for (const e of SHEET_DATA.employees) await add('employees', { ...e, notes: '' }, `employee:${e.code}`);
@@ -168,7 +194,7 @@ export async function seedBusinessData(db, actorId, now = new Date().toISOString
   for (const [i, r] of SHEET_DATA.salary_liabilities.entries()) await add('salary_liabilities', { ...r, employee_id: employeeId }, `liability:${i}`);
   for (const r of SHEET_DATA.daily_salary_accrual) await add('daily_salary_accrual', r, `accrual:${r.date}`);
   for (const r of SHEET_DATA.daily_reconciliation) await add('daily_reconciliation', r, `reconciliation:${r.date}`);
-  counts.accounts = await seedDefaultAccounts(db, actorId, now);
+  await backfillJournal(db, actorId);
   return counts;
 }
 

@@ -124,6 +124,9 @@ export function Dashboard() {
           <CashierReviews revision={data} onChange={retry} />
           <HandoverApprovals revision={data} onChange={retry} />
           {data?.cashier_days && <CashierTotals days={data.cashier_days} />}
+          {data?.accountant_days && data.accountant_days.length > 0 && (
+            <CashierTotals days={data.accountant_days} title="Accountant register totals" ariaLabel="Accountant register totals" entityLabel="Accountant" />
+          )}
 
           {(canIncome || canExpenses) && (
             <section aria-label="Financial overview" className="space-y-3">

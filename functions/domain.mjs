@@ -25,7 +25,9 @@ export const DEFAULT_OLT_PORTS_BY_TYPE = {
 export const DEFAULT_DISTRIBUTORS = ['Direct ConnecTEL'];
 export const SALARY_KINDS = ['Monthly Salary', 'Advance'];
 export const ACCOUNT_TYPES = ['cash', 'bank', 'wallet'];
-export const TRANSFER_KINDS = ['cashier_handover', 'contra', 'upper_handover'];
+export const TRANSFER_KINDS = [
+  'cashier_handover', 'accountant_handover', 'float_funding', 'contra', 'collector_settlement', 'upper_handover',
+];
 export const TRANSFER_CHANNELS = ['Cash', 'Bank'];
 
 const isUuid = (v) => typeof v === 'string'
@@ -130,6 +132,7 @@ export const RESOURCES = {
       date: { type: 'date', required: true }, receipt_ref: T(120), customer_id: { type: 'ref' },
       customer_name: T(160), income_type: { type: 'text', max: 80, required: true }, distributor: T(120),
       payment_method: { type: 'enum', values: PAYMENT_METHODS, required: true },
+      account_id: { type: 'ref' },
       service_amount: { type: 'money', required: true }, other_amount: { type: 'money' },
       ledger_entry_id: { type: 'ref' }, notes: T(500),
     },
@@ -139,7 +142,8 @@ export const RESOURCES = {
     fields: {
       date: { type: 'date', required: true }, voucher_ref: T(120), category: T(80),
       description: { ...T(200), required: true }, amount: { type: 'money', required: true },
-      payment_method: { type: 'enum', values: PAYMENT_METHODS, required: true }, notes: T(500),
+      payment_method: { type: 'enum', values: PAYMENT_METHODS, required: true },
+      account_id: { type: 'ref' }, notes: T(500),
     },
   },
   cashbook: {
@@ -159,6 +163,7 @@ export const RESOURCES = {
       invoice_ref: T(120), due_date: { type: 'date' },
       bill_amount: { type: 'money' }, payment_amount: { type: 'money' },
       payment_method: { type: 'enum', values: PAYMENT_METHODS },
+      account_id: { type: 'ref' },
       received_by: T(160),
       package_from: T(80), package_to: T(80), amount_impact: { type: 'signed' },
       wire_charge: { type: 'money' }, router_charge: { type: 'money' }, shifting_charge: { type: 'money' },
@@ -172,7 +177,8 @@ export const RESOURCES = {
       payment_date: { type: 'date', required: true }, employee_id: { type: 'ref' }, employee_name: T(160),
       period: { type: 'date' }, amount_paid: { type: 'money', required: true },
       kind: { type: 'enum', values: SALARY_KINDS, required: true },
-      payment_method: { type: 'enum', values: PAYMENT_METHODS, required: true }, notes: T(500),
+      payment_method: { type: 'enum', values: PAYMENT_METHODS, required: true },
+      account_id: { type: 'ref' }, notes: T(500),
     },
   },
   stock: {
@@ -254,6 +260,7 @@ export const RESOURCES = {
       name: { ...T(120), required: true },
       account_type: { type: 'enum', values: ACCOUNT_TYPES, required: true },
       opening_balance: { type: 'money' },
+      opening_date: { type: 'date' },
       is_active: { type: 'bool', default: true },
       notes: T(500),
     },
@@ -266,7 +273,8 @@ export const RESOURCES = {
       channel: { type: 'enum', values: TRANSFER_CHANNELS, required: true },
       amount: { type: 'money', required: true },
       from_account_id: { type: 'ref' },
-      to_account_id: { type: 'ref', required: true },
+      from_user_id: { type: 'ref' },
+      to_account_id: { type: 'ref' },
       to_user_id: { type: 'ref' },
       reference: T(120),
       notes: T(500),

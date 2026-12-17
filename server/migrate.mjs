@@ -9,6 +9,7 @@ import path from 'node:path';
 import { createPool, createPostgresDb } from './db-postgres.mjs';
 import { FINANCIAL_TABLES, permissionsFor, ROLES } from '../functions/rbac.mjs';
 import { seedAll, seedDefaultAccounts } from '../functions/seed.mjs';
+import { backfillJournal } from '../functions/journal.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SCHEMA_PATH = path.join(here, '..', 'schema.sql');
@@ -176,6 +177,53 @@ async function main() {
       )`,
       `CREATE INDEX IF NOT EXISTS register_transfers_date_idx ON app.register_transfers (date)`,
       `CREATE INDEX IF NOT EXISTS register_transfers_status_idx ON app.register_transfers (status)`,
+      `ALTER TABLE app.income ADD COLUMN IF NOT EXISTS account_id uuid`,
+      `ALTER TABLE app.expenses ADD COLUMN IF NOT EXISTS account_id uuid`,
+      `ALTER TABLE app.customer_ledger ADD COLUMN IF NOT EXISTS account_id uuid`,
+      `ALTER TABLE app.salary_payments ADD COLUMN IF NOT EXISTS account_id uuid`,
+      `ALTER TABLE app.accounts ADD COLUMN IF NOT EXISTS opening_date text`,
+      `ALTER TABLE app.accounts ADD COLUMN IF NOT EXISTS is_system boolean NOT NULL DEFAULT false`,
+      `UPDATE app.accounts SET is_system = true WHERE code IN ('CASH-OFFICE', 'BANK-MAIN')`,
+      `ALTER TABLE app.register_transfers ADD COLUMN IF NOT EXISTS settlement_date text`,
+      `ALTER TABLE app.register_transfers ADD COLUMN IF NOT EXISTS from_user_id uuid`,
+      `ALTER TABLE app.register_transfers ALTER COLUMN to_account_id DROP NOT NULL`,
+      `ALTER TABLE app.register_transfers DROP CONSTRAINT IF EXISTS register_transfers_transfer_kind_check`,
+      `ALTER TABLE app.register_transfers ADD CONSTRAINT register_transfers_transfer_kind_check CHECK (transfer_kind IN ('cashier_handover', 'accountant_handover', 'float_funding', 'contra', 'collector_settlement', 'upper_handover'))`,
+      `UPDATE app.register_transfers SET settlement_date = date WHERE status = 'accepted' AND settlement_date IS NULL`,
+      `CREATE TABLE IF NOT EXISTS app.journal_entries (
+        id uuid PRIMARY KEY,
+        voucher_no text NOT NULL,
+        date text NOT NULL,
+        source_type text NOT NULL,
+        source_id text,
+        description text NOT NULL,
+        reference text NOT NULL DEFAULT '',
+        register_owner text NOT NULL DEFAULT 'office',
+        financial_role text,
+        reverses_entry_id uuid,
+        is_reversed boolean NOT NULL DEFAULT false,
+        created_by uuid NOT NULL,
+        created_at timestamptz NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS journal_entries_date_idx ON app.journal_entries (date)`,
+      `CREATE INDEX IF NOT EXISTS journal_entries_source_idx ON app.journal_entries (source_type, source_id)`,
+      `CREATE TABLE IF NOT EXISTS app.journal_lines (
+        id uuid PRIMARY KEY,
+        entry_id uuid NOT NULL REFERENCES app.journal_entries (id) ON DELETE CASCADE,
+        line_no integer NOT NULL,
+        gl_code text NOT NULL,
+        gl_name text NOT NULL,
+        gl_type text NOT NULL CHECK (gl_type IN ('asset', 'liability', 'equity', 'revenue', 'expense')),
+        account_id uuid,
+        custody_owner text,
+        channel text,
+        debit text NOT NULL DEFAULT '0',
+        credit text NOT NULL DEFAULT '0',
+        memo text NOT NULL DEFAULT ''
+      )`,
+      `CREATE INDEX IF NOT EXISTS journal_lines_entry_idx ON app.journal_lines (entry_id)`,
+      `CREATE INDEX IF NOT EXISTS journal_lines_gl_idx ON app.journal_lines (gl_code)`,
+      `CREATE INDEX IF NOT EXISTS journal_lines_account_idx ON app.journal_lines (account_id)`,
     ];
     for (const sql of alters) {
       await pool.query(sql);
@@ -190,6 +238,10 @@ async function main() {
     // For pre-hierarchy entries use the higher of the creator and last editor.
     // Unknown identities remain admin-only. Never recalculate an existing label.
     for (const table of [...FINANCIAL_TABLES, 'employees']) {
+      if (table === 'journal_entries') {
+        await pool.query(`ALTER TABLE app.journal_entries ADD COLUMN IF NOT EXISTS financial_role text`);
+        continue;
+      }
       await pool.query(`ALTER TABLE app.${table} ADD COLUMN IF NOT EXISTS financial_role text`);
       await pool.query(`
         UPDATE app.${table} AS r SET financial_role = COALESCE((
@@ -211,6 +263,42 @@ async function main() {
       CREATE UNIQUE INDEX IF NOT EXISTS daily_reconciliation_date_register_owner_key
         ON app.daily_reconciliation(date, register_owner);
       ALTER TABLE app.daily_reconciliation DROP CONSTRAINT IF EXISTS daily_reconciliation_date_key;
+      ALTER TABLE app.daily_reconciliation ADD COLUMN IF NOT EXISTS owner_role text NOT NULL DEFAULT 'admin';
+      ALTER TABLE app.daily_reconciliation ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'open';
+      ALTER TABLE app.daily_reconciliation DROP CONSTRAINT IF EXISTS daily_reconciliation_status_check;
+      ALTER TABLE app.daily_reconciliation ADD CONSTRAINT daily_reconciliation_status_check CHECK (status IN ('open', 'closed'));
+      ALTER TABLE app.daily_reconciliation ADD COLUMN IF NOT EXISTS opened_at timestamptz;
+      ALTER TABLE app.daily_reconciliation ADD COLUMN IF NOT EXISTS opened_by uuid;
+      ALTER TABLE app.daily_reconciliation ADD COLUMN IF NOT EXISTS opening_override_reason text;
+      ALTER TABLE app.daily_reconciliation ADD COLUMN IF NOT EXISTS closed_at timestamptz;
+      ALTER TABLE app.daily_reconciliation ADD COLUMN IF NOT EXISTS closed_by uuid;
+      ALTER TABLE app.daily_reconciliation ADD COLUMN IF NOT EXISTS variance_reason text;
+      ALTER TABLE app.daily_reconciliation ADD COLUMN IF NOT EXISTS denominations jsonb;
+      ALTER TABLE app.daily_reconciliation ADD COLUMN IF NOT EXISTS reopened_at timestamptz;
+      ALTER TABLE app.daily_reconciliation ADD COLUMN IF NOT EXISTS reopened_by uuid;
+      ALTER TABLE app.daily_reconciliation ADD COLUMN IF NOT EXISTS reopen_reason text;
+      ALTER TABLE app.daily_reconciliation ADD COLUMN IF NOT EXISTS reopen_count integer NOT NULL DEFAULT 0;
+      ALTER TABLE app.daily_reconciliation ADD COLUMN IF NOT EXISTS handover_cash text NOT NULL DEFAULT '0';
+      ALTER TABLE app.daily_reconciliation ADD COLUMN IF NOT EXISTS handover_bank text NOT NULL DEFAULT '0';
+      ALTER TABLE app.daily_reconciliation ADD COLUMN IF NOT EXISTS retained_closing_cash text;
+      ALTER TABLE app.daily_reconciliation ADD COLUMN IF NOT EXISTS retained_closing_bank text;
+      UPDATE app.daily_reconciliation SET owner_role = COALESCE(financial_role, 'admin')
+        WHERE owner_role = 'admin' AND financial_role IS NOT NULL AND financial_role <> 'admin';
+      UPDATE app.daily_reconciliation AS r SET register_owner = r.created_by::text
+        WHERE r.financial_role IN ('accountant', 'custom') AND r.register_owner = 'office'
+          AND NOT EXISTS (
+            SELECT 1 FROM app.daily_reconciliation x
+            WHERE x.date = r.date AND x.register_owner = r.created_by::text
+          );
+      UPDATE app.daily_reconciliation SET
+        status = CASE WHEN actual_closing_cash IS NOT NULL OR actual_closing_bank IS NOT NULL THEN 'closed' ELSE 'open' END,
+        opened_at = COALESCE(opened_at, created_at),
+        opened_by = COALESCE(opened_by, created_by),
+        closed_at = CASE WHEN (actual_closing_cash IS NOT NULL OR actual_closing_bank IS NOT NULL) THEN COALESCE(closed_at, updated_at) ELSE closed_at END,
+        closed_by = CASE WHEN (actual_closing_cash IS NOT NULL OR actual_closing_bank IS NOT NULL) THEN COALESCE(closed_by, updated_by) ELSE closed_by END,
+        retained_closing_cash = CASE WHEN actual_closing_cash IS NOT NULL AND retained_closing_cash IS NULL THEN actual_closing_cash ELSE retained_closing_cash END,
+        retained_closing_bank = CASE WHEN actual_closing_bank IS NOT NULL AND retained_closing_bank IS NULL THEN actual_closing_bank ELSE retained_closing_bank END
+      WHERE opened_at IS NULL;
       COMMIT;
     `);
     // Presets were copied into user rows. Only upgrade unchanged snapshots
@@ -242,8 +330,11 @@ async function main() {
     } else {
       const adminRow = await pool.query(`SELECT id FROM app.users WHERE role = 'admin' ORDER BY created_at ASC LIMIT 1`);
       const actorId = adminRow.rows[0]?.id ?? anyUser.rows[0]?.id;
-      if (actorId) await seedDefaultAccounts(db, actorId);
-      console.log('[migrate] database already initialized; ensured default accounts and skipped demo seed');
+      if (actorId) {
+        await seedDefaultAccounts(db, actorId);
+        await backfillJournal(db, actorId);
+      }
+      console.log('[migrate] database already initialized; ensured default accounts, journal backfill, and skipped demo seed');
     }
   } finally {
     await pool.end();

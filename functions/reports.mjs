@@ -5,9 +5,10 @@ import { isDate } from './domain.mjs';
 import { can, canSeeFinance, redactOutstandingRow, registerOwner, resolveAssignedOnly, resolveLimitedVisibility, visibleRow } from './rbac.mjs';
 import {
   dashboard, dailyCashFlow, pnlForRange, groupedPnl, customerBalances, totalOutstanding, pendingsByDueDate,
-  stockBalances, salaryLiabilityComputed, totalSalaryOutstanding, reconciliationRange, monthEnd, round2,
-  computeAccountRegisters, computeCashierSummary,
+  stockBalances, salaryLiabilityComputed, totalSalaryOutstanding, reconciliationForDate, reconciliationRange,
+  monthEnd, pkToday, round2, computeAccountRegistersFromJournal, computeCustodianSummary, computeCustodyBalancesFromJournal,
 } from './calc.mjs';
+import { canUserReviewTransfer, isSessionClosed, loadFullAccountingData } from './register-sessions.mjs';
 
 const isMonth = (v) => typeof v === 'string' && /^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(v);
 const currentMonth = () => new Date().toISOString().slice(0, 7);
@@ -63,57 +64,66 @@ export async function dashboardReport(ctx) {
   const result = dashboard(data, month);
   result.revision = ctx.revision;
   const isUpperReviewer = (user.role === 'admin' || user.role === 'accountant') && !limited;
+  const allTransfers = rows(await db.from('register_transfers').select('*'));
+  if (!limited && can(user, 'reconciliation', 'view')) {
+    result.pending_handovers = allTransfers.filter((t) => canUserReviewTransfer(user, t)).length;
+  }
   if (isUpperReviewer && can(user, 'reconciliation', 'view')) {
-    const allTransfers = rows(await db.from('register_transfers').select('*'));
-    result.pending_handovers = allTransfers.filter(
-      (t) => !t.voided && t.status === 'pending' && t.created_by !== user.id && visibleRow(user, 'register_transfers', t),
-    ).length;
     if (can(user, 'income', 'view') && can(user, 'expenses', 'view')) {
-      const names = new Map(rows(await db.from('users').select('id,username')).map((u) => [u.id, u.username]));
-      const totals = new Map();
-      function day(id, date) {
-        const key = id + '/' + date;
-        if (!totals.has(key)) {
-          totals.set(key, {
-            cashier: names.get(id) ?? id, date, income: 0, expenses: 0, opening: null, closing: null,
-            handed_over: 0, pending_handover: 0,
-          });
+      const fullData = await loadFullAccountingData(db);
+      const gl = computeCustodyBalancesFromJournal(fullData.journalEntries, fullData.journalLines);
+      const buildRoleDays = (role) => {
+        const pairs = new Set();
+        for (const r of fullData.income) {
+          if (r.financial_role === role && r.date.startsWith(month)) pairs.add(`${r.created_by}/${r.date}`);
         }
-        return totals.get(key);
-      }
-      const cents = (v) => Math.round(Number(v ?? 0) * 100);
-      for (const r of data.income) {
-        if (!r.voided && r.financial_role === 'cashier' && r.date.startsWith(month)) {
-          day(r.created_by, r.date).income += cents(r.service_amount) + cents(r.other_amount);
+        for (const r of fullData.expenses) {
+          if (r.financial_role === role && r.date.startsWith(month)) pairs.add(`${r.created_by}/${r.date}`);
         }
-      }
-      for (const r of data.expenses) {
-        if (!r.voided && r.financial_role === 'cashier' && r.date.startsWith(month)) day(r.created_by, r.date).expenses += cents(r.amount);
-      }
-      for (const r of rows(await db.from('daily_reconciliation').select('*'))) {
-        if (r.voided || !r.register_owner || r.register_owner === 'office' || !r.date.startsWith(month)) continue;
-        if (!canSeeFinance(user, r)) continue;
-        const summary = day(r.register_owner, r.date);
-        summary.opening = (cents(r.opening_cash) + cents(r.opening_bank)) / 100;
-        if (r.actual_closing_cash != null || r.actual_closing_bank != null) {
-          summary.closing = (cents(r.actual_closing_cash) + cents(r.actual_closing_bank)) / 100;
+        for (const r of fullData.reconciliation) {
+          if ((r.register_owner ?? 'office') === 'office' || !r.date.startsWith(month)) continue;
+          const rRole = r.owner_role || fullData.userMap.get(r.register_owner)?.role;
+          if (rRole === role) pairs.add(`${r.register_owner}/${r.date}`);
         }
+        for (const t of fullData.transfers) {
+          if (!t.date?.startsWith(month) || !t.from_register_owner || t.from_register_owner === 'office') continue;
+          const fRole = fullData.userMap.get(t.from_register_owner)?.role;
+          if (fRole === role) pairs.add(`${t.from_register_owner}/${t.date}`);
+        }
+        return [...pairs].map((key) => {
+          const [uid, date] = key.split('/');
+          const u = fullData.userMap.get(uid);
+          const rep = reconciliationForDate(fullData, date, { registerOwner: uid, ownerRole: role });
+          const opening = rep.has_record ? round2(rep.opening_cash + rep.opening_bank) : null;
+          const closing = rep.actual_closing_cash != null || rep.actual_closing_bank != null
+            ? round2((rep.actual_closing_cash ?? 0) + (rep.actual_closing_bank ?? 0)) : null;
+          const handed_over = round2(rep.handover_cash_accepted + rep.handover_bank_accepted);
+          const pending_handover = round2(rep.handover_cash_pending + rep.handover_bank_pending);
+          const variance = closing == null ? null : round2((rep.cash_difference ?? 0) + (rep.bank_difference ?? 0));
+          return {
+            cashier: u?.username ?? uid,
+            display_name: u?.display_name || u?.username || uid,
+            role,
+            date,
+            status: rep.status,
+            opening,
+            income: round2(rep.cash_received + rep.bank_received),
+            expenses: round2(rep.cash_paid + rep.bank_paid),
+            transfers_in: round2(rep.transfers_cash_in + rep.transfers_bank_in),
+            expected: round2(rep.expected_cash + rep.expected_bank),
+            closing,
+            variance,
+            handed_over,
+            pending_handover,
+            retained: round2(rep.retained_cash + rep.retained_bank),
+            gl_balance: round2((gl.byOwner.get(uid)?.cash ?? 0) + (gl.byOwner.get(uid)?.bank ?? 0)),
+          };
+        }).sort((a, b) => b.date.localeCompare(a.date) || a.cashier.localeCompare(b.cashier));
+      };
+      result.cashier_days = buildRoleDays('cashier');
+      if (user.role === 'admin') {
+        result.accountant_days = buildRoleDays('accountant');
       }
-      for (const t of allTransfers) {
-        if (t.voided || t.transfer_kind !== 'cashier_handover' || !t.from_register_owner || t.from_register_owner === 'office') continue;
-        if (!t.date?.startsWith(month) || !visibleRow(user, 'register_transfers', t)) continue;
-        if (t.status === 'accepted') day(t.from_register_owner, t.date).handed_over += cents(t.amount);
-        else if (t.status === 'pending') day(t.from_register_owner, t.date).pending_handover += cents(t.amount);
-      }
-      result.cashier_days = [...totals.values()].map((d) => {
-        const income = d.income / 100;
-        const expenses = d.expenses / 100;
-        const handed_over = d.handed_over / 100;
-        const pending_handover = d.pending_handover / 100;
-        const base = d.closing != null ? d.closing : round2((d.opening ?? 0) + income - expenses);
-        const retained = round2(base - handed_over);
-        return { ...d, income, expenses, handed_over, pending_handover, retained };
-      }).sort((a, b) => b.date.localeCompare(a.date) || a.cashier.localeCompare(b.cashier));
     }
   }
   result.limited = limited;
@@ -228,25 +238,50 @@ export async function reconciliationReport(ctx) {
 }
 
 export async function reconciliationData(db, user) {
-  const [data, transfers, accounts] = await Promise.all([
-    loadData(db, user, ['income', 'expenses', 'salaries', 'reconciliation']),
-    table(db, user, 'register_transfers'),
-    rows(await db.from('accounts').select('*')),
-  ]);
-  if (user.role === 'cashier') {
-    for (const key of ['income', 'expenses', 'salaries']) data[key] = data[key].filter((r) => r.created_by === user.id);
-  }
-  data.transfers = transfers;
-  data.accounts = accounts;
-  data.registerOwner = registerOwner(user);
-  return data;
+  const full = await loadFullAccountingData(db);
+  const owner = registerOwner(user);
+  const ownerRole = user.role === 'admin' ? 'admin' : user.role;
+  const visibleRecs = full.reconciliation.filter((r) => visibleRow(user, 'daily_reconciliation', r));
+  const visibleTransfers = full.transfers.filter((t) => visibleRow(user, 'register_transfers', t));
+  const visJ = visibleJournalForUser(user, full.journalEntries, full.journalLines);
+  const safeAccounts = user.role === 'admin'
+    ? full.accounts
+    : full.accounts.map((a) => ({ id: a.id, account_type: a.account_type, voided: a.voided, opening_balance: 0, opening_date: null }));
+  return {
+    income: full.income.filter((r) => visibleRow(user, 'income', r)),
+    expenses: full.expenses.filter((r) => visibleRow(user, 'expenses', r)),
+    salaries: full.salaries.filter((r) => visibleRow(user, 'salary_payments', r)),
+    reconciliation: visibleRecs,
+    transfers: visibleTransfers,
+    accounts: safeAccounts,
+    journalEntries: visJ.entries,
+    journalLines: visJ.lines,
+    registerOwner: owner,
+    ownerRole,
+  };
 }
 
-function enrichTransferRow(t, accountMap, userMap) {
+function ownerDisplay(owner, accountId, accountMap, userMap) {
+  if (accountId) {
+    const a = accountMap.get(accountId);
+    if (a) return `${a.code} — ${a.name}`;
+  }
+  if (!owner || owner === 'office') return 'Office Treasury';
+  const u = userMap.get(owner);
+  if (!u) return owner;
+  const name = u.display_name || u.username;
+  if (u.role === 'accountant') return `${name} (Accountant Register)`;
+  if (u.role === 'cashier') return `${name} (Cashier Drawer)`;
+  if (u.role === 'collector') return `${name} (Collector Clearing)`;
+  return name;
+}
+
+function enrichTransferRow(t, accountMap, userMap, viewerUser = null) {
   const { fingerprint, financial_role, ...rest } = t;
   const creator = t.created_by ? userMap.get(t.created_by) : null;
   const reviewer = t.reviewed_by ? userMap.get(t.reviewed_by) : null;
   const recipient = t.to_user_id ? userMap.get(t.to_user_id) : null;
+  const sender = t.from_user_id ? userMap.get(t.from_user_id) : (t.from_register_owner && t.from_register_owner !== 'office' ? userMap.get(t.from_register_owner) : creator);
   const fromAcct = t.from_account_id ? accountMap.get(t.from_account_id) : null;
   const toAcct = t.to_account_id ? accountMap.get(t.to_account_id) : null;
   return {
@@ -255,12 +290,35 @@ function enrichTransferRow(t, accountMap, userMap) {
     from_account_code: fromAcct?.code ?? '',
     to_account_name: toAcct?.name ?? '',
     to_account_code: toAcct?.code ?? '',
+    from_label: ownerDisplay(t.from_register_owner, t.from_account_id, accountMap, userMap),
+    to_label: ownerDisplay(t.to_register_owner, t.to_account_id, accountMap, userMap),
+    from_user_name: sender ? (sender.display_name || sender.username) : '',
     to_user_name: recipient ? (recipient.display_name || recipient.username) : '',
+    to_user_role: recipient?.role ?? '',
     created_by_name: creator?.display_name || creator?.username || '',
     created_by_username: creator?.username || '',
     created_by_role: financial_role || creator?.role || '',
+    can_review: viewerUser ? canUserReviewTransfer(viewerUser, t) : false,
     ...(t.reviewed_by ? { reviewed_by_name: reviewer?.display_name || reviewer?.username || '' } : {}),
   };
+}
+
+function visibleJournalForUser(user, entries, lines) {
+  if (user.role === 'admin') return { entries, lines };
+  const linesByEntry = new Map();
+  for (const l of lines) {
+    if (!linesByEntry.has(l.entry_id)) linesByEntry.set(l.entry_id, []);
+    linesByEntry.get(l.entry_id).push(l);
+  }
+  const okEntries = entries.filter((e) => {
+    const eLines = linesByEntry.get(e.id) ?? [];
+    if (user.role === 'cashier' || user.role === 'custom') {
+      return e.register_owner === user.id || eLines.some((l) => l.custody_owner === user.id);
+    }
+    return canSeeFinance(user, e) || e.register_owner === user.id || eLines.some((l) => l.custody_owner === user.id);
+  });
+  const okIds = new Set(okEntries.map((e) => e.id));
+  return { entries: okEntries, lines: lines.filter((l) => okIds.has(l.entry_id)) };
 }
 
 export async function accountRegistersReport(ctx) {
@@ -269,110 +327,195 @@ export async function accountRegistersReport(ctx) {
   assertUnscopedReport(user);
   const from = url.searchParams.get('from');
   const to = url.searchParams.get('to');
-  const dateParam = url.searchParams.get('date');
+  const dateParam = url.searchParams.get('date') || pkToday();
   if ((from && !isDate(from)) || (to && !isDate(to)) || (from && to && from > to) || (dateParam && !isDate(dateParam))) {
     throw new AppError('invalid_input', 400);
   }
 
-  const [allUsers, rawAccounts, transfers] = await Promise.all([
-    rows(await db.from('users').select('id,username,display_name,role,is_active')),
-    rows(await db.from('accounts').select('*')),
-    table(db, user, 'register_transfers'),
-  ]);
-  const userMap = new Map(allUsers.map((u) => [u.id, u]));
-  const accountMap = new Map(rawAccounts.map((a) => [a.id, a]));
-  const upper_users = allUsers
-    .filter((u) => u.is_active !== false && (u.role === 'admin' || u.role === 'accountant'))
-    .map((u) => ({ id: u.id, username: u.username, display_name: u.display_name, role: u.role }));
+  const full = await loadFullAccountingData(db);
+  const { userMap, users: allUsers } = full;
+  const accountMap = new Map(full.accounts.map((a) => [a.id, a]));
+  const mapUser = (u) => ({ id: u.id, username: u.username, display_name: u.display_name, role: u.role });
+  const upper_users = allUsers.filter((u) => u.is_active !== false && ['admin', 'accountant'].includes(u.role)).map(mapUser);
+  const admin_users = allUsers.filter((u) => u.is_active !== false && u.role === 'admin').map(mapUser);
+  const accountant_users = allUsers.filter((u) => u.is_active !== false && u.role === 'accountant').map(mapUser);
+  const cashier_users = allUsers.filter((u) => u.is_active !== false && u.role === 'cashier').map(mapUser);
+  const collector_users = allUsers.filter((u) => u.is_active !== false && ['collector', 'custom'].includes(u.role)).map(mapUser);
 
-  const activeTransfers = transfers.filter((t) => !t.voided);
-  const enrichedTransfers = activeTransfers
-    .map((t) => enrichTransferRow(t, accountMap, userMap))
+  const visibleTransfers = full.transfers.filter((t) => visibleRow(user, 'register_transfers', t));
+  const enrichedTransfers = visibleTransfers
+    .map((t) => enrichTransferRow(t, accountMap, userMap, user))
     .sort((a, b) => String(b.date ?? '').localeCompare(String(a.date ?? ''))
       || String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')));
 
-  if (user.role === 'cashier') {
-    const [income, expenses, reconciliation] = await Promise.all([
-      can(user, 'income', 'view') ? table(db, user, 'income') : [],
-      can(user, 'expenses', 'view') ? table(db, user, 'expenses') : [],
-      table(db, user, 'daily_reconciliation'),
-    ]);
-    const targetAccounts = rawAccounts
-      .filter((a) => !a.voided && a.is_active !== false)
-      .sort((a, b) => String(a.code ?? '').localeCompare(String(b.code ?? '')))
-      .map((a) => ({ id: a.id, code: a.code, name: a.name, account_type: a.account_type, is_active: true }));
-    const cashier_summary = computeCashierSummary({
-      cashierId: user.id,
-      cashierName: user.display_name || user.username,
-      cashierUsername: user.username,
-      income,
-      expenses,
-      reconciliation,
-      transfers: activeTransfers,
+  const pending_handovers = enrichedTransfers.filter((t) => t.can_review)
+    .sort((a, b) => String(a.date ?? '').localeCompare(String(b.date ?? ''))
+      || String(a.created_at ?? '').localeCompare(String(b.created_at ?? '')));
+
+  const targetAccounts = full.accounts
+    .filter((a) => !a.voided && a.is_active !== false)
+    .sort((a, b) => String(a.code ?? '').localeCompare(String(b.code ?? '')))
+    .map((a) => ({ id: a.id, code: a.code, name: a.name, account_type: a.account_type, is_active: true }));
+
+  const visJ = visibleJournalForUser(user, full.journalEntries, full.journalLines);
+  const gl = computeCustodyBalancesFromJournal(visJ.entries, visJ.lines, to || null);
+
+  if (user.role === 'cashier' || user.role === 'custom') {
+    const cashier_summary = computeCustodianSummary({
+      ownerId: user.id,
+      ownerRole: user.role,
+      name: user.display_name || user.username,
+      username: user.username,
+      data: full,
       date: dateParam,
+      glBalance: gl.byOwner.get(user.id) ?? { cash: 0, bank: 0 },
     });
     return json({
       role_view: 'cashier',
+      date: dateParam,
       accounts: targetAccounts,
+      target_accounts: targetAccounts,
       transfers: enrichedTransfers,
+      pending_handovers,
       cashier_summary,
       upper_users,
+      admin_users,
+      accountant_users,
+      cashier_users: [],
+      collector_users: [],
     });
   }
 
-  const [income, expenses, salaries, allReconciliation] = await Promise.all([
-    can(user, 'income', 'view') ? table(db, user, 'income') : [],
-    can(user, 'expenses', 'view') ? table(db, user, 'expenses') : [],
-    can(user, 'salaries', 'view') ? table(db, user, 'salary_payments') : [],
-    rows(await db.from('daily_reconciliation').select('*')),
-  ]);
+  // Accountant sees non-cash treasury accounts (plus balances of visible entries); Admin sees all treasury accounts.
+  const visibleTreasuryAccts = user.role === 'admin'
+    ? full.accounts
+    : full.accounts.filter((a) => a.account_type !== 'cash');
 
-  const { accounts, totals } = computeAccountRegisters(
-    { accounts: rawAccounts, income, expenses, salaries, transfers: activeTransfers },
-    { from, to, userMap },
-  );
+  const { accounts, totals } = computeAccountRegistersFromJournal({
+    accounts: visibleTreasuryAccts,
+    journalEntries: visJ.entries,
+    journalLines: visJ.lines,
+    transfers: visibleTransfers,
+    userMap,
+    from,
+    to,
+  });
 
-  const pending_handovers = activeTransfers
-    .filter((t) => t.status === 'pending')
-    .sort((a, b) => String(a.date ?? '').localeCompare(String(b.date ?? ''))
-      || String(a.created_at ?? '').localeCompare(String(b.created_at ?? '')))
-    .map((t) => enrichTransferRow(t, accountMap, userMap));
+  const buildCustodians = (role) => {
+    const ids = new Set();
+    for (const u of allUsers) if (u.role === role && u.is_active !== false) ids.add(u.id);
+    for (const r of full.reconciliation) {
+      if ((r.register_owner ?? 'office') === 'office') continue;
+      if ((r.owner_role || userMap.get(r.register_owner)?.role) === role) ids.add(r.register_owner);
+    }
+    return [...ids].map((uid) => {
+      const u = userMap.get(uid);
+      return computeCustodianSummary({
+        ownerId: uid,
+        ownerRole: role,
+        name: u?.display_name || u?.username || uid,
+        username: u?.username || '',
+        data: full,
+        date: dateParam,
+        glBalance: gl.byOwner.get(uid) ?? { cash: 0, bank: 0 },
+      });
+    }).sort((a, b) => a.name.localeCompare(b.name));
+  };
 
-  const visibleCashierRecs = allReconciliation.filter(
-    (r) => !r.voided && r.register_owner && r.register_owner !== 'office' && canSeeFinance(user, r),
-  );
-  const cashierIds = new Set();
-  for (const u of allUsers) {
-    if (u.role === 'cashier' && u.is_active !== false && canSeeFinance(user, { financial_role: 'cashier', created_by: u.id })) {
-      cashierIds.add(u.id);
+  const cashier_registers = user.role === 'viewer' ? [] : buildCustodians('cashier');
+  const accountant_registers = user.role === 'admin'
+    ? buildCustodians('accountant')
+    : user.role === 'accountant'
+      ? [computeCustodianSummary({
+        ownerId: user.id,
+        ownerRole: 'accountant',
+        name: user.display_name || user.username,
+        username: user.username,
+        data: full,
+        date: dateParam,
+        glBalance: gl.byOwner.get(user.id) ?? { cash: 0, bank: 0 },
+      })]
+      : [];
+  const collector_registers = user.role === 'viewer' ? [] : buildCustodians('collector');
+
+  const fullGl = user.role === 'admin'
+    ? computeCustodyBalancesFromJournal(full.journalEntries, full.journalLines, to || null)
+    : gl;
+  let accountants_cash = 0;
+  let cashiers_cash = 0;
+  let cashiers_bank = 0;
+  let collectors_clearing = 0;
+  for (const [uid, b] of fullGl.byOwner.entries()) {
+    const r = userMap.get(uid)?.role;
+    if (r === 'accountant') accountants_cash = round2(accountants_cash + b.cash);
+    else if (r === 'cashier' || r === 'custom') {
+      cashiers_cash = round2(cashiers_cash + b.cash);
+      cashiers_bank = round2(cashiers_bank + b.bank);
+    } else if (r === 'collector') {
+      collectors_clearing = round2(collectors_clearing + b.cash + b.bank);
     }
   }
-  for (const r of visibleCashierRecs) cashierIds.add(r.register_owner);
-  for (const t of activeTransfers) {
-    if (t.from_register_owner && t.from_register_owner !== 'office') cashierIds.add(t.from_register_owner);
-  }
+  const in_transit = user.role === 'admin' ? fullGl.in_transit : round2(
+    visibleTransfers.filter((t) => t.status === 'pending').reduce((a, t) => a + (Number(t.amount) || 0), 0),
+  );
+  const consolidated_totals = {
+    office_cash: totals.cash_balance,
+    office_bank: totals.bank_balance,
+    office_wallet: totals.wallet_balance,
+    office_total: totals.total_balance,
+    accountants_cash,
+    cashiers_cash,
+    cashiers_bank,
+    collectors_clearing,
+    in_transit,
+    grand_total_funds: round2(totals.total_balance + accountants_cash + cashiers_cash + cashiers_bank + collectors_clearing + in_transit),
+  };
 
-  const cashier_registers = [...cashierIds].map((cid) => {
-    const u = userMap.get(cid);
-    return computeCashierSummary({
-      cashierId: cid,
-      cashierName: u?.display_name || u?.username || cid,
-      cashierUsername: u?.username || '',
-      income,
-      expenses,
-      reconciliation: visibleCashierRecs,
-      transfers: activeTransfers,
-      date: dateParam,
-    });
-  }).sort((a, b) => a.cashier_name.localeCompare(b.cashier_name));
+  // Shift history across visible owners for team monitoring
+  const team_shifts = full.reconciliation
+    .filter((r) => {
+      if (from && r.date < from) return false;
+      if (to && r.date > to) return false;
+      if (user.role === 'admin') return true;
+      if (user.role === 'accountant') {
+        const rr = r.owner_role || (r.register_owner === 'office' ? 'admin' : userMap.get(r.register_owner)?.role);
+        return r.register_owner === user.id || rr === 'cashier';
+      }
+      return false;
+    })
+    .map((r) => {
+      const owner = r.register_owner || 'office';
+      const role = r.owner_role || (owner === 'office' ? 'admin' : userMap.get(owner)?.role || 'cashier');
+      const u = owner === 'office' ? null : userMap.get(owner);
+      const rep = reconciliationForDate(full, r.date, { registerOwner: owner, ownerRole: role });
+      return {
+        ...rep,
+        owner_name: owner === 'office' ? 'Office Treasury' : (u?.display_name || u?.username || owner),
+        owner_username: u?.username || '',
+        can_reopen: isSessionClosed(r) && (user.role === 'admin' || (user.role === 'accountant' && role === 'cashier')),
+      };
+    })
+    .sort((a, b) => b.date.localeCompare(a.date) || a.owner_name.localeCompare(b.owner_name));
 
   return json({
-    role_view: 'office',
+    role_view: user.role === 'accountant' ? 'accountant' : 'office',
+    date: dateParam,
     accounts,
-    totals,
+    target_accounts: targetAccounts,
+    totals: { ...totals, pending_handovers_total: in_transit },
+    consolidated_totals,
     pending_handovers,
     transfers: enrichedTransfers,
     cashier_registers,
+    accountant_registers,
+    collector_registers,
+    accountant_summary: user.role === 'accountant' ? accountant_registers[0] ?? null : null,
+    office_summary: user.role === 'admin' ? reconciliationForDate(full, dateParam, { registerOwner: 'office', ownerRole: 'admin' }) : null,
+    team_shifts,
     upper_users,
+    admin_users,
+    accountant_users,
+    cashier_users,
+    collector_users,
   });
 }

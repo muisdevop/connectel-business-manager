@@ -10,8 +10,17 @@ import {
   can, canEditRow, redactCustomerRow, redactIncomeRow, redactLedgerRow, resolveAssignedOnly, resolveLimitedVisibility, canSeeFinance, FINANCIAL_TABLES, posted, registerOwner, visibleRow,
 } from './rbac.mjs';
 import { recordEvent } from './audit.mjs';
-import { inRange, reconciliationForDate } from './calc.mjs';
-import { reconciliationData } from './reports.mjs';
+import {
+  computeAccountRegistersFromJournal, computeCustodyBalancesFromJournal, inRange, pkToday, reconciliationForDate, round2,
+} from './calc.mjs';
+import {
+  pickDefaultAccount, syncAccountOpeningJournal, syncExpenseJournal, syncIncomeJournal,
+  syncInvoiceJournal, syncSalaryJournal, syncTransferJournal,
+} from './journal.mjs';
+import {
+  assertOwnerRegisterOpen, assertRegisterNotClosedForOwner, assertRegisterOpen,
+  canUserReviewTransfer, findOwnerSession, isSessionClosed, loadFullAccountingData,
+} from './register-sessions.mjs';
 import { sha256Hex } from './sessions.mjs';
 
 const isUuid = (v) => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
@@ -62,7 +71,7 @@ function writerLevel(table, user) {
   return FINANCIAL_TABLES.includes(table) || table === 'employees' ? { financial_role: user.role } : {};
 }
 
-function applyVisibility(user, resource, row, userMap = null, { includeImages = false } = {}) {
+function applyVisibility(user, resource, row, userMap = null, { includeImages = false, accountMap = null } = {}) {
   const clean = present(row);
   if (userMap) {
     const creator = row.created_by ? userMap.get(row.created_by) : null;
@@ -74,6 +83,13 @@ function applyVisibility(user, resource, row, userMap = null, { includeImages = 
     clean.created_by_role = row.financial_role || creator?.role || '';
     if (row.reviewed_by) {
       clean.reviewed_by_name = reviewer?.display_name || reviewer?.username || '';
+    }
+  }
+  if (accountMap && row.account_id) {
+    const acct = accountMap.get(row.account_id);
+    if (acct) {
+      clean.account_name = acct.name;
+      clean.account_code = acct.code;
     }
   }
   if (resource === 'customers') {
@@ -88,11 +104,20 @@ function applyVisibility(user, resource, row, userMap = null, { includeImages = 
     }
     return redactCustomerRow(user, clean);
   }
-  if (resource === 'accounts' && user.role === 'cashier') return { ...clean, opening_balance: null };
+  if (resource === 'accounts') {
+    if (user.role === 'cashier') return { ...clean, opening_balance: null };
+    if (user.role === 'accountant' && row.account_type === 'cash') return { ...clean, opening_balance: null };
+    if (user.role !== 'admin' && user.role !== 'accountant') return { ...clean, opening_balance: null };
+  }
   if (resource === 'ledger') return redactLedgerRow(user, clean);
   if (resource === 'income') return redactIncomeRow(user, clean);
   if (resource === 'employees' && !canSeeFinance(user, row)) return { ...clean, monthly_salary: null };
   return clean;
+}
+
+async function loadAccountMap(db) {
+  const list = rows(await db.from('accounts').select('*'));
+  return { list, map: new Map(list.map((a) => [a.id, a])) };
 }
 
 async function verifyEmployeeIfPresent(db, employeeId) {
@@ -128,6 +153,7 @@ async function syncIncomeFromLedger(db, user, ledgerRow, actor = user) {
     const saved = rows(await write.select('*'));
     if (saved.length !== 1) throw new AppError('write_conflict', 409);
     await recordEvent(db, actor, 'income', existing, saved[0]);
+    await syncIncomeJournal(db, actor, saved[0]);
   }
 
   if (ledgerRow.voided || amount <= 0) {
@@ -170,6 +196,7 @@ async function syncIncomeFromLedger(db, user, ledgerRow, actor = user) {
     customer_name: customerName, distributor,
     income_type: incomeTypeForCharge(chargeKind),
     payment_method: ledgerRow.payment_method || 'Cash',
+    account_id: ledgerRow.account_id ?? null,
     service_amount: serviceAmount,
     other_amount: otherAmount,
     ledger_entry_id: ledgerRow.id,
@@ -201,10 +228,64 @@ function requireAction(user, spec, action) {
   if (!can(user, spec.module, action)) throw new AppError('forbidden', 403);
 }
 
-// Cashiers count their drawer. The register, never the form, supplies movements.
-async function setCashierMovement(db, user, date, fields) {
-  const report = reconciliationForDate(await reconciliationData(db, user), date);
-  for (const key of ['cash_received', 'cash_paid', 'bank_received', 'bank_paid']) fields[key] = report['register_' + key];
+// Resolve and validate account_id for payment-bearing resources.
+const GATED_RESOURCES = ['income', 'expenses', 'salaries', 'ledger'];
+
+async function resolveTransactionAccount(db, user, resource, cleaned, current = null) {
+  if (!GATED_RESOURCES.includes(resource)) return;
+  if (resource === 'ledger') {
+    const payAmt = Number(cleaned.payment_amount ?? current?.payment_amount ?? 0);
+    if (!(payAmt > 0)) {
+      if ('account_id' in cleaned) cleaned.account_id = null;
+      return;
+    }
+  }
+  const method = cleaned.payment_method ?? current?.payment_method ?? 'Cash';
+  const isCash = method === 'Cash';
+  const explicit = 'account_id' in cleaned ? cleaned.account_id : current?.account_id ?? null;
+  const { list: accounts } = await loadAccountMap(db);
+  const activeAccts = accounts.filter((a) => !a.voided && a.is_active !== false);
+
+  if (user.role === 'accountant' && isCash) {
+    cleaned.account_id = null;
+    return;
+  }
+  if (user.role === 'cashier' || user.role === 'collector' || user.role === 'custom') {
+    if (explicit) {
+      const found = activeAccts.find((a) => a.id === explicit);
+      if (!found) throw Object.assign(new AppError('invalid_input', 400), { field: 'account_id' });
+      cleaned.account_id = found.id;
+    }
+    return;
+  }
+  if (user.role === 'accountant' && !isCash) {
+    if (explicit) {
+      const found = activeAccts.find((a) => a.id === explicit && a.account_type !== 'cash');
+      if (!found) throw Object.assign(new AppError('invalid_input', 400), { field: 'account_id' });
+      cleaned.account_id = found.id;
+    } else if (!current || 'payment_method' in cleaned || 'account_id' in cleaned) {
+      const def = pickDefaultAccount(activeAccts, 'Bank');
+      cleaned.account_id = def?.id ?? null;
+    }
+    return;
+  }
+  if (explicit) {
+    const found = activeAccts.find((a) => a.id === explicit && (isCash ? a.account_type === 'cash' : a.account_type !== 'cash'));
+    if (!found) throw Object.assign(new AppError('invalid_input', 400), { field: 'account_id' });
+    cleaned.account_id = found.id;
+  } else if (!current || 'payment_method' in cleaned || 'account_id' in cleaned) {
+    const def = pickDefaultAccount(activeAccts, isCash ? 'Cash' : 'Bank');
+    cleaned.account_id = def?.id ?? null;
+  }
+}
+
+async function syncResourceJournal(db, actor, resource, row) {
+  if (resource === 'income') await syncIncomeJournal(db, actor, row);
+  else if (resource === 'expenses') await syncExpenseJournal(db, actor, row);
+  else if (resource === 'salaries') await syncSalaryJournal(db, actor, row);
+  else if (resource === 'ledger') await syncInvoiceJournal(db, actor, row);
+  else if (resource === 'accounts') await syncAccountOpeningJournal(db, actor, row);
+  else if (resource === 'register_transfers') await syncTransferJournal(db, actor, row);
 }
 
 const reviewable = ['income', 'expenses', 'ledger'];
@@ -267,6 +348,9 @@ export async function reviewEntry({ db, user, request }) {
   if (!current || current.voided) throw new AppError('not_found', 404);
   if (current.created_by === user.id || current.financial_role !== 'cashier') throw new AppError('forbidden', 403);
   if (current.approval_status !== 'pending' || current.version !== version) throw new AppError('write_conflict', 409);
+  if (decision === 'approved') {
+    await assertRegisterNotClosedForOwner(db, current.created_by, current.date);
+  }
   const now = new Date().toISOString();
   const approval = { approval_status: decision, reviewed_by: user.id, reviewed_at: now,
     review_note: note?.trim() || null, version: version + 1, updated_at: now };
@@ -278,7 +362,10 @@ export async function reviewEntry({ db, user, request }) {
   if (resource === 'ledger' && decision === 'approved') {
     const [cashier] = rows(await db.from('users').select('id,username,display_name').eq('id', saved.created_by).limit(1));
     if (!cashier) throw new AppError('write_conflict', 409);
+    await syncInvoiceJournal(db, user, saved);
     await syncIncomeFromLedger(db, { ...cashier, role: 'cashier' }, saved, user);
+  } else if (decision === 'approved') {
+    await syncResourceJournal(db, user, resource, saved);
   }
   const userMap = await loadUserMap(db);
   return json(applyVisibility(user, resource, saved, userMap));
@@ -331,98 +418,262 @@ export async function updateCustomerCnicImages(ctx, id) {
   return json(applyVisibility(user, 'customers', updated[0], userMap, { includeImages: true }));
 }
 
+async function liveAccountBalance(data, accountId, asOf = null) {
+  const { accounts } = computeAccountRegistersFromJournal({
+    accounts: data.accounts, journalEntries: data.journalEntries, journalLines: data.journalLines,
+    transfers: data.transfers, to: asOf,
+  });
+  return accounts.find((a) => a.id === accountId)?.balance ?? 0;
+}
+
 async function validateRegisterTransfer(db, user, cleaned, current, now) {
   const merged = current ? { ...deserializeFields('register_transfers', current), ...cleaned } : cleaned;
-  if (!(Number(merged.amount) > 0)) {
+  const amt = round2(Number(merged.amount) || 0);
+  if (!(amt > 0)) {
     throw Object.assign(new AppError('invalid_input', 400), { field: 'amount' });
   }
-  const toAcct = merged.to_account_id ? await loadRow(db, 'accounts', merged.to_account_id) : null;
-  if (!toAcct || toAcct.voided || toAcct.is_active === false) {
-    throw Object.assign(new AppError('invalid_input', 400), { field: 'to_account_id' });
-  }
-  if (merged.to_user_id) {
-    const [targetUser] = rows(await db.from('users').select('id,role,is_active').eq('id', merged.to_user_id).limit(1));
-    if (!targetUser || targetUser.is_active !== true || !['admin', 'accountant'].includes(targetUser.role)) {
-      throw Object.assign(new AppError('invalid_input', 400), { field: 'to_user_id' });
+  const kind = merged.transfer_kind;
+  const channel = merged.channel === 'Bank' ? 'Bank' : 'Cash';
+  const date = merged.date;
+  const data = await loadFullAccountingData(db);
+  const acctMap = new Map(data.accounts.filter((a) => !a.voided && a.is_active !== false).map((a) => [a.id, a]));
+  const gl = computeCustodyBalancesFromJournal(data.journalEntries, data.journalLines);
+
+  const dataWithoutCurrent = current
+    ? { ...data, transfers: data.transfers.filter((t) => t.id !== current.id) }
+    : data;
+
+  const checkAvail = (available, field = 'amount') => {
+    const avail = round2(available);
+    if (amt > avail + 0.0001) {
+      throw Object.assign(new AppError('insufficient_balance', 400), { field, details: { available: avail } });
     }
-  }
-  if (user.role === 'cashier') {
-    if (merged.transfer_kind !== 'cashier_handover') throw new AppError('forbidden', 403);
+  };
+
+  if (kind === 'cashier_handover') {
+    if (!['cashier', 'custom'].includes(user.role)) throw new AppError('forbidden', 403);
+    const session = await findOwnerSession(db, user.id, date);
+    if (!session || !isSessionClosed(session)) {
+      throw Object.assign(new AppError('register_not_closed', 409), { details: { date } });
+    }
+    const rep = reconciliationForDate(dataWithoutCurrent, date, { registerOwner: user.id, ownerRole: user.role });
+    checkAvail(channel === 'Cash' ? rep.retained_cash : rep.retained_bank);
+
+    let toRegisterOwner = 'office';
+    let toAccountId = merged.to_account_id || null;
+    const toUserId = merged.to_user_id || null;
+
+    if (channel === 'Cash') {
+      if (toUserId) {
+        const target = data.userMap.get(toUserId);
+        if (!target || target.is_active === false || !['accountant', 'admin'].includes(target.role)) {
+          throw Object.assign(new AppError('invalid_input', 400), { field: 'to_user_id' });
+        }
+        if (target.role === 'accountant') {
+          toRegisterOwner = target.id;
+          toAccountId = null;
+        } else {
+          const toAcct = toAccountId ? acctMap.get(toAccountId) : pickDefaultAccount([...acctMap.values()], 'Cash');
+          if (!toAcct || toAcct.account_type !== 'cash') {
+            throw Object.assign(new AppError('invalid_input', 400), { field: 'to_account_id' });
+          }
+          toAccountId = toAcct.id;
+        }
+      } else {
+        const toAcct = toAccountId ? acctMap.get(toAccountId) : pickDefaultAccount([...acctMap.values()], 'Cash');
+        if (!toAcct || toAcct.account_type !== 'cash') {
+          throw Object.assign(new AppError('invalid_input', 400), { field: 'to_account_id' });
+        }
+        toAccountId = toAcct.id;
+      }
+    } else {
+      const toAcct = toAccountId ? acctMap.get(toAccountId) : pickDefaultAccount([...acctMap.values()], 'Bank');
+      if (!toAcct || toAcct.account_type === 'cash') {
+        throw Object.assign(new AppError('invalid_input', 400), { field: 'to_account_id' });
+      }
+      toAccountId = toAcct.id;
+      if (toUserId) {
+        const target = data.userMap.get(toUserId);
+        if (!target || target.is_active === false || !['accountant', 'admin'].includes(target.role)) {
+          throw Object.assign(new AppError('invalid_input', 400), { field: 'to_user_id' });
+        }
+      }
+    }
     cleaned.from_account_id = null;
+    cleaned.from_user_id = user.id;
+    cleaned.to_account_id = toAccountId;
     return {
       from_register_owner: user.id,
-      to_register_owner: 'office',
+      to_register_owner: toRegisterOwner,
       from_account_id: null,
+      from_user_id: user.id,
+      to_account_id: toAccountId,
+      settlement_date: null,
       status: 'pending',
       reviewed_by: null,
       reviewed_at: null,
       review_note: null,
-      financial_role: 'cashier',
+      financial_role: user.role,
     };
   }
-  if (user.role === 'admin' || user.role === 'accountant') {
-    if (merged.transfer_kind === 'cashier_handover') {
-      throw Object.assign(new AppError('invalid_input', 400), { field: 'transfer_kind' });
+
+  if (kind === 'accountant_handover') {
+    if (user.role !== 'accountant') throw new AppError('forbidden', 403);
+    if (channel !== 'Cash') throw Object.assign(new AppError('invalid_input', 400), { field: 'channel' });
+    const session = await findOwnerSession(db, user.id, date);
+    if (!session || !isSessionClosed(session)) {
+      throw Object.assign(new AppError('register_not_closed', 409), { details: { date } });
     }
-    if (merged.transfer_kind === 'contra') {
-      if (!merged.from_account_id || merged.from_account_id === merged.to_account_id) {
-        throw Object.assign(new AppError('invalid_input', 400), { field: 'from_account_id' });
+    const rep = reconciliationForDate(dataWithoutCurrent, date, { registerOwner: user.id, ownerRole: 'accountant' });
+    checkAvail(rep.retained_cash);
+    const toAcct = merged.to_account_id ? acctMap.get(merged.to_account_id) : pickDefaultAccount([...acctMap.values()], 'Cash');
+    if (!toAcct) throw Object.assign(new AppError('invalid_input', 400), { field: 'to_account_id' });
+    if (merged.to_user_id) {
+      const target = data.userMap.get(merged.to_user_id);
+      if (!target || target.is_active === false || target.role !== 'admin') {
+        throw Object.assign(new AppError('invalid_input', 400), { field: 'to_user_id' });
       }
-      const fromAcct = await loadRow(db, 'accounts', merged.from_account_id);
-      if (!fromAcct || fromAcct.voided || fromAcct.is_active === false) {
-        throw Object.assign(new AppError('invalid_input', 400), { field: 'from_account_id' });
-      }
-      return {
-        from_register_owner: 'office',
-        to_register_owner: 'office',
-        status: 'accepted',
-        reviewed_by: user.id,
-        reviewed_at: now,
-        review_note: null,
-      };
     }
-    if (merged.transfer_kind === 'upper_handover') {
-      if (merged.from_account_id) {
-        if (merged.from_account_id === merged.to_account_id) {
-          throw Object.assign(new AppError('invalid_input', 400), { field: 'from_account_id' });
-        }
-        const fromAcct = await loadRow(db, 'accounts', merged.from_account_id);
-        if (!fromAcct || fromAcct.voided || fromAcct.is_active === false) {
-          throw Object.assign(new AppError('invalid_input', 400), { field: 'from_account_id' });
-        }
-      }
-      if (current && current.status === 'accepted') {
-        return {
-          from_register_owner: 'office',
-          to_register_owner: 'office',
-          status: current.status,
-          reviewed_by: current.reviewed_by,
-          reviewed_at: current.reviewed_at,
-          review_note: current.review_note,
-        };
-      }
-      const needsAccept = Boolean(merged.to_user_id && merged.to_user_id !== user.id);
-      return {
-        from_register_owner: 'office',
-        to_register_owner: 'office',
-        status: needsAccept ? 'pending' : 'accepted',
-        reviewed_by: needsAccept ? null : user.id,
-        reviewed_at: needsAccept ? null : now,
-        review_note: null,
-      };
-    }
+    cleaned.from_account_id = null;
+    cleaned.from_user_id = user.id;
+    cleaned.to_account_id = toAcct.id;
+    return {
+      from_register_owner: user.id,
+      to_register_owner: 'office',
+      from_account_id: null,
+      from_user_id: user.id,
+      to_account_id: toAcct.id,
+      settlement_date: null,
+      status: 'pending',
+      reviewed_by: null,
+      reviewed_at: null,
+      review_note: null,
+      financial_role: 'accountant',
+    };
   }
+
+  if (kind === 'float_funding') {
+    if (!['admin', 'accountant'].includes(user.role)) throw new AppError('forbidden', 403);
+    if (channel !== 'Cash') throw Object.assign(new AppError('invalid_input', 400), { field: 'channel' });
+    await assertRegisterOpen(db, user, date);
+    const target = merged.to_user_id ? data.userMap.get(merged.to_user_id) : null;
+    const allowedTargets = user.role === 'admin' ? ['accountant', 'cashier', 'custom'] : ['cashier', 'custom'];
+    if (!target || target.is_active === false || !allowedTargets.includes(target.role) || target.id === user.id) {
+      throw Object.assign(new AppError('invalid_input', 400), { field: 'to_user_id' });
+    }
+    let fromAccountId = null;
+    if (user.role === 'admin') {
+      const fromAcct = merged.from_account_id ? acctMap.get(merged.from_account_id) : pickDefaultAccount([...acctMap.values()], 'Cash');
+      if (!fromAcct || fromAcct.account_type !== 'cash') {
+        throw Object.assign(new AppError('invalid_input', 400), { field: 'from_account_id' });
+      }
+      fromAccountId = fromAcct.id;
+      const curBal = await liveAccountBalance(data, fromAcct.id) + (current && current.status === 'pending' ? Number(current.amount) || 0 : 0);
+      checkAvail(curBal);
+    } else {
+      const curBal = (gl.byOwner.get(user.id)?.cash ?? 0) + (current && current.status === 'pending' ? Number(current.amount) || 0 : 0);
+      checkAvail(curBal);
+    }
+    cleaned.from_account_id = fromAccountId;
+    cleaned.from_user_id = user.id;
+    cleaned.to_account_id = null;
+    return {
+      from_register_owner: user.role === 'admin' ? 'office' : user.id,
+      to_register_owner: target.id,
+      from_account_id: fromAccountId,
+      from_user_id: user.id,
+      to_account_id: null,
+      settlement_date: null,
+      status: 'pending',
+      reviewed_by: null,
+      reviewed_at: null,
+      review_note: null,
+      financial_role: user.role,
+    };
+  }
+
+  if (kind === 'collector_settlement') {
+    if (!['admin', 'accountant'].includes(user.role)) throw new AppError('forbidden', 403);
+    await assertRegisterOpen(db, user, date);
+    const collector = merged.from_user_id ? data.userMap.get(merged.from_user_id) : null;
+    if (!collector || !['collector', 'custom'].includes(collector.role)) {
+      throw Object.assign(new AppError('invalid_input', 400), { field: 'from_user_id' });
+    }
+    const cBal = gl.byOwner.get(collector.id) ?? { cash: 0, bank: 0 };
+    checkAvail(channel === 'Cash' ? cBal.cash : cBal.bank);
+
+    let toRegisterOwner = 'office';
+    let toAccountId = merged.to_account_id || null;
+    if (user.role === 'accountant' && channel === 'Cash') {
+      toRegisterOwner = user.id;
+      toAccountId = null;
+    } else {
+      const toAcct = toAccountId ? acctMap.get(toAccountId) : pickDefaultAccount([...acctMap.values()], channel);
+      if (!toAcct || (user.role === 'accountant' && toAcct.account_type === 'cash')) {
+        throw Object.assign(new AppError('invalid_input', 400), { field: 'to_account_id' });
+      }
+      toAccountId = toAcct.id;
+    }
+    cleaned.from_account_id = null;
+    cleaned.to_account_id = toAccountId;
+    return {
+      from_register_owner: collector.id,
+      to_register_owner: toRegisterOwner,
+      from_account_id: null,
+      to_account_id: toAccountId,
+      to_user_id: user.id,
+      settlement_date: date,
+      status: 'accepted',
+      reviewed_by: user.id,
+      reviewed_at: now,
+      review_note: null,
+      financial_role: user.role,
+    };
+  }
+
+  if (kind === 'contra' || kind === 'upper_handover') {
+    if (!['admin', 'accountant'].includes(user.role)) throw new AppError('forbidden', 403);
+    await assertRegisterOpen(db, user, date);
+    if (!merged.from_account_id || !merged.to_account_id || merged.from_account_id === merged.to_account_id) {
+      throw Object.assign(new AppError('invalid_input', 400), { field: 'from_account_id' });
+    }
+    const fromAcct = acctMap.get(merged.from_account_id);
+    const toAcct = acctMap.get(merged.to_account_id);
+    if (!fromAcct) throw Object.assign(new AppError('invalid_input', 400), { field: 'from_account_id' });
+    if (!toAcct) throw Object.assign(new AppError('invalid_input', 400), { field: 'to_account_id' });
+    if (user.role === 'accountant' && (fromAcct.account_type === 'cash' || toAcct.account_type === 'cash')) {
+      throw new AppError('forbidden', 403);
+    }
+    const curBal = await liveAccountBalance(data, fromAcct.id);
+    checkAvail(curBal);
+    const needsAccept = kind === 'upper_handover' && Boolean(merged.to_user_id && merged.to_user_id !== user.id);
+    if (merged.to_user_id) {
+      const target = data.userMap.get(merged.to_user_id);
+      if (!target || target.is_active === false || !['admin', 'accountant'].includes(target.role)) {
+        throw Object.assign(new AppError('invalid_input', 400), { field: 'to_user_id' });
+      }
+    }
+    return {
+      from_register_owner: 'office',
+      to_register_owner: 'office',
+      settlement_date: needsAccept ? null : date,
+      status: needsAccept ? 'pending' : 'accepted',
+      reviewed_by: needsAccept ? null : user.id,
+      reviewed_at: needsAccept ? null : now,
+      review_note: null,
+      financial_role: user.role,
+    };
+  }
+
   throw new AppError('forbidden', 403);
 }
 
 export async function reviewTransfer({ db, user, request }) {
-  if (!canReviewCashier(user)) throw new AppError('forbidden', 403);
-  requireAction(user, RESOURCES.register_transfers, 'view');
-  requireAction(user, RESOURCES.register_transfers, 'edit');
-  const { id, version, decision, note } = (await readJson(request)) ?? {};
+  const { id, version, decision, note, settlement_date } = (await readJson(request)) ?? {};
   if (!isUuid(id) || !Number.isInteger(version) || version < 1 ||
       !['accepted', 'rejected'].includes(decision) ||
-      (note != null && (typeof note !== 'string' || note.length > 300))) {
+      (note != null && (typeof note !== 'string' || note.length > 300)) ||
+      (settlement_date != null && settlement_date !== '' && !isDate(settlement_date))) {
     throw new AppError('invalid_input', 400);
   }
   if (decision === 'rejected' && !note?.trim()) {
@@ -432,11 +683,41 @@ export async function reviewTransfer({ db, user, request }) {
   if (!current || current.voided) throw new AppError('not_found', 404);
   if (current.created_by === user.id) throw new AppError('forbidden', 403);
   if (current.status !== 'pending' || current.version !== version) throw new AppError('write_conflict', 409);
+  if (!canUserReviewTransfer(user, current)) throw new AppError('forbidden', 403);
+
+  let settleDate = null;
+  if (decision === 'accepted') {
+    settleDate = settlement_date && isDate(settlement_date) ? settlement_date : current.date;
+    if (settleDate < current.date) {
+      throw Object.assign(new AppError('invalid_input', 400), { field: 'settlement_date' });
+    }
+    const receiverOwner = current.to_register_owner || 'office';
+    if (receiverOwner !== 'office') {
+      await assertOwnerRegisterOpen(db, receiverOwner, settleDate, {
+        codeIfNotOpen: 'receiver_register_not_open',
+        codeIfClosed: 'receiver_register_closed',
+        scope: 'personal',
+      });
+    } else if (user.role === 'accountant' && current.channel === 'Bank') {
+      await assertOwnerRegisterOpen(db, user.id, settleDate, {
+        codeIfNotOpen: 'receiver_register_not_open',
+        codeIfClosed: 'receiver_register_closed',
+        scope: 'personal',
+      });
+    } else {
+      await assertOwnerRegisterOpen(db, 'office', settleDate, {
+        codeIfNotOpen: 'receiver_register_not_open',
+        codeIfClosed: 'receiver_register_closed',
+        scope: 'office',
+      });
+    }
+  }
 
   const now = new Date().toISOString();
   const [saved] = rows(await db.from('register_transfers')
     .update({
       status: decision,
+      settlement_date: decision === 'accepted' ? settleDate : null,
       reviewed_by: user.id,
       reviewed_at: now,
       review_note: note?.trim() || null,
@@ -447,8 +728,9 @@ export async function reviewTransfer({ db, user, request }) {
     .eq('id', id).eq('version', version).eq('status', 'pending').select('*'));
   if (!saved) throw new AppError('write_conflict', 409);
   await recordEvent(db, user, 'register_transfers', current, saved, { action: decision });
-  const userMap = await loadUserMap(db);
-  return json(applyVisibility(user, 'register_transfers', saved, userMap));
+  await syncTransferJournal(db, user, saved, { now });
+  const [userMap, { map: accountMap }] = await Promise.all([loadUserMap(db), loadAccountMap(db)]);
+  return json(applyVisibility(user, 'register_transfers', saved, userMap, { accountMap }));
 }
 
 async function list(ctx, resource) {
@@ -458,7 +740,10 @@ async function list(ctx, resource) {
   if ((resource === 'accounts' || resource === 'register_transfers') && resolveAssignedOnly(user)) {
     throw new AppError('forbidden', 403);
   }
-  const [all, allowed, userMap] = await Promise.all([fetchAll(db, spec.table), allowedCustomerSet(db, user), loadUserMap(db)]);
+  const [all, allowed, userMap, { map: accountMap }] = await Promise.all([
+    fetchAll(db, spec.table), allowedCustomerSet(db, user), loadUserMap(db),
+    GATED_RESOURCES.includes(resource) ? loadAccountMap(db) : Promise.resolve({ map: null }),
+  ]);
   const includeVoided = url.searchParams.get('include_voided') === 'true' && can(user, spec.module, 'delete');
   let out = all.filter((r) => (includeVoided ? true : !r.voided));
   out = out.filter((r) => canReadRow(resource, r, allowed, user));
@@ -470,7 +755,7 @@ async function list(ctx, resource) {
   if (df && (from || to)) out = out.filter((r) => inRange(r[df], from || '0000-01-01', to || '9999-12-31'));
   if (df) out.sort((a, b) => String(b[df] ?? '').localeCompare(String(a[df] ?? '')) || String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')));
   else out.sort((a, b) => String(a.code ?? a.name ?? '').localeCompare(String(b.code ?? b.name ?? '')));
-  return json(out.map((r) => applyVisibility(user, resource, r, userMap)));
+  return json(out.map((r) => applyVisibility(user, resource, r, userMap, { accountMap })));
 }
 
 async function getOne(ctx, resource, id) {
@@ -491,6 +776,7 @@ async function create(ctx, resource) {
   const { db, user, request } = ctx;
   const spec = RESOURCES[resource];
   requireAction(user, spec, 'create');
+  if (resource === 'daily_reconciliation') throw new AppError('register_action_required', 403);
   if (resource === 'accounts' && (!['admin', 'accountant'].includes(user.role) || resolveAssignedOnly(user) || resolveLimitedVisibility(user))) {
     throw new AppError('forbidden', 403);
   }
@@ -499,6 +785,10 @@ async function create(ctx, resource) {
   }
   const body = await readJson(request);
   const cleaned = validateFields(resource, body, { partial: false });
+  if (resource === 'accounts') {
+    if (user.role === 'accountant' && cleaned.account_type === 'cash') throw new AppError('forbidden', 403);
+    if (!cleaned.opening_date) cleaned.opening_date = pkToday();
+  }
   if (resource === 'income' && cleaned.ledger_entry_id) throw new AppError('invalid_input', 400);
   const allowed = await allowedCustomerSet(db, user);
   if (allowed) {
@@ -513,7 +803,11 @@ async function create(ctx, resource) {
   }
   if (resource === 'customers') await verifyEmployeeIfPresent(db, cleaned.assigned_employee_id);
   if (resource === 'income') await validateIncome(db, cleaned);
-  if (resource === 'daily_reconciliation' && user.role === 'cashier') await setCashierMovement(db, user, cleaned.date, cleaned);
+  if (GATED_RESOURCES.includes(resource)) {
+    const df = dateFieldOf(spec);
+    if (df && cleaned[df]) await assertRegisterOpen(db, user, cleaned[df]);
+    await resolveTransactionAccount(db, user, resource, cleaned);
+  }
   const now = new Date().toISOString();
   let transferServerFields = null;
   if (resource === 'register_transfers') {
@@ -543,18 +837,26 @@ async function create(ctx, resource) {
     row.cnic_back_image = '';
   }
   if (spec.byField) row[spec.byField] = user.display_name || user.username;
-  if (resource === 'daily_reconciliation') row.register_owner = registerOwner(user);
+  if (resource === 'accounts') row.is_system = false;
   if (user.role === 'cashier' && reviewable.includes(resource)) {
     Object.assign(row, incomingReview);
     if (resource === 'expenses') row.approved_by = '';
   }
 
   const inserted = rows(await db.from(spec.table).insertIfAbsent(row, { onConflict: conflictCol }).select('*'));
-  const userMap = await loadUserMap(db);
+  const [userMap, { map: accountMap }] = await Promise.all([
+    loadUserMap(db),
+    GATED_RESOURCES.includes(resource) ? loadAccountMap(db) : Promise.resolve({ map: null }),
+  ]);
   if (inserted.length === 1) {
     await recordEvent(db, user, resource, null, inserted[0]);
-    if (resource === 'ledger') await syncIncomeFromLedger(db, user, inserted[0]);
-    return json(applyVisibility(user, resource, inserted[0], userMap), 201);
+    if (resource === 'ledger') {
+      await syncInvoiceJournal(db, user, inserted[0]);
+      await syncIncomeFromLedger(db, user, inserted[0]);
+    } else {
+      await syncResourceJournal(db, user, resource, inserted[0]);
+    }
+    return json(applyVisibility(user, resource, inserted[0], userMap, { accountMap }), 201);
   }
 
   if (spec.uniqueField) return errorJson(spec.uniqueField === 'code' ? 'code_taken' : 'date_exists', 409);
@@ -571,6 +873,7 @@ async function update(ctx, resource, id) {
   const { db, user, request } = ctx;
   const spec = RESOURCES[resource];
   requireAction(user, spec, 'edit');
+  if (resource === 'daily_reconciliation') throw new AppError('register_action_required', 403);
   if (resource === 'accounts' && (!['admin', 'accountant'].includes(user.role) || resolveAssignedOnly(user) || resolveLimitedVisibility(user))) {
     throw new AppError('forbidden', 403);
   }
@@ -585,12 +888,11 @@ async function update(ctx, resource, id) {
   if (!submission && !canReadRow(resource, current, allowed, user)) throw new AppError('forbidden', 403);
   if (user.role === 'cashier' && reviewable.includes(resource) && !submission) throw new AppError('approved_locked', 403);
   if (resource === 'register_transfers') {
-    if (user.role === 'cashier') {
-      if (current.created_by !== user.id || current.from_register_owner !== user.id) throw new AppError('forbidden', 403);
-      if (current.status === 'accepted') throw new AppError('approved_locked', 403);
-    } else if (current.transfer_kind === 'cashier_handover') {
-      throw new AppError('forbidden', 403);
-    }
+    if (current.status === 'accepted') throw new AppError('approved_locked', 403);
+    if (current.created_by !== user.id) throw new AppError('forbidden', 403);
+  }
+  if (resource === 'accounts' && user.role === 'accountant' && current.account_type === 'cash') {
+    throw new AppError('forbidden', 403);
   }
 
   const body = await readJson(request);
@@ -598,9 +900,28 @@ async function update(ctx, resource, id) {
   if (!Number.isInteger(version) || version < 1 || version >= 2147483647) throw new AppError('invalid_input', 400);
   if (version !== current.version) throw new AppError('write_conflict', 409);
   const cleaned = validateFields(resource, body, { partial: true });
-  if (resource === 'daily_reconciliation' && cleaned.date && cleaned.date !== current.date) throw new AppError('invalid_input', 400);
+  if (resource === 'accounts' && user.role !== 'admin') {
+    if ('opening_balance' in cleaned && Number(cleaned.opening_balance) !== Number(current.opening_balance)) {
+      throw new AppError('forbidden', 403);
+    }
+    if ('opening_date' in cleaned && cleaned.opening_date !== current.opening_date) {
+      throw new AppError('forbidden', 403);
+    }
+  }
   if (resource === 'income') await validateIncome(db, cleaned, current);
-  if (resource === 'daily_reconciliation' && user.role === 'cashier') await setCashierMovement(db, user, current.date, cleaned);
+  if (GATED_RESOURCES.includes(resource)) {
+    const df = dateFieldOf(spec);
+    if (df) {
+      if (current[df]) {
+        await assertRegisterOpen(db, user, current[df]);
+        if (current.created_by && current.created_by !== user.id && ['cashier', 'accountant'].includes(current.financial_role)) {
+          await assertRegisterNotClosedForOwner(db, current.created_by, current[df]);
+        }
+      }
+      if (cleaned[df] && cleaned[df] !== current[df]) await assertRegisterOpen(db, user, cleaned[df]);
+    }
+    await resolveTransactionAccount(db, user, resource, cleaned, current);
+  }
   if (resource === 'income' && (current.ledger_entry_id || cleaned.ledger_entry_id)) throw new AppError('forbidden', 403);
   if (allowed) {
     if (resource === 'customers' && cleaned.assigned_employee_id !== undefined && cleaned.assigned_employee_id !== user.employee_id) {
@@ -636,16 +957,25 @@ async function update(ctx, resource, id) {
     .eq('id', id).eq('version', version).select('*'));
   if (updated.length !== 1) return errorJson('write_conflict', 409);
   await recordEvent(db, user, resource, current, updated[0]);
-  if (resource === 'ledger') await syncIncomeFromLedger(db, user, updated[0]);
-  const userMap = await loadUserMap(db);
-  return json(applyVisibility(user, resource, updated[0], userMap));
+  if (resource === 'ledger') {
+    await syncInvoiceJournal(db, user, updated[0]);
+    await syncIncomeFromLedger(db, user, updated[0]);
+  } else {
+    await syncResourceJournal(db, user, resource, updated[0]);
+  }
+  const [userMap, { map: accountMap }] = await Promise.all([
+    loadUserMap(db),
+    GATED_RESOURCES.includes(resource) ? loadAccountMap(db) : Promise.resolve({ map: null }),
+  ]);
+  return json(applyVisibility(user, resource, updated[0], userMap, { accountMap }));
 }
 
 async function voidRow(ctx, resource, id) {
   const { db, user } = ctx;
   const spec = RESOURCES[resource];
-  const cashierOwnTransfer = resource === 'register_transfers' && user.role === 'cashier';
-  if (cashierOwnTransfer) {
+  if (resource === 'daily_reconciliation') throw new AppError('register_action_required', 403);
+  const senderOwnTransfer = resource === 'register_transfers' && (user.role === 'cashier' || user.role === 'accountant');
+  if (senderOwnTransfer) {
     requireAction(user, spec, 'edit');
   } else {
     requireAction(user, spec, 'delete');
@@ -660,9 +990,22 @@ async function voidRow(ctx, resource, id) {
   if (!current) throw new AppError('not_found', 404);
   if (!canReadRow(resource, current, allowed, user)) throw new AppError('forbidden', 403);
   if (!canEditRow(user, current)) throw new AppError('forbidden', 403);
-  if (cashierOwnTransfer) {
-    if (current.created_by !== user.id || current.from_register_owner !== user.id) throw new AppError('forbidden', 403);
+  if (resource === 'accounts' && current.is_system) throw new AppError('system_account_locked', 403);
+  if (senderOwnTransfer) {
+    if (current.created_by !== user.id) throw new AppError('forbidden', 403);
     if (current.status === 'accepted') throw new AppError('approved_locked', 403);
+  }
+  if (resource === 'register_transfers' && current.status === 'accepted') {
+    await assertRegisterOpen(db, user, current.settlement_date || current.date);
+  }
+  if (GATED_RESOURCES.includes(resource)) {
+    const df = dateFieldOf(spec);
+    if (df && current[df]) {
+      await assertRegisterOpen(db, user, current[df]);
+      if (current.created_by && current.created_by !== user.id && ['cashier', 'accountant'].includes(current.financial_role)) {
+        await assertRegisterNotClosedForOwner(db, current.created_by, current[df]);
+      }
+    }
   }
   if (resource === 'income' && current.ledger_entry_id) throw new AppError('forbidden', 403);
   if (resource === 'employees' && !canSeeFinance(user, current)) throw new AppError('forbidden', 403);
@@ -674,7 +1017,12 @@ async function voidRow(ctx, resource, id) {
     .eq('id', id).eq('version', current.version).select('*'));
   if (updated.length !== 1) return errorJson('write_conflict', 409);
   await recordEvent(db, user, resource, current, updated[0]);
-  if (resource === 'ledger') await syncIncomeFromLedger(db, user, updated[0]);
+  if (resource === 'ledger') {
+    await syncInvoiceJournal(db, user, updated[0]);
+    await syncIncomeFromLedger(db, user, updated[0]);
+  } else {
+    await syncResourceJournal(db, user, resource, updated[0]);
+  }
   return json(applyVisibility(user, resource, updated[0], userMap));
 }
 

@@ -189,7 +189,7 @@ export function redactLedgerRow(user, row) {
 export const FINANCIAL_TABLES = [
   'income', 'expenses', 'cashbook', 'customer_ledger', 'salary_payments',
   'stock_transactions', 'salary_liabilities', 'daily_salary_accrual', 'daily_reconciliation',
-  'register_transfers',
+  'register_transfers', 'journal_entries',
 ];
 
 export function canSeeFinance(user, row) {
@@ -203,16 +203,28 @@ export function posted(row) {
   return row.approval_status == null || row.approval_status === 'approved';
 }
 
+// Admin operates the shared 'office' treasury register; every other active staff role
+// (accountant, cashier, custom, collector) maintains strict personal custody by user.id.
 export function registerOwner(user) {
-  return user.role === 'cashier' ? user.id : 'office';
+  if (!user) return 'office';
+  if (user.role === 'admin' || user.role === 'viewer') return 'office';
+  return user.id;
 }
 
 export function visibleRow(user, table, row) {
   if (!posted(row)) return false;
   if (table === 'daily_reconciliation' && (row.register_owner ?? 'office') !== registerOwner(user)) return false;
   if (table === 'register_transfers') {
-    if (user.role === 'cashier') return row.from_register_owner === user.id || row.created_by === user.id;
-    if (row.to_user_id && row.to_user_id === user.id) return true;
+    if (user.role === 'admin') return true;
+    if (user.role === 'cashier') {
+      return row.from_register_owner === user.id
+        || row.to_register_owner === user.id
+        || row.to_user_id === user.id
+        || row.created_by === user.id;
+    }
+    if (row.from_register_owner === user.id || row.to_register_owner === user.id || row.to_user_id === user.id || row.created_by === user.id) {
+      return true;
+    }
   }
   return !FINANCIAL_TABLES.includes(table) || canSeeFinance(user, row);
 }

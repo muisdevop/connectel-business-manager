@@ -145,6 +145,7 @@ CREATE TABLE app.income (
   income_type text NOT NULL,
   distributor text NOT NULL DEFAULT '',
   payment_method text NOT NULL,
+  account_id uuid,
   service_amount text NOT NULL,
   other_amount text NOT NULL,
   ledger_entry_id uuid,
@@ -176,6 +177,7 @@ CREATE TABLE app.expenses (
   description text NOT NULL,
   amount text NOT NULL,
   payment_method text NOT NULL,
+  account_id uuid,
   notes text NOT NULL,
   approved_by text NOT NULL,
   created_by uuid NOT NULL,
@@ -229,6 +231,7 @@ CREATE TABLE app.customer_ledger (
   bill_amount text NOT NULL,
   payment_amount text NOT NULL,
   payment_method text NOT NULL,
+  account_id uuid,
   received_by text NOT NULL,
   package_from text NOT NULL,
   package_to text NOT NULL,
@@ -263,6 +266,7 @@ CREATE TABLE app.salary_payments (
   amount_paid text NOT NULL,
   kind text NOT NULL,
   payment_method text NOT NULL,
+  account_id uuid,
   notes text NOT NULL,
   paid_by text NOT NULL,
   created_by uuid NOT NULL,
@@ -349,6 +353,23 @@ CREATE TABLE app.daily_reconciliation (
   id uuid PRIMARY KEY,
   date text NOT NULL,
   register_owner text NOT NULL DEFAULT 'office',
+  owner_role text NOT NULL DEFAULT 'admin',
+  status text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
+  opened_at timestamptz,
+  opened_by uuid,
+  opening_override_reason text,
+  closed_at timestamptz,
+  closed_by uuid,
+  variance_reason text,
+  denominations jsonb,
+  reopened_at timestamptz,
+  reopened_by uuid,
+  reopen_reason text,
+  reopen_count integer NOT NULL DEFAULT 0,
+  handover_cash text NOT NULL DEFAULT '0',
+  handover_bank text NOT NULL DEFAULT '0',
+  retained_closing_cash text,
+  retained_closing_bank text,
   UNIQUE (date, register_owner),
   opening_cash text NOT NULL,
   cash_received text NOT NULL,
@@ -378,6 +399,8 @@ CREATE TABLE app.accounts (
   name text NOT NULL,
   account_type text NOT NULL CHECK (account_type IN ('cash', 'bank', 'wallet')),
   opening_balance text NOT NULL DEFAULT '0',
+  opening_date text,
+  is_system boolean NOT NULL DEFAULT false,
   is_active boolean NOT NULL DEFAULT true,
   notes text NOT NULL DEFAULT '',
   created_by uuid NOT NULL,
@@ -395,13 +418,15 @@ CREATE TABLE app.register_transfers (
   financial_role text,
   id uuid PRIMARY KEY,
   date text NOT NULL,
-  transfer_kind text NOT NULL CHECK (transfer_kind IN ('cashier_handover', 'contra', 'upper_handover')),
+  settlement_date text,
+  transfer_kind text NOT NULL CHECK (transfer_kind IN ('cashier_handover', 'accountant_handover', 'float_funding', 'contra', 'collector_settlement', 'upper_handover')),
   channel text NOT NULL CHECK (channel IN ('Cash', 'Bank')),
   amount text NOT NULL,
   from_register_owner text NOT NULL,
   from_account_id uuid,
+  from_user_id uuid,
   to_register_owner text NOT NULL DEFAULT 'office',
-  to_account_id uuid NOT NULL,
+  to_account_id uuid,
   to_user_id uuid,
   status text NOT NULL CHECK (status IN ('pending', 'accepted', 'rejected')),
   reviewed_by uuid,
@@ -421,6 +446,43 @@ CREATE TABLE app.register_transfers (
 );
 CREATE INDEX register_transfers_date_idx ON app.register_transfers (date);
 CREATE INDEX register_transfers_status_idx ON app.register_transfers (status);
+
+-- ---- Double-entry general journal (SUM(debit) = SUM(credit) per entry) ----
+CREATE TABLE app.journal_entries (
+  id uuid PRIMARY KEY,
+  voucher_no text NOT NULL,
+  date text NOT NULL,
+  source_type text NOT NULL,
+  source_id text,
+  description text NOT NULL,
+  reference text NOT NULL DEFAULT '',
+  register_owner text NOT NULL DEFAULT 'office',
+  financial_role text,
+  reverses_entry_id uuid,
+  is_reversed boolean NOT NULL DEFAULT false,
+  created_by uuid NOT NULL,
+  created_at timestamptz NOT NULL
+);
+CREATE INDEX journal_entries_date_idx ON app.journal_entries (date);
+CREATE INDEX journal_entries_source_idx ON app.journal_entries (source_type, source_id);
+
+CREATE TABLE app.journal_lines (
+  id uuid PRIMARY KEY,
+  entry_id uuid NOT NULL REFERENCES app.journal_entries (id) ON DELETE CASCADE,
+  line_no integer NOT NULL,
+  gl_code text NOT NULL,
+  gl_name text NOT NULL,
+  gl_type text NOT NULL CHECK (gl_type IN ('asset', 'liability', 'equity', 'revenue', 'expense')),
+  account_id uuid,
+  custody_owner text,
+  channel text,
+  debit text NOT NULL DEFAULT '0',
+  credit text NOT NULL DEFAULT '0',
+  memo text NOT NULL DEFAULT ''
+);
+CREATE INDEX journal_lines_entry_idx ON app.journal_lines (entry_id);
+CREATE INDEX journal_lines_gl_idx ON app.journal_lines (gl_code);
+CREATE INDEX journal_lines_account_idx ON app.journal_lines (account_id);
 
 -- Append-only history, retained when business registers are cleared.
 CREATE TABLE app.audit_events (

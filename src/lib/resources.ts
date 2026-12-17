@@ -5,10 +5,10 @@
 
 import type { LucideIcon } from "lucide-react";
 import {
-  ArrowLeftRight, Banknote, BookOpen, Boxes, Contact, HandCoins, History,
-  LayoutDashboard, Package, Scale, Shield, TrendingDown, TrendingUp, Users, Wallet,
+  ArrowLeftRight, Banknote, BookOpen, BookText, Boxes, Contact, HandCoins, History,
+  Landmark, LayoutDashboard, Package, Repeat, Scale, Shield, TrendingDown, TrendingUp, Users,
 } from "lucide-react";
-import type { Meta, Module, Permissions } from "./types";
+import type { Meta, Module, Permissions, Role } from "./types";
 
 export type FieldType = "date" | "money" | "qty" | "signed" | "money?" | "text" | "enum" | "ref";
 export type ColumnType = "text" | "money" | "qty" | "date" | "signed" | "badge" | "ref" | "by";
@@ -84,6 +84,7 @@ export const RESOURCES: Record<string, ResourceConfig> = {
       { name: "service_amount", label: "Service amount (Rs)", type: "money", required: true },
       { name: "other_amount", label: "Other amount (Rs)", type: "money" },
       { name: "payment_method", label: "Payment method", type: "enum", required: true, options: "payment_methods" },
+      { name: "account_id", label: "Account", type: "ref", refResource: "accounts", help: "Target cash/bank/wallet account (cashiers & accountant cash post to personal registers)." },
       { name: "receipt_ref", label: "Receipt ref", type: "text", max: 120 },
       notes(),
     ],
@@ -108,6 +109,7 @@ export const RESOURCES: Record<string, ResourceConfig> = {
       { name: "category", label: "Category", type: "text", max: 80, suggestions: "expense_categories" },
       { name: "amount", label: "Amount (Rs)", type: "money", required: true },
       { name: "payment_method", label: "Payment method", type: "enum", required: true, options: "payment_methods" },
+      { name: "account_id", label: "Paid from account", type: "ref", refResource: "accounts", help: "Source cash/bank/wallet account (cashiers & accountant cash pay from personal registers)." },
       { name: "voucher_ref", label: "Voucher ref", type: "text", max: 120 },
       notes(),
     ],
@@ -115,7 +117,7 @@ export const RESOURCES: Record<string, ResourceConfig> = {
   },
   cashbook: {
     key: "cashbook", label: "Cashbook", singular: "cashbook entry", module: "cashbook", kind: "register",
-    dateField: "date", icon: Wallet, description: "Daily cash and bank movement snapshot.",
+    dateField: "date", icon: BookText, description: "Daily cash and bank movement snapshot.",
     byField: "checked_by", byLabel: "Checked by",
     columns: [
       { key: "date", label: "Date", type: "date" },
@@ -163,6 +165,7 @@ export const RESOURCES: Record<string, ResourceConfig> = {
       { name: "bill_amount", label: "Bill amount (Rs)", type: "money", help: "For an Invoice (amount due)." },
       { name: "payment_amount", label: "Payment received (Rs)", type: "money", help: "For a Payment — auto-posts to Income." },
       { name: "payment_method", label: "Payment method", type: "enum", options: "payment_methods", showWhen: { field: "entry_type", values: ["Payment"] } },
+      { name: "account_id", label: "Account", type: "ref", refResource: "accounts", showWhen: { field: "entry_type", values: ["Payment"] }, help: "Optional bank/wallet or cash account." },
       { name: "received_by", label: "Received by", type: "text", max: 160, showWhen: { field: "entry_type", values: ["Payment"] }, help: "Who collected cash/bank." },
       { name: "due_date", label: "Due / agreed billing date", type: "date" },
       { name: "package_from", label: "Package from", type: "text", max: 80, showWhen: { field: "charge_kind", values: ["Package Migration"] }, placeholder: "e.g. 4 Mbps" },
@@ -193,6 +196,7 @@ export const RESOURCES: Record<string, ResourceConfig> = {
       { name: "kind", label: "Kind", type: "enum", required: true, options: "salary_kinds" },
       { name: "amount_paid", label: "Amount paid (Rs)", type: "money", required: true },
       { name: "payment_method", label: "Payment method", type: "enum", required: true, options: "payment_methods" },
+      { name: "account_id", label: "Paid from account", type: "ref", refResource: "accounts", help: "Source cash/bank/wallet account." },
       { name: "period", label: "Period (month)", type: "date", help: "First day of the salary month, e.g. 2026-11-01." },
       notes(),
     ],
@@ -374,6 +378,7 @@ export interface NavItem {
   label: string;
   module: Module;
   icon: LucideIcon;
+  roles?: Role[];
   comingSoon?: boolean;
 }
 
@@ -396,7 +401,14 @@ export const NAV: NavGroup[] = [
       { path: "/expenses", label: "Expenses", module: "expenses", icon: TrendingDown },
       { path: "/salaries", label: "Salaries", module: "salaries", icon: Banknote },
       { path: "/employees", label: "Employees", module: "employees", icon: Users },
-      { path: "/reconciliation", label: "Day Start & Closing", module: "reconciliation", icon: ArrowLeftRight },
+    ],
+  },
+  {
+    label: "Accounting", items: [
+      { path: "/reconciliation", label: "Registers & Shifts", module: "reconciliation", icon: ArrowLeftRight },
+      { path: "/accounts", label: "Cash & Bank Accounts", module: "reconciliation", icon: Landmark, roles: ["admin", "accountant", "viewer"] },
+      { path: "/transfers", label: "Handovers & Transfers", module: "reconciliation", icon: Repeat },
+      { path: "/cashbook", label: "Cashbook & Journal", module: "cashbook", icon: BookText },
     ],
   },
   {
@@ -412,7 +424,6 @@ export const NAV: NavGroup[] = [
   },
   {
     label: "Coming Soon", items: [
-      { path: "/cashbook", label: "Cashbook", module: "cashbook", icon: Wallet, comingSoon: true },
       { path: "/stock", label: "Stock", module: "stock", icon: Boxes, comingSoon: true },
       { path: "/items", label: "Items", module: "items", icon: Package, comingSoon: true },
       { path: "/salary-liabilities", label: "Salary Liabilities", module: "salary_liabilities", icon: HandCoins, comingSoon: true },
@@ -421,7 +432,6 @@ export const NAV: NavGroup[] = [
 ];
 
 export const COMING_SOON_BY_PATH: Record<string, { title: string; description: string }> = {
-  "/cashbook": { title: "Cashbook", description: "Day Start, Daily Cash In, and Day Closing are live under Day Start & Closing; legacy cashbook archive is coming soon." },
   "/stock": { title: "Stock", description: "Inventory transactions are disabled for this phase and coming soon." },
   "/items": { title: "Items", description: "Inventory item master is disabled for this phase and coming soon." },
   "/salary-liabilities": { title: "Salary Liabilities", description: "Monthly salary liabilities report is disabled for this phase and coming soon." },
@@ -437,7 +447,7 @@ export function refLabel(row: Record<string, unknown>): string {
 }
 
 const REPORT_MODULES_BLOCKED_WHEN_SCOPED: Module[] = [
-  "reconciliation", "pnl", "salary_liabilities", "audit", "stock",
+  "reconciliation", "cashbook", "pnl", "salary_liabilities", "audit", "stock",
 ];
 
 // First active nav route the role is allowed to view. Drives post-login landing and
