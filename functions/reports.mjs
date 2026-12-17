@@ -62,6 +62,13 @@ export async function dashboardReport(ctx) {
   const limited = scoped || resolveLimitedVisibility(user);
   const data = await loadData(db, user, limited ? ['customers', 'ledger', 'income', 'expenses'] : undefined);
   const result = dashboard(data, month);
+  // Keep invoice-basis monthly P&L strictly scoped by financial rank even though
+  // billing staff share customer_ledger rows for pending-balance visibility.
+  result.monthly_pnl = pnlForRange(
+    { ...data, ledger: data.ledger.filter((r) => canSeeFinance(user, r)) },
+    `${month}-01`,
+    monthEnd(month),
+  ).profit;
   result.revision = ctx.revision;
   const isUpperReviewer = (user.role === 'admin' || user.role === 'accountant') && !limited;
   const allTransfers = rows(await db.from('register_transfers').select('*'));
@@ -172,6 +179,7 @@ export async function pnlReport(ctx) {
   if (!['cash', 'billed'].includes(basis)) throw new AppError('invalid_input', 400);
   const modules = basis === 'cash' ? ['income', 'expenses', 'salaries'] : ['ledger', 'income', 'expenses', 'pnl'];
   const data = await loadData(db, user, modules);
+  data.ledger = data.ledger.filter((r) => canSeeFinance(user, r));
   const excluded = modules.filter((name) => !can(user, name, 'view'));
   return json({ from, to, group, basis, excluded, rows: groupedPnl(data, from, to, group, basis),
     totals: pnlForRange(data, from, to, basis) });

@@ -13,7 +13,7 @@ import {
   cleanOltPortsByType, cleanOptionList, DEFAULT_DISTRIBUTORS, DEFAULT_OLT_PORTS,
   DEFAULT_OLT_TYPES, DEFAULT_SERVICE_PORTS, INCOME_TYPES, deserializeFields, meta, RESOURCE_NAMES,
 } from './domain.mjs';
-import { resourceRoute, reviewQueue, reviewEntry, updateCustomerCnicImages, reviewTransfer } from './registers.mjs';
+import { resourceRoute, reviewQueue, reviewEntry, updateCustomerCnicImages, recordCustomerRecharge, reviewTransfer } from './registers.mjs';
 import {
   dashboardReport, pnlReport, outstandingReport, stockReport, salaryLiabilitiesReport, reconciliationReport, accountRegistersReport,
 } from './reports.mjs';
@@ -499,6 +499,11 @@ async function route(db, request, origin, enforceOrigin, changes) {
   const cnicImages = path.match(/^\/api\/customers\/([0-9a-f-]{36})\/cnic-images$/);
   if (cnicImages && UUID_RE.test(cnicImages[1])) {
     if (method === 'PUT') return updateCustomerCnicImages(ctx, cnicImages[1]);
+    throw new AppError('method_not_allowed', 405);
+  }
+  const recharge = path.match(/^\/api\/customers\/([0-9a-f-]{36})\/recharge$/);
+  if (recharge && UUID_RE.test(recharge[1])) {
+    if (method === 'POST') return recordCustomerRecharge(ctx, recharge[1]);
     throw new AppError('method_not_allowed', 405);
   }
 

@@ -4,7 +4,7 @@
 // RBAC is enforced here on every operation; ownership/version are write predicates.
 import { AppError, errorJson, json, readJson, rows } from './http.mjs';
 import {
-  RESOURCES, INCOME_TYPES, DEFAULT_DISTRIBUTORS, validateFields, serializeFields, deserializeFields, incomeTypeForCharge,
+  RESOURCES, INCOME_TYPES, DEFAULT_DISTRIBUTORS, RECHARGE_STATUSES, validateFields, serializeFields, deserializeFields, incomeTypeForCharge,
 } from './domain.mjs';
 import {
   can, canEditRow, redactCustomerRow, redactIncomeRow, redactLedgerRow, resolveAssignedOnly, resolveLimitedVisibility, canSeeFinance, FINANCIAL_TABLES, posted, registerOwner, visibleRow,
@@ -416,6 +416,192 @@ export async function updateCustomerCnicImages(ctx, id) {
   await recordEvent(db, user, 'customers', current, updated[0]);
   const userMap = await loadUserMap(db);
   return json(applyVisibility(user, 'customers', updated[0], userMap, { includeImages: true }));
+}
+
+const RECHARGE_BILLING_MODES = ['bill_pending', 'bill_and_paid', 'payment_only', 'date_only'];
+
+function addOneMonthISO(iso) {
+  if (!isDate(iso)) return iso;
+  const [y, m, d] = iso.split('-').map(Number);
+  const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(y, m, Math.min(d, last))).toISOString().slice(0, 10);
+}
+
+function fmtDmy(iso) {
+  if (!isDate(iso)) return String(iso ?? '');
+  const [y, m, d] = iso.split('-');
+  return `${d}-${m}-${y}`;
+}
+
+async function detUuid(seed) {
+  const h = await sha256Hex(seed);
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+}
+
+// Atomic customer recharge: updates customer recharge metadata and (optionally) posts
+// an Invoice (bill_pending), Invoice + Payment (bill_and_paid), or Payment (payment_only)
+// inside the router's DB transaction so a blocked/failed ledger write never leaves the
+// customer's recharge date mutated without its billing entry.
+export async function recordCustomerRecharge(ctx, id) {
+  const { db, user, request } = ctx;
+  requireAction(user, RESOURCES.customers, 'edit');
+  if (resolveLimitedVisibility(user)) throw new AppError('forbidden', 403);
+  if (!isUuid(id)) throw new AppError('not_found', 404);
+  const [current, allowed] = await Promise.all([loadRow(db, 'customers', id), allowedCustomerSet(db, user)]);
+  if (!current || current.voided) throw new AppError('not_found', 404);
+  if (!canReadRow('customers', current, allowed, user) || !canEditRow(user, current)) {
+    throw new AppError('forbidden', 403);
+  }
+
+  const body = await readJson(request);
+  if (typeof body !== 'object' || body === null) throw new AppError('invalid_input', 400);
+  const version = body.version;
+  if (!Number.isInteger(version) || version < 1 || version >= 2147483647) throw new AppError('invalid_input', 400);
+  if (version !== current.version) throw new AppError('write_conflict', 409);
+
+  const mode = typeof body.billing_mode === 'string' ? body.billing_mode : 'bill_pending';
+  if (!RECHARGE_BILLING_MODES.includes(mode)) {
+    throw Object.assign(new AppError('invalid_input', 400), { field: 'billing_mode' });
+  }
+  const rechargeDate = body.recharge_date;
+  if (!isDate(rechargeDate)) {
+    throw Object.assign(new AppError('invalid_input', 400), { field: 'recharge_date' });
+  }
+  const rechargeStatus = typeof body.recharge_status === 'string' ? body.recharge_status : 'On Time';
+  if (!RECHARGE_STATUSES.includes(rechargeStatus)) {
+    throw Object.assign(new AppError('invalid_input', 400), { field: 'recharge_status' });
+  }
+  const rechargeDays = body.recharge_days == null || body.recharge_days === '' ? 0 : Math.trunc(Number(body.recharge_days));
+  if (!Number.isInteger(rechargeDays) || rechargeDays < 0 || rechargeDays > 365) {
+    throw Object.assign(new AppError('invalid_input', 400), { field: 'recharge_days' });
+  }
+  const advanceCycle = Boolean(body.advance_cycle);
+  const rawNotes = typeof body.notes === 'string' ? body.notes.trim().slice(0, 300) : '';
+  const invoiceRef = typeof body.invoice_ref === 'string' ? body.invoice_ref.trim().slice(0, 120) : '';
+  const dueDate = body.due_date ? body.due_date : (current.agreed_billing_date || rechargeDate);
+  if (!isDate(dueDate)) {
+    throw Object.assign(new AppError('invalid_input', 400), { field: 'due_date' });
+  }
+
+  const idemKey = request.headers.get('idempotency-key');
+  const needsBill = mode === 'bill_pending' || mode === 'bill_and_paid';
+  const needsPay = mode === 'bill_and_paid' || mode === 'payment_only';
+  const billAmt = needsBill ? round2(Number(body.bill_amount)) : 0;
+  const payAmt = needsPay ? round2(Number(body.payment_amount)) : 0;
+  const receivedBy = typeof body.received_by === 'string' ? body.received_by.trim().slice(0, 160) : '';
+
+  if (mode !== 'date_only') {
+    requireAction(user, RESOURCES.ledger, 'create');
+    if (!isUuid(idemKey)) throw new AppError('invalid_input', 400);
+    if (needsBill && (!Number.isFinite(billAmt) || billAmt <= 0)) {
+      throw Object.assign(new AppError('invalid_input', 400), { field: 'bill_amount' });
+    }
+    if (needsPay && (!Number.isFinite(payAmt) || payAmt <= 0)) {
+      throw Object.assign(new AppError('invalid_input', 400), { field: 'payment_amount' });
+    }
+    if (needsPay && !receivedBy) {
+      throw Object.assign(new AppError('invalid_input', 400), { field: 'received_by' });
+    }
+    await assertRegisterOpen(db, user, rechargeDate);
+  }
+
+  const timingNote = rechargeStatus === 'On Time'
+    ? `Recharge (${fmtDmy(rechargeDate)} · On Time)`
+    : `Recharge (${fmtDmy(rechargeDate)} · ${rechargeStatus}${rechargeDays > 0 ? ` ${rechargeDays}d` : ''})`;
+  const fullNote = (rawNotes ? `${timingNote} — ${rawNotes}` : timingNote).slice(0, 500);
+
+  const ledgerDrafts = [];
+  if (needsBill) {
+    const cleanedInv = validateFields('ledger', {
+      date: rechargeDate,
+      customer_id: current.id,
+      entry_type: 'Invoice',
+      charge_kind: 'Recharge',
+      due_date: dueDate,
+      invoice_ref: invoiceRef,
+      bill_amount: billAmt,
+      payment_amount: 0,
+      payment_method: 'Cash',
+      received_by: '',
+      notes: fullNote,
+    }, { partial: false });
+    await resolveTransactionAccount(db, user, 'ledger', cleanedInv);
+    ledgerDrafts.push({ rowId: idemKey, cleaned: cleanedInv });
+  }
+  if (needsPay) {
+    const cleanedPay = validateFields('ledger', {
+      date: rechargeDate,
+      customer_id: current.id,
+      entry_type: 'Payment',
+      charge_kind: 'Recharge',
+      due_date: dueDate,
+      invoice_ref: invoiceRef,
+      bill_amount: 0,
+      payment_amount: payAmt,
+      payment_method: body.payment_method || 'Cash',
+      account_id: body.account_id || null,
+      received_by: receivedBy,
+      notes: fullNote,
+    }, { partial: false });
+    await resolveTransactionAccount(db, user, 'ledger', cleanedPay);
+    const payRowId = needsBill ? await detUuid(`rch-pay:${idemKey}`) : idemKey;
+    ledgerDrafts.push({ rowId: payRowId, cleaned: cleanedPay });
+  }
+
+  const custPatch = {
+    recharge_date: rechargeDate,
+    recharge_status: rechargeStatus,
+    recharge_days: rechargeDays,
+    ...(advanceCycle && current.agreed_billing_date
+      ? { agreed_billing_date: addOneMonthISO(current.agreed_billing_date) }
+      : {}),
+  };
+  const now = new Date().toISOString();
+  const mergedCust = { ...deserializeFields('customers', current), ...custPatch };
+  const custFp = await sha256Hex(JSON.stringify(mergedCust));
+  const updatedCust = rows(await db.from('customers')
+    .update({
+      ...serializeFields('customers', custPatch),
+      version: version + 1,
+      updated_by: user.id,
+      updated_at: now,
+      fingerprint: custFp,
+    })
+    .eq('id', id).eq('version', version).select('*'));
+  if (updatedCust.length !== 1) return errorJson('write_conflict', 409);
+  await recordEvent(db, user, 'customers', current, updatedCust[0]);
+
+  const savedLedger = [];
+  for (const { rowId, cleaned } of ledgerDrafts) {
+    const fp = await sha256Hex(JSON.stringify(cleaned));
+    const ledgerRow = {
+      id: rowId,
+      ...serializeFields('ledger', cleaned),
+      ...writerLevel('customer_ledger', user),
+      created_by: user.id,
+      updated_by: user.id,
+      created_at: now,
+      updated_at: now,
+      version: 1,
+      voided: false,
+      voided_by: null,
+      voided_at: null,
+      fingerprint: fp,
+      ...(user.role === 'cashier' ? incomingReview : {}),
+    };
+    const inserted = rows(await db.from('customer_ledger').insertIfAbsent(ledgerRow, { onConflict: 'id' }).select('*'));
+    if (inserted.length !== 1) throw new AppError('idempotency_conflict', 409);
+    await recordEvent(db, user, 'ledger', null, inserted[0]);
+    await syncInvoiceJournal(db, user, inserted[0]);
+    await syncIncomeFromLedger(db, user, inserted[0]);
+    savedLedger.push(inserted[0]);
+  }
+
+  const [userMap, { map: accountMap }] = await Promise.all([loadUserMap(db), loadAccountMap(db)]);
+  return json({
+    customer: applyVisibility(user, 'customers', updatedCust[0], userMap),
+    ledger_entries: savedLedger.map((r) => applyVisibility(user, 'ledger', r, userMap, { accountMap })),
+  });
 }
 
 async function liveAccountBalance(data, accountId, asOf = null) {
@@ -886,6 +1072,7 @@ async function update(ctx, resource, id) {
   if (!canEditRow(user, current)) throw new AppError('forbidden', 403);
   const submission = ownsSubmission(user, current) && isRowAllowedForScopedUser(resource, current, allowed, user);
   if (!submission && !canReadRow(resource, current, allowed, user)) throw new AppError('forbidden', 403);
+  if (resource === 'ledger' && !submission && !canSeeFinance(user, current)) throw new AppError('forbidden', 403);
   if (user.role === 'cashier' && reviewable.includes(resource) && !submission) throw new AppError('approved_locked', 403);
   if (resource === 'register_transfers') {
     if (current.status === 'accepted') throw new AppError('approved_locked', 403);
@@ -989,6 +1176,7 @@ async function voidRow(ctx, resource, id) {
   const [current, allowed] = await Promise.all([loadRow(db, spec.table, id), allowedCustomerSet(db, user)]);
   if (!current) throw new AppError('not_found', 404);
   if (!canReadRow(resource, current, allowed, user)) throw new AppError('forbidden', 403);
+  if (resource === 'ledger' && !canSeeFinance(user, current)) throw new AppError('forbidden', 403);
   if (!canEditRow(user, current)) throw new AppError('forbidden', 403);
   if (resource === 'accounts' && current.is_system) throw new AppError('system_account_locked', 403);
   if (senderOwnTransfer) {

@@ -80,6 +80,35 @@ export function deriveRechargeTiming(
   return { status: "On Time", days: 0 };
 }
 
+export type RechargeBillingMode = "bill_pending" | "bill_and_paid" | "payment_only" | "date_only";
+
+const BILLING_MODES: { value: RechargeBillingMode; label: string; hint: string; needsLedger: boolean }[] = [
+  {
+    value: "bill_pending",
+    label: "Bill as Pending",
+    hint: "Unpaid invoice — shows in Ledger & Pending (Baqi) for cashier/collector.",
+    needsLedger: true,
+  },
+  {
+    value: "bill_and_paid",
+    label: "Bill & Mark Paid",
+    hint: "Invoice + payment now (edit received amount for partial payment).",
+    needsLedger: true,
+  },
+  {
+    value: "payment_only",
+    label: "Payment only",
+    hint: "Collect against an existing pending bill.",
+    needsLedger: true,
+  },
+  {
+    value: "date_only",
+    label: "Log date only",
+    hint: "Update recharge date only; no ledger or journal entry.",
+    needsLedger: false,
+  },
+];
+
 export function RechargeDialog({
   open,
   onOpenChange,
@@ -100,8 +129,12 @@ export function RechargeDialog({
   const [rechargeDate, setRechargeDate] = useState(todayISO());
   const [status, setStatus] = useState("On Time");
   const [days, setDays] = useState("0");
-  const [recordPayment, setRecordPayment] = useState(true);
+  const [billingMode, setBillingMode] = useState<RechargeBillingMode>(canLedgerCreate ? "bill_pending" : "date_only");
+  const [billAmount, setBillAmount] = useState("");
   const [amountPaid, setAmountPaid] = useState("");
+  const [payTouched, setPayTouched] = useState(false);
+  const [dueDate, setDueDate] = useState("");
+  const [invoiceRef, setInvoiceRef] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("Cash");
   const [accountId, setAccountId] = useState("");
   const [receivedBy, setReceivedBy] = useState("");
@@ -119,9 +152,14 @@ export function RechargeDialog({
     setRechargeDate(today);
     setStatus(derived.status);
     setDays(String(derived.days));
-    setRecordPayment(canLedgerCreate);
+    setBillingMode(canLedgerCreate ? "bill_pending" : "date_only");
     const agreedAmt = num(customer.agreed_bill_amount);
-    setAmountPaid(agreedAmt > 0 ? String(agreedAmt) : "");
+    const presetAmt = agreedAmt > 0 ? String(agreedAmt) : "";
+    setBillAmount(presetAmt);
+    setAmountPaid(presetAmt);
+    setPayTouched(false);
+    setDueDate(agreedBillingDate || today);
+    setInvoiceRef("");
     setPaymentMethod("Cash");
     setAccountId("");
     setReceivedBy(user?.display_name || user?.username || "");
@@ -136,14 +174,39 @@ export function RechargeDialog({
     const derived = deriveRechargeTiming(next, agreedBillingDate);
     setStatus(derived.status);
     setDays(String(derived.days));
+    if (!agreedBillingDate) setDueDate(next);
   }
+
+  function onModeChange(next: RechargeBillingMode) {
+    setBillingMode(next);
+    setError(null);
+    if (next === "bill_and_paid" && !payTouched) {
+      setAmountPaid(billAmount);
+    } else if (next === "payment_only" && !amountPaid && billAmount) {
+      setAmountPaid(billAmount);
+    }
+  }
+
+  const effectiveMode: RechargeBillingMode = canLedgerCreate ? billingMode : "date_only";
+  const needsBill = effectiveMode === "bill_pending" || effectiveMode === "bill_and_paid";
+  const needsPay = effectiveMode === "bill_and_paid" || effectiveMode === "payment_only";
+  const billNum = num(billAmount);
+  const payNum = num(amountPaid);
+  const remainingNum = Math.round((billNum - payNum + Number.EPSILON) * 100) / 100;
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     if (!rechargeDate) { setError("Select recharge date."); return; }
     const dayInt = Math.max(0, Math.trunc(Number(days || 0)));
-    const payAmt = recordPayment && canLedgerCreate ? Number(amountPaid || 0) : 0;
-    if (recordPayment && canLedgerCreate && payAmt > 0 && !receivedBy.trim()) {
+    if (needsBill && (!Number.isFinite(Number(billAmount)) || Number(billAmount) <= 0)) {
+      setError("Enter a bill amount greater than 0.");
+      return;
+    }
+    if (needsPay && (!Number.isFinite(Number(amountPaid)) || Number(amountPaid) <= 0)) {
+      setError("Enter a payment amount greater than 0.");
+      return;
+    }
+    if (needsPay && !receivedBy.trim()) {
       setError("Enter who received the recharge payment.");
       return;
     }
@@ -151,37 +214,48 @@ export function RechargeDialog({
     setPending(true);
     setError(null);
     try {
-      const patch: Record<string, unknown> = {
-        version: customer.version,
-        recharge_date: rechargeDate,
-        recharge_status: status,
-        recharge_days: dayInt,
-      };
-      if (advanceCycle && agreedBillingDate) {
-        patch.agreed_billing_date = addOneMonthISO(agreedBillingDate);
-      }
-      await api.update("customers", customer.id, patch);
+      const res = await api.recordRecharge(
+        customer.id,
+        {
+          version: customer.version,
+          recharge_date: rechargeDate,
+          recharge_status: status,
+          recharge_days: dayInt,
+          advance_cycle: advanceCycle && Boolean(agreedBillingDate),
+          billing_mode: effectiveMode,
+          ...(needsBill ? { bill_amount: Number(billAmount) } : {}),
+          ...(needsPay ? {
+            payment_amount: Number(amountPaid),
+            payment_method: paymentMethod,
+            account_id: accountId || null,
+            received_by: receivedBy.trim(),
+          } : {}),
+          ...(effectiveMode !== "date_only" ? {
+            due_date: dueDate || agreedBillingDate || rechargeDate,
+            invoice_ref: invoiceRef.trim(),
+          } : {}),
+          notes: notes.trim(),
+        },
+        effectiveMode !== "date_only" ? keyRef.current : undefined,
+      );
 
-      if (recordPayment && canLedgerCreate && payAmt > 0) {
-        const timingNote = status === "On Time"
-          ? `Recharge (${formatDate(rechargeDate)} · On Time)`
-          : `Recharge (${formatDate(rechargeDate)} · ${status}${dayInt > 0 ? ` ${dayInt}d` : ""})`;
-        await api.create("ledger", {
-          date: rechargeDate,
-          customer_id: customer.id,
-          entry_type: "Payment",
-          charge_kind: "Recharge",
-          due_date: agreedBillingDate || rechargeDate,
-          bill_amount: 0,
-          payment_amount: payAmt,
-          payment_method: paymentMethod,
-          account_id: accountId || null,
-          received_by: receivedBy.trim(),
-          notes: notes.trim() ? `${timingNote} — ${notes.trim()}` : timingNote,
-        }, keyRef.current);
+      const isPendingApproval = res.ledger_entries.some((r) => r.approval_status === "pending");
+      const timingTag = `${status}${dayInt > 0 ? ` · ${dayInt}d` : ""}`;
+      if (isPendingApproval) {
+        toast.success(`Recharge logged (${timingTag}); ledger entry submitted for approval.`);
+      } else if (effectiveMode === "bill_pending") {
+        toast.success(`Recharge billed (${money(billAmount)} pending · ${timingTag}).`);
+      } else if (effectiveMode === "bill_and_paid") {
+        toast.success(
+          remainingNum > 0
+            ? `Recharge billed (${money(billAmount)}) & ${money(amountPaid)} received; ${money(remainingNum)} pending.`
+            : `Recharge billed & marked paid (${money(amountPaid)} · ${timingTag}).`,
+        );
+      } else if (effectiveMode === "payment_only") {
+        toast.success(`Recharge & payment recorded (${money(amountPaid)} · ${timingTag}).`);
+      } else {
+        toast.success(`Recharge date logged (${timingTag}).`);
       }
-
-      toast.success(`Recharge recorded (${status}${dayInt > 0 ? ` · ${dayInt}d` : ""}).`);
       onSaved();
       onOpenChange(false);
     } catch (err) {
@@ -206,14 +280,16 @@ export function RechargeDialog({
             Record Recharge — {String(customer.name ?? "")}
           </DialogTitle>
           <DialogDescription>
-            Log recharge date and Advance / On Time / Late timing{agreedBillingDate ? ` (Agreed billing date: ${formatDate(agreedBillingDate)})` : ""}.
+            Log recharge date and post billing to the Customer Ledger{agreedBillingDate ? ` (Agreed billing date: ${formatDate(agreedBillingDate)})` : ""}. Saved atomically — if billing is blocked, the recharge date is not changed.
           </DialogDescription>
         </DialogHeader>
 
-        {recordPayment && canLedgerCreate ? <RegisterGateNotice date={rechargeDate} enabled={open} onNavigate={() => onOpenChange(false)} /> : null}
+        {effectiveMode !== "date_only" ? (
+          <RegisterGateNotice date={rechargeDate} enabled={open} onNavigate={() => onOpenChange(false)} />
+        ) : null}
 
         {error ? (
-          <Alert variant="destructive"><TriangleAlert /><AlertDescription>{error}</AlertDescription></Alert>
+          <Alert variant="destructive" role="alert"><TriangleAlert /><AlertDescription>{error}</AlertDescription></Alert>
         ) : null}
 
         <form className="space-y-4" onSubmit={(e) => void handleSubmit(e)}>
@@ -256,38 +332,135 @@ export function RechargeDialog({
           ) : null}
 
           {canLedgerCreate ? (
+            <fieldset className="space-y-2.5">
+              <legend className="text-sm font-medium">Ledger &amp; Billing Action</legend>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {BILLING_MODES.map((opt) => {
+                  const selected = effectiveMode === opt.value;
+                  return (
+                    <label
+                      key={opt.value}
+                      className={cn(
+                        "flex cursor-pointer flex-col gap-0.5 rounded-lg border px-3 py-2 transition-colors",
+                        selected
+                          ? "border-primary bg-primary/5 ring-1 ring-primary/30"
+                          : "border-border bg-card hover:bg-muted/35",
+                      )}
+                    >
+                      <span className="flex items-center gap-2 text-xs font-semibold">
+                        <input
+                          type="radio"
+                          name="recharge-billing-mode"
+                          value={opt.value}
+                          checked={selected}
+                          onChange={() => onModeChange(opt.value)}
+                          className="accent-primary"
+                        />
+                        {opt.label}
+                      </span>
+                      <span className="pl-5 text-[11px] leading-snug text-muted-foreground">{opt.hint}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </fieldset>
+          ) : null}
+
+          {effectiveMode !== "date_only" ? (
             <div className="space-y-3 rounded-lg border bg-muted/20 p-3">
-              <label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
-                <Checkbox checked={recordPayment} onCheckedChange={(v) => setRecordPayment(Boolean(v))} />
-                Also record recharge collection in Ledger &amp; Income
-              </label>
-              {recordPayment ? (
-                <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-3 sm:grid-cols-2">
+                {needsBill ? (
                   <div className="space-y-1.5">
-                    <Label htmlFor="rec-amt">Amount Received (Rs)</Label>
+                    <Label htmlFor="rec-bill">Bill Amount (Rs)<span className="text-destructive">*</span></Label>
                     <Input
-                      id="rec-amt" type="number" min="0" step="0.01"
+                      id="rec-bill"
+                      type="number"
+                      min="0.01"
+                      step="0.01"
                       placeholder={money(customer.agreed_bill_amount)}
-                      value={amountPaid} onChange={(e) => setAmountPaid(e.target.value)}
+                      value={billAmount}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setBillAmount(v);
+                        if (effectiveMode === "bill_and_paid" && !payTouched) setAmountPaid(v);
+                      }}
+                      required
+                      className="tabular-nums"
                     />
                   </div>
+                ) : null}
+
+                {needsPay ? (
                   <div className="space-y-1.5">
-                    <Label htmlFor="rec-method">Method</Label>
-                    <Select value={paymentMethod} onValueChange={setPaymentMethod}>
-                      <SelectTrigger id="rec-method" className="w-full"><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        {paymentMethods.map((m) => <SelectItem key={m} value={m}>{paymentMethodLabel(m)}</SelectItem>)}
-                      </SelectContent>
-                    </Select>
+                    <Label htmlFor="rec-amt">Amount Received (Rs)<span className="text-destructive">*</span></Label>
+                    <Input
+                      id="rec-amt"
+                      type="number"
+                      min="0.01"
+                      step="0.01"
+                      placeholder={money(customer.agreed_bill_amount)}
+                      value={amountPaid}
+                      onChange={(e) => {
+                        setAmountPaid(e.target.value);
+                        setPayTouched(true);
+                      }}
+                      required
+                      className="tabular-nums"
+                    />
                   </div>
-                  <div className="space-y-1.5 sm:col-span-2">
-                    <AccountSelect id="rec-account" paymentMethod={paymentMethod} value={accountId} onChange={setAccountId} />
-                  </div>
-                  <div className="space-y-1.5 sm:col-span-2">
-                    <Label htmlFor="rec-by">Received By</Label>
-                    <Input id="rec-by" value={receivedBy} onChange={(e) => setReceivedBy(e.target.value)} placeholder="Collector name" />
-                  </div>
+                ) : null}
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="rec-due">Due Date</Label>
+                  <Input id="rec-due" type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
                 </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="rec-ref">Invoice / Receipt Ref</Label>
+                  <Input id="rec-ref" maxLength={120} value={invoiceRef} onChange={(e) => setInvoiceRef(e.target.value)} placeholder="Optional ref #" />
+                </div>
+
+                {needsPay ? (
+                  <>
+                    <div className="space-y-1.5 sm:col-span-2">
+                      <Label htmlFor="rec-method">Payment Method<span className="text-destructive">*</span></Label>
+                      <Select value={paymentMethod} onValueChange={setPaymentMethod}>
+                        <SelectTrigger id="rec-method" className="w-full"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          {paymentMethods.map((m) => <SelectItem key={m} value={m}>{paymentMethodLabel(m)}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1.5 sm:col-span-2">
+                      <AccountSelect id="rec-account" paymentMethod={paymentMethod} value={accountId} onChange={setAccountId} />
+                    </div>
+                    <div className="space-y-1.5 sm:col-span-2">
+                      <Label htmlFor="rec-by">Received By<span className="text-destructive">*</span></Label>
+                      <Input id="rec-by" value={receivedBy} onChange={(e) => setReceivedBy(e.target.value)} placeholder="Collector or staff name" required />
+                    </div>
+                  </>
+                ) : null}
+              </div>
+
+              {effectiveMode === "bill_pending" ? (
+                <p className="text-[11px] text-muted-foreground">
+                  {user?.role === "cashier"
+                    ? "Cashier invoices wait for Admin/Accountant approval before appearing in Pending (Baqi)."
+                    : "Posted immediately as an unpaid invoice (DR 1200 AR / CR 4010 Revenue) and visible in Customer Ledger & Pending (Baqi) for billing staff."}
+                </p>
+              ) : null}
+
+              {effectiveMode === "bill_and_paid" && billNum > 0 && payNum > 0 ? (
+                <p className={cn(
+                  "text-[11px] font-medium tabular-nums",
+                  remainingNum > 0 ? "text-amber-700 dark:text-amber-400" : "text-emerald-700 dark:text-emerald-400",
+                )}>
+                  {remainingNum > 0
+                    ? `Partial payment: ${money(remainingNum)} will remain pending on this recharge.`
+                    : remainingNum === 0
+                      ? "Fully settled: Rs 0 remains pending on this recharge."
+                      : `Overpayment: ${money(Math.abs(remainingNum))} will apply toward prior balance / credit.`}
+                </p>
               ) : null}
             </div>
           ) : null}
@@ -301,7 +474,13 @@ export function RechargeDialog({
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={pending}>Cancel</Button>
             <Button type="submit" disabled={pending}>
               {pending ? <Loader2 className="animate-spin" /> : null}
-              Save Recharge
+              {effectiveMode === "bill_pending"
+                ? "Save & Bill as Pending"
+                : effectiveMode === "bill_and_paid"
+                  ? "Save Bill & Payment"
+                  : effectiveMode === "payment_only"
+                    ? "Save Recharge & Payment"
+                    : "Save Recharge Date"}
             </Button>
           </DialogFooter>
         </form>

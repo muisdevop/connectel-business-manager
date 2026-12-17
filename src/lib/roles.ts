@@ -40,9 +40,23 @@ export function roleLabel(role: string): string {
   return ROLE_LABELS[role as Role] ?? role;
 }
 
-// Posted cashier transactions cannot be edited through the submission workflow.
+const ROLE_RANK: Record<string, number> = {
+  admin: 0,
+  accountant: 1,
+  cashier: 2,
+  collector: 3,
+  viewer: 4,
+};
+
+// Posted cashier transactions cannot be edited through the submission workflow,
+// and lower roles cannot modify entries created by a higher financial role.
 export function canEditRecord(user: User | null, row: Row, hasEditPermission: boolean): boolean {
   if (!hasEditPermission || !user || row.voided) return false;
+  if (user.role !== "admin" && typeof row.created_by_role === "string" && row.created_by_role) {
+    const myRank = ROLE_RANK[user.role];
+    const rowRank = ROLE_RANK[row.created_by_role];
+    if (myRank !== undefined && rowRank !== undefined && rowRank < myRank) return false;
+  }
   if (user.role === "cashier" && ("income_type" in row || "voucher_ref" in row || "entry_type" in row)) {
     return row.created_by === user.id && (row.approval_status === "pending" || row.approval_status === "rejected");
   }

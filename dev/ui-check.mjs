@@ -621,23 +621,45 @@ async function customerChecks(pages) {
   await btn(admin, 'Customize Ports & Tags').click();
   await visible(dialog(admin).getByText('QA uplink', { exact: true }));
   await btn(dialog(admin), 'Cancel').click();
+  // Test Record Recharge: default "Bill as Pending" (no income mirror), then "Payment only" (creates mirrored receipt)
   await menu(admin, btn(row(admin, 'Test Fibre'), 'Customer actions'), 'Record recharge');
+  await admin.fill('#rec-date', day);
+  await admin.fill('#rec-bill', '300');
+  await admin.fill('#rec-ref', 'RCH-PEND-01');
+  await screenshot(admin, 'admin-recharge-dialog');
+  await btn(dialog(admin), 'Save & Bill as Pending').click();
+  await missing(dialog(admin));
+  await nav(admin, 'income');
+  assert.equal(await row(admin, 'RCH-PEND-01').count(), 0, 'Bill as Pending must not post income');
+  await nav(admin, 'customers');
+  await menu(admin, btn(row(admin, 'Test Fibre'), 'Customer actions'), 'Record recharge');
+  await dialog(admin).getByLabel(/Payment only/).click();
   await submit(admin, { 'rec-date': day, 'rec-amt': '345', 'rec-by': 'Owner recharge' });
   await nav(admin, 'income');
   await visible(row(admin, 'Owner recharge').getByText('Rs 345'));
   assert.equal(await btn(row(admin, 'Owner recharge'), 'Income row actions').count(), 0);
+  // Cashier must see Test Fibre in Pending (300 + 500 - 345 - 110 = 345) while Admin's income stays hidden
+  await nav(pages.cashier, 'ledger');
+  await tab(pages.cashier, /Pending \(/);
+  await visible(row(pages.cashier, 'Test Fibre'));
   await Promise.all(Object.keys(allowed).map(async (name) => {
     const p = pages[name];
     await nav(p, 'customers');
     await p.getByLabel('Search customers').fill('Test Fibre');
     await row(p, 'Test Fibre').locator('a').first().click();
     await visible(text(p, 'Back to Customers'));
-    const count = { admin: 3, accountant: 2, cashier: 1, collector: 1, viewer: 0, custom: 0 }[name];
+    const shared = ['admin', 'accountant', 'cashier', 'collector'].includes(name);
+    const count = shared ? 4 : 0;
     assert.equal(await main(p).locator('tbody tr').count(), count, name + ' profile ledger');
     const records = await main(p).innerText();
-    assert.equal(records.includes('Rs 345'), name === 'admin', name + ' recharge');
-    assert.equal(records.includes('Rs 500'), count >= 2, name + ' invoice');
-    assert.equal(records.includes('Rs 110'), count >= 1, name + ' payment');
+    assert.equal(records.includes('Rs 300'), shared, name + ' pending recharge bill');
+    assert.equal(records.includes('Rs 345'), shared, name + ' recharge payment');
+    assert.equal(records.includes('Rs 500'), shared, name + ' invoice');
+    assert.equal(records.includes('Rs 110'), shared, name + ' payment');
+    if (name === 'accountant') {
+      assert.equal(await btn(row(p, 'Owner recharge'), 'Edit ledger entry').count(), 0, 'accountant cannot edit admin ledger row');
+      assert.equal(await btn(row(p, 'QA-INVOICE'), 'Edit ledger entry').count(), 1, 'accountant can edit own ledger row');
+    }
   }));
   await btn(row(admin, 'Owner recharge'), 'Void ledger entry').click();
   await btn(dialog(admin), 'Void Entry').click();

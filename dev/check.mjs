@@ -328,7 +328,8 @@ test('rbac: cashier enters registers and sees scoped dashboard but no pnl/stock/
   const dash = await call(handle, ctx('/api/dashboard?month=2026-11', { cookie }));
   assert.equal(dash.status, 200);
   assert.equal(dash.body.received_mtd, 0);
-  assert.equal(dash.body.pending_total, 0);
+  // Billing staff share read-only customer ledger visibility for true pending balances.
+  assert.equal(dash.body.pending_total, 14200);
   assert.equal(dash.body.salaries_paid, undefined);
   assert.equal((await call(handle, ctx('/api/pnl', { cookie }))).status, 403);
   assert.equal((await call(handle, ctx('/api/stock', { cookie }))).status, 403);
@@ -948,8 +949,27 @@ test('collection scope: employee customer assignment + collector visibility, mas
   assert.equal(aliOut.body.rows[0].router_model, '');
   assert.equal(aliOut.body.rows[0].wire_charges, 0);
 
-  // 4) Ledger & Income scoped + collector cannot log payment on unassigned/other collector's customer
+  // 3b) Admin invoice on assigned customer IS visible to Ali (read-only); other/unassigned stays hidden
   await openDay(handle, admin, '2026-12-06');
+  const adminBillA = await call(handle, ctx('/api/ledger', {
+    method: 'POST', cookie: admin, headers: { 'idempotency-key': uuid() },
+    body: { date: '2026-12-06', customer_id: custA1.id, entry_type: 'Invoice', charge_kind: 'Monthly Billing', bill_amount: 1500, payment_amount: 0, payment_method: 'Cash' },
+  }));
+  const adminBillB = await call(handle, ctx('/api/ledger', {
+    method: 'POST', cookie: admin, headers: { 'idempotency-key': uuid() },
+    body: { date: '2026-12-06', customer_id: custB1.id, entry_type: 'Invoice', charge_kind: 'Monthly Billing', bill_amount: 2500, payment_amount: 0, payment_method: 'Cash' },
+  }));
+  assert.equal(adminBillA.status, 201);
+  assert.equal(adminBillB.status, 201);
+  assert.equal((await call(handle, ctx(`/api/ledger/${adminBillA.body.id}`, { cookie: aliCookie }))).status, 200);
+  assert.equal((await call(handle, ctx(`/api/ledger/${adminBillA.body.id}`, { method: 'PATCH', cookie: aliCookie, body: { version: 1, bill_amount: 100 } }))).status, 403);
+  assert.equal((await call(handle, ctx(`/api/ledger/${adminBillB.body.id}`, { cookie: aliCookie }))).status, 403);
+  const custA1BillsBefore = aliOut.body.rows.find((r) => r.customer_id === custA1.id).bills;
+  const aliOutAfterBill = await call(handle, ctx('/api/outstanding', { cookie: aliCookie }));
+  assert.equal(aliOutAfterBill.body.rows.find((r) => r.customer_id === custA1.id).bills, custA1BillsBefore + 1500);
+  assert.equal(aliOutAfterBill.body.rows.some((r) => r.customer_id === custB1.id), false);
+
+  // 4) Ledger & Income scoped + collector cannot log payment on unassigned/other collector's customer
   const blockedPay = await call(handle, ctx('/api/ledger', {
     method: 'POST', cookie: aliCookie, headers: { 'idempotency-key': uuid() },
     body: { date: '2026-12-06', customer_id: custB1.id, entry_type: 'Payment', charge_kind: 'Monthly Billing', payment_amount: 500, payment_method: 'Cash' },
@@ -1057,6 +1077,10 @@ test('finance: every rank sees peers and lower entries only, across registers, r
     }
   }
   const ids = db.dump('expenses').filter((r) => r.date === date).map((r) => r.id);
+  let adminNov = null;
+  let adminOut = null;
+  let adminLedgerCount = 0;
+  let adminFirstLedgerId = null;
   for (const [rank, role] of roles.entries()) {
     const cookie = role === 'admin' ? admin : await authed(handle, role, role === 'collector' ? 'collector-test-123' : PW[role]);
     const get = (path) => call(handle, ctx('/api/' + path, { cookie }));
@@ -1072,23 +1096,43 @@ test('finance: every rank sees peers and lower entries only, across registers, r
     const list = await get('expenses?from=' + date + '&to=' + date);
     assert.deepEqual(list.body.map((r) => r.id).sort(), ids.slice(rank).sort());
     for (const [i, id] of ids.entries()) assert.equal((await get('expenses/' + id)).status, i < rank ? 403 : 200);
-    if (role !== 'admin') {
+    if (role === 'admin') {
+      adminNov = (await get('dashboard?month=2026-11')).body;
+      adminOut = (await get('outstanding')).body;
+      const adminLed = (await get('ledger')).body;
+      adminLedgerCount = adminLed.length;
+      adminFirstLedgerId = adminLed[0]?.id ?? null;
+    } else {
       const november = await get('dashboard?month=2026-11');
-      assert.equal(november.body.pending_total, 0);
-      assert.equal(november.body.billed_mtd, 0);
-      assert.equal(november.body.operating_expenses, 0);
-      assert.equal((await get('outstanding')).body.summary.total_billed, 0);
+      const sharesLedger = ['accountant', 'cashier'].includes(role);
+      assert.equal(november.body.pending_total, sharesLedger ? adminNov.pending_total : 0, role + ' pending_total');
+      assert.equal(november.body.billed_mtd, sharesLedger ? adminNov.billed_mtd : 0, role + ' billed_mtd');
+      assert.equal(november.body.received_mtd, 0, role + ' received_mtd');
+      assert.equal(november.body.operating_expenses, 0, role + ' operating_expenses');
+      assert.equal((await get('outstanding')).body.summary.total_billed, sharesLedger ? adminOut.summary.total_billed : 0, role + ' total_billed');
       assert.equal((await get('customers')).body.length, role === 'collector' ? 0 : 9);
     }
     if (['accountant', 'viewer'].includes(role)) {
       assert.equal((await get('employees')).body[0].monthly_salary, null);
       assert.equal((await get('salary-liabilities')).body.total, 0);
       assert.deepEqual((await get('reconciliation?from=2026-11-01&to=2026-11-30')).body.rows, []);
-      assert.equal((await get('pnl?from=2026-11-01&to=2026-11-30')).body.totals.profit, 0);
+      assert.equal((await get('pnl?from=2026-11-01&to=2026-11-30&basis=cash')).body.totals.profit, 0, role + ' cash pnl');
+      assert.equal((await get('pnl?from=2026-11-01&to=2026-11-30&basis=billed')).body.totals.profit, 0, role + ' billed pnl');
       const audit = await get('audit');
       assert.ok(!audit.body.rows.some((r) => ids.slice(0, rank).includes(r.record_id)));
-      for (const key of ['ledger', 'salaries', 'daily_salary_accrual', 'stock', 'daily_reconciliation']) {
+      for (const key of ['salaries', 'daily_salary_accrual', 'stock', 'daily_reconciliation']) {
         assert.deepEqual((await get(key)).body, [], role + ' ' + key);
+      }
+      if (role === 'viewer') {
+        assert.deepEqual((await get('ledger')).body, [], 'viewer ledger');
+      } else {
+        // Accountant reads shared ledger rows (read-only for admin-created rows)
+        assert.equal((await get('ledger')).body.length, adminLedgerCount, 'accountant sees shared ledger');
+        if (adminFirstLedgerId) {
+          assert.equal((await call(handle, ctx('/api/ledger/' + adminFirstLedgerId, {
+            cookie, method: 'PATCH', body: { version: 1, notes: 'tamper' },
+          }))).status, 403, 'accountant cannot edit admin ledger row');
+        }
       }
       assert.deepEqual((await get('cashbook')).body.rows, [], role + ' cashbook');
     }
@@ -1983,4 +2027,115 @@ test('account registers: CRUD, contra conservation (zero P&L impact), 3-tier han
   const tbAfterReopen = (await call(handle, ctx('/api/trial-balance?as_of=2031-04-30', { cookie: admin }))).body;
   assert.equal(tbAfterReopen.totals.is_balanced, true);
   assert.equal(tbAfterReopen.rows.find((r) => r.gl_code === '5200').net_debit, 0, 'variance reversed on reopen');
+});
+
+test('recharge: atomic 4-mode billing (bill_pending, bill_and_paid, payment_only, date_only) & shared pending visibility', async () => {
+  const { handle, db } = await fixture();
+  const admin = await authed(handle, 'admin');
+  const accountant = await authed(handle, 'accountant');
+  const cashier = await authed(handle, 'cashier');
+  const viewer = await authed(handle, 'viewer');
+
+  const emp = (await call(handle, ctx('/api/employees', {
+    method: 'POST', cookie: admin, body: { code: 'R-EMP', name: 'Field Rep', monthly_salary: 20000 },
+  }))).body;
+  const collUser = await call(handle, ctx('/api/users', {
+    method: 'POST', cookie: admin,
+    body: { username: 'rch_coll', role: 'collector', password: 'collector-test-123', employee_id: emp.id },
+  }));
+  assert.equal(collUser.status, 201);
+  const collector = await authed(handle, 'rch_coll', 'collector-test-123');
+  const otherColl = await call(handle, ctx('/api/users', {
+    method: 'POST', cookie: admin, body: { username: 'rch_other', role: 'collector', password: 'collector-test-123' },
+  }));
+  assert.equal(otherColl.status, 201);
+  const unassignedCollector = await authed(handle, 'rch_other', 'collector-test-123');
+
+  const cust = (await call(handle, ctx('/api/customers', {
+    method: 'POST', cookie: admin,
+    body: { code: 'RCH-01', name: 'Usama Client', agreed_bill_amount: 3000, agreed_billing_date: '2032-05-01', assigned_employee_id: emp.id },
+  }))).body;
+  const d = '2032-05-01';
+
+  // 1) Register closed: bill_pending fails 409 and MUST NOT mutate customer.recharge_date or version
+  const blocked = await call(handle, ctx(`/api/customers/${cust.id}/recharge`, {
+    method: 'POST', cookie: admin, headers: { 'idempotency-key': uuid() },
+    body: { version: cust.version, recharge_date: d, recharge_status: 'On Time', recharge_days: 0, billing_mode: 'bill_pending', bill_amount: 3000 },
+  }));
+  assert.equal(blocked.status, 409);
+  const custAfterBlocked = (await call(handle, ctx(`/api/customers/${cust.id}`, { cookie: admin }))).body;
+  assert.equal(custAfterBlocked.version, cust.version);
+  assert.equal(custAfterBlocked.recharge_date, null);
+
+  // 2) date_only succeeds even with closed register, creates 0 ledger entries
+  const dateOnly = await call(handle, ctx(`/api/customers/${cust.id}/recharge`, {
+    method: 'POST', cookie: admin,
+    body: { version: cust.version, recharge_date: '2032-04-01', recharge_status: 'On Time', recharge_days: 0, billing_mode: 'date_only' },
+  }));
+  assert.equal(dateOnly.status, 200);
+  assert.equal(dateOnly.body.ledger_entries.length, 0);
+  assert.equal(dateOnly.body.customer.recharge_date, '2032-04-01');
+  let ver = dateOnly.body.customer.version;
+
+  // 3) Open Admin register -> bill_pending (Rs 3000) + advance_cycle
+  await openDay(handle, admin, d);
+  const incomeBefore = db.dump('income').length;
+  const r1 = await call(handle, ctx(`/api/customers/${cust.id}/recharge`, {
+    method: 'POST', cookie: admin, headers: { 'idempotency-key': uuid() },
+    body: { version: ver, recharge_date: d, recharge_status: 'On Time', recharge_days: 0, advance_cycle: true, billing_mode: 'bill_pending', bill_amount: 3000, invoice_ref: 'INV-R1' },
+  }));
+  assert.equal(r1.status, 200);
+  assert.equal(r1.body.ledger_entries.length, 1);
+  assert.equal(r1.body.ledger_entries[0].entry_type, 'Invoice');
+  assert.equal(r1.body.customer.agreed_billing_date, '2032-06-01');
+  assert.equal(db.dump('income').length, incomeBefore, 'bill_pending must not post income');
+  ver = r1.body.customer.version;
+
+  // Shared pending visibility: cashier & assigned collector see Rs 3000 pending; unassigned collector & viewer see 0
+  const outOf = async (c) => (await call(handle, ctx('/api/outstanding', { cookie: c }))).body.rows.find((r) => r.customer_id === cust.id);
+  assert.equal((await outOf(admin)).outstanding, 3000);
+  assert.equal((await outOf(accountant)).outstanding, 3000);
+  assert.equal((await outOf(cashier)).outstanding, 3000);
+  assert.equal((await outOf(collector)).outstanding, 3000);
+  assert.equal(await outOf(unassignedCollector), undefined);
+  assert.equal((await outOf(viewer)).outstanding, 0);
+  // Accountant cannot edit admin's invoice and accountant billed P&L stays 0
+  assert.equal((await call(handle, ctx(`/api/ledger/${r1.body.ledger_entries[0].id}`, {
+    method: 'PATCH', cookie: accountant, body: { version: 1, bill_amount: 10 },
+  }))).status, 403);
+  assert.equal((await call(handle, ctx('/api/pnl?from=2032-05-01&to=2032-05-31&basis=billed', { cookie: accountant }))).body.totals.profit, 0);
+
+  // 4) bill_and_paid (partial: bill 2000, paid 800 -> +1200 pending = 4200; income stays hidden from cashier)
+  const r2 = await call(handle, ctx(`/api/customers/${cust.id}/recharge`, {
+    method: 'POST', cookie: admin, headers: { 'idempotency-key': uuid() },
+    body: { version: ver, recharge_date: d, recharge_status: 'Advance', recharge_days: 2, billing_mode: 'bill_and_paid', bill_amount: 2000, payment_amount: 800, payment_method: 'Cash', received_by: 'Owner' },
+  }));
+  assert.equal(r2.status, 200);
+  assert.equal(r2.body.ledger_entries.length, 2);
+  assert.equal((await outOf(admin)).outstanding, 4200);
+  assert.equal((await outOf(cashier)).outstanding, 4200);
+  assert.equal((await outOf(collector)).outstanding, 4200);
+  assert.equal((await call(handle, ctx('/api/income?from=2032-05-01&to=2032-05-31', { cookie: cashier }))).body.length, 0, 'admin payment income stays hidden from cashier');
+  ver = r2.body.customer.version;
+
+  // 5) payment_only (500 -> pending drops to 3700 for everyone)
+  const r3 = await call(handle, ctx(`/api/customers/${cust.id}/recharge`, {
+    method: 'POST', cookie: admin, headers: { 'idempotency-key': uuid() },
+    body: { version: ver, recharge_date: d, recharge_status: 'Late', recharge_days: 1, billing_mode: 'payment_only', payment_amount: 500, payment_method: 'Cash', received_by: 'Owner' },
+  }));
+  assert.equal(r3.status, 200);
+  assert.equal(r3.body.ledger_entries.length, 1);
+  assert.equal((await outOf(cashier)).outstanding, 3700);
+  assert.equal((await outOf(collector)).outstanding, 3700);
+
+  // Stale version conflict rejected
+  const stale = await call(handle, ctx(`/api/customers/${cust.id}/recharge`, {
+    method: 'POST', cookie: admin, headers: { 'idempotency-key': uuid() },
+    body: { version: ver, recharge_date: d, recharge_status: 'On Time', recharge_days: 0, billing_mode: 'date_only' },
+  }));
+  assert.equal(stale.status, 409);
+
+  // Trial balance remains balanced (Dr = Cr)
+  const tb = (await call(handle, ctx('/api/trial-balance?as_of=2032-05-31', { cookie: admin }))).body;
+  assert.equal(tb.totals.is_balanced, true);
 });

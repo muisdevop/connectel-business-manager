@@ -986,7 +986,7 @@ function LedgerTransactionCard({
                 {sorted.map((r) => {
                   const cust = customerMap.get(String(r.customer_id ?? ""));
                   const editable = canEditRecord(user, r, canEdit);
-                  const voidable = canDelete && !r.voided;
+                  const voidable = canEditRecord(user, r, canDelete);
                   const wc = num(r.wire_charge);
                   const rc = num(r.router_charge);
                   const sc = num(r.shifting_charge);

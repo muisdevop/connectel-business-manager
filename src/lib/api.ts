@@ -172,6 +172,31 @@ export const api = {
     request<CashbookReport>(`/api/cashbook${qs(params)}`),
   updateCustomerCnicImages: (id: string, body: { version: number; cnic_front_image?: string; cnic_back_image?: string }) =>
     request<Row>(`/api/customers/${id}/cnic-images`, { method: "PUT", body }),
+  recordRecharge: (
+    id: string,
+    body: {
+      version: number;
+      recharge_date: string;
+      recharge_status: string;
+      recharge_days: number;
+      advance_cycle?: boolean;
+      billing_mode: "bill_pending" | "bill_and_paid" | "payment_only" | "date_only";
+      bill_amount?: number;
+      payment_amount?: number;
+      payment_method?: string;
+      account_id?: string | null;
+      received_by?: string;
+      due_date?: string | null;
+      invoice_ref?: string;
+      notes?: string;
+    },
+    idempotencyKey?: string,
+  ) =>
+    request<{ customer: Row; ledger_entries: Row[] }>(`/api/customers/${id}/recharge`, {
+      method: "POST",
+      body,
+      headers: idempotencyKey ? { "idempotency-key": idempotencyKey } : undefined,
+    }),
   audit: (filters: { limit: number; offset: number; resource: string; action: string; actor_role?: string; q: string; from: string; to: string }, signal: AbortSignal) =>
     request<AuditReport>(`/api/audit${qs(filters)}`, { signal }),
 

@@ -524,7 +524,7 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
                 <TableBody>
                   {sortedLedger.map((r) => {
                     const editable = canEditRecord(user, r, canLedgerEdit);
-                    const voidable = canLedgerDelete && !r.voided;
+                    const voidable = canEditRecord(user, r, canLedgerDelete);
                     return (
                       <TableRow key={r.id} className={cn(Boolean(r.voided) && "opacity-55")}>
                         <TableCell className="whitespace-nowrap text-sm">{formatDate(r.date)}</TableCell>

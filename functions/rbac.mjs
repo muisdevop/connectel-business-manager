@@ -211,8 +211,15 @@ export function registerOwner(user) {
   return user.id;
 }
 
+// Billing staff share read visibility of posted customer_ledger rows (bills & payments)
+// for their accessible customers so cashiers/collectors see true pending balances.
+// Assigned-only scoping still restricts collectors/scoped cashiers to assigned clients,
+// and higher-role entries remain strictly read-only. Income/expenses/P&L/audit stay private.
+export const BILLING_STAFF_ROLES = ['admin', 'accountant', 'cashier', 'collector'];
+
 export function visibleRow(user, table, row) {
   if (!posted(row)) return false;
+  if (table === 'customer_ledger' && BILLING_STAFF_ROLES.includes(user.role)) return true;
   if (table === 'daily_reconciliation' && (row.register_owner ?? 'office') !== registerOwner(user)) return false;
   if (table === 'register_transfers') {
     if (user.role === 'admin') return true;
