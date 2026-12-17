@@ -89,6 +89,19 @@ const DEFAULT_ACCOUNTS = [
   { username: 'viewer', role: 'viewer', display_name: 'Viewer' },
 ];
 
+export const DEFAULT_REGISTER_ACCOUNTS = [
+  { code: 'CASH-OFFICE', name: 'Office Cash Safe', account_type: 'cash', opening_balance: 0, is_active: true, notes: '' },
+  { code: 'BANK-MAIN', name: 'Primary Bank Account', account_type: 'bank', opening_balance: 0, is_active: true, notes: '' },
+];
+
+export async function seedDefaultAccounts(db, actorId, now = new Date().toISOString()) {
+  let created = 0;
+  for (const acct of DEFAULT_REGISTER_ACCOUNTS) {
+    if (await insertBusinessRow(db, 'accounts', acct, actorId, `account:${acct.code}`, now)) created += 1;
+  }
+  return created;
+}
+
 async function insertBusinessRow(db, resource, raw, actorId, idKey, now) {
   const spec = RESOURCES[resource];
   const cleaned = validateFields(resource, raw, { partial: false });
@@ -101,6 +114,7 @@ async function insertBusinessRow(db, resource, raw, actorId, idKey, now) {
   };
   if (FINANCIAL_TABLES.includes(spec.table) || resource === 'employees') row.financial_role = 'admin';
   if (spec.byField) row[spec.byField] = typeof raw[spec.byField] === 'string' ? raw[spec.byField].trim().slice(0, 160) : '';
+  if (resource === 'customers') { row.cnic_front_image = ''; row.cnic_back_image = ''; }
   if (resource === 'daily_reconciliation') row.register_owner = 'office';
   const conflictCol = spec.uniqueField ?? 'id';
   const inserted = rows(await db.from(spec.table).insertIfAbsent(row, { onConflict: conflictCol }).select('id'));
@@ -154,6 +168,7 @@ export async function seedBusinessData(db, actorId, now = new Date().toISOString
   for (const [i, r] of SHEET_DATA.salary_liabilities.entries()) await add('salary_liabilities', { ...r, employee_id: employeeId }, `liability:${i}`);
   for (const r of SHEET_DATA.daily_salary_accrual) await add('daily_salary_accrual', r, `accrual:${r.date}`);
   for (const r of SHEET_DATA.daily_reconciliation) await add('daily_reconciliation', r, `reconciliation:${r.date}`);
+  counts.accounts = await seedDefaultAccounts(db, actorId, now);
   return counts;
 }
 

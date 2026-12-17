@@ -127,14 +127,34 @@ export function maskPhoneNumber(phone) {
   return `${'*'.repeat(str.length - 4)}${str.slice(-4)}`;
 }
 
+export function maskCnic(cnic) {
+  if (!cnic) return '';
+  const str = String(cnic).trim();
+  if (!str) return '';
+  const m = str.match(/^\d{5}-\d{5}(\d{2}-\d)$/);
+  if (m) return `*****-*****${m[1]}`;
+  const digits = str.replace(/\D/g, '');
+  if (digits.length === 13) return `*****-*****${digits.slice(10, 12)}-${digits.slice(12)}`;
+  if (str.length <= 3) return '*'.repeat(str.length);
+  return `${'*'.repeat(str.length - 3)}${str.slice(-3)}`;
+}
+
 export function redactCustomerRow(user, row) {
   if (!row) return row;
   const mask = resolveMaskPhone(user);
   const limited = resolveLimitedVisibility(user);
   if (!mask && !limited) return row;
   const out = { ...row };
-  if (mask) out.phone = maskPhoneNumber(out.phone);
+  if (mask) {
+    out.phone = maskPhoneNumber(out.phone);
+    out.cnic = maskCnic(out.cnic);
+  }
   if (limited) {
+    out.cnic = '';
+    out.cnic_front_image = '';
+    out.cnic_back_image = '';
+    out.has_cnic_front = false;
+    out.has_cnic_back = false;
     out.package_list_price = '0';
     out.router_model = '';
     out.service_port = '';
@@ -169,6 +189,7 @@ export function redactLedgerRow(user, row) {
 export const FINANCIAL_TABLES = [
   'income', 'expenses', 'cashbook', 'customer_ledger', 'salary_payments',
   'stock_transactions', 'salary_liabilities', 'daily_salary_accrual', 'daily_reconciliation',
+  'register_transfers',
 ];
 
 export function canSeeFinance(user, row) {
@@ -189,6 +210,10 @@ export function registerOwner(user) {
 export function visibleRow(user, table, row) {
   if (!posted(row)) return false;
   if (table === 'daily_reconciliation' && (row.register_owner ?? 'office') !== registerOwner(user)) return false;
+  if (table === 'register_transfers') {
+    if (user.role === 'cashier') return row.from_register_owner === user.id || row.created_by === user.id;
+    if (row.to_user_id && row.to_user_id === user.id) return true;
+  }
   return !FINANCIAL_TABLES.includes(table) || canSeeFinance(user, row);
 }
 
@@ -203,8 +228,16 @@ export function redactOutstandingRow(user, row) {
   const limited = resolveLimitedVisibility(user);
   if (!mask && !limited) return row;
   const out = { ...row };
-  if (mask) out.phone = maskPhoneNumber(out.phone);
+  if (mask) {
+    out.phone = maskPhoneNumber(out.phone);
+    out.cnic = maskCnic(out.cnic);
+  }
   if (limited) {
+    out.cnic = '';
+    out.cnic_front_image = '';
+    out.cnic_back_image = '';
+    out.has_cnic_front = false;
+    out.has_cnic_back = false;
     out.package_list_price = 0;
     out.router_model = '';
     out.service_port = '';

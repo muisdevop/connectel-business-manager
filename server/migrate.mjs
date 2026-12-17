@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { createPool, createPostgresDb } from './db-postgres.mjs';
 import { FINANCIAL_TABLES, permissionsFor, ROLES } from '../functions/rbac.mjs';
-import { seedAll } from '../functions/seed.mjs';
+import { seedAll, seedDefaultAccounts } from '../functions/seed.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SCHEMA_PATH = path.join(here, '..', 'schema.sql');
@@ -85,6 +85,9 @@ async function main() {
       `ALTER TABLE app.users ADD COLUMN IF NOT EXISTS limited_visibility boolean NOT NULL DEFAULT false`,
       `ALTER TABLE app.users ADD COLUMN IF NOT EXISTS mask_phone boolean NOT NULL DEFAULT false`,
       `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS phone text NOT NULL DEFAULT ''`,
+      `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS cnic text NOT NULL DEFAULT ''`,
+      `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS cnic_front_image text NOT NULL DEFAULT ''`,
+      `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS cnic_back_image text NOT NULL DEFAULT ''`,
       `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS address text NOT NULL DEFAULT ''`,
       `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS package_speed text NOT NULL DEFAULT ''`,
       `ALTER TABLE app.customers ADD COLUMN IF NOT EXISTS package_list_price text NOT NULL DEFAULT '0'`,
@@ -125,6 +128,54 @@ async function main() {
       `ALTER TABLE app.income ADD COLUMN IF NOT EXISTS distributor text NOT NULL DEFAULT ''`,
       `ALTER TABLE app.income ADD COLUMN IF NOT EXISTS ledger_entry_id uuid`,
       `CREATE INDEX IF NOT EXISTS income_ledger_entry_idx ON app.income (ledger_entry_id)`,
+      `CREATE TABLE IF NOT EXISTS app.accounts (
+        id uuid PRIMARY KEY,
+        code text NOT NULL UNIQUE,
+        name text NOT NULL,
+        account_type text NOT NULL CHECK (account_type IN ('cash', 'bank', 'wallet')),
+        opening_balance text NOT NULL DEFAULT '0',
+        is_active boolean NOT NULL DEFAULT true,
+        notes text NOT NULL DEFAULT '',
+        created_by uuid NOT NULL,
+        updated_by uuid NOT NULL,
+        created_at timestamptz NOT NULL,
+        updated_at timestamptz NOT NULL,
+        version integer NOT NULL,
+        voided boolean NOT NULL,
+        voided_by uuid,
+        voided_at timestamptz,
+        fingerprint text NOT NULL
+      )`,
+      `CREATE TABLE IF NOT EXISTS app.register_transfers (
+        financial_role text,
+        id uuid PRIMARY KEY,
+        date text NOT NULL,
+        transfer_kind text NOT NULL CHECK (transfer_kind IN ('cashier_handover', 'contra', 'upper_handover')),
+        channel text NOT NULL CHECK (channel IN ('Cash', 'Bank')),
+        amount text NOT NULL,
+        from_register_owner text NOT NULL,
+        from_account_id uuid,
+        to_register_owner text NOT NULL DEFAULT 'office',
+        to_account_id uuid NOT NULL,
+        to_user_id uuid,
+        status text NOT NULL CHECK (status IN ('pending', 'accepted', 'rejected')),
+        reviewed_by uuid,
+        reviewed_at timestamptz,
+        review_note text,
+        reference text NOT NULL DEFAULT '',
+        notes text NOT NULL DEFAULT '',
+        created_by uuid NOT NULL,
+        updated_by uuid NOT NULL,
+        created_at timestamptz NOT NULL,
+        updated_at timestamptz NOT NULL,
+        version integer NOT NULL,
+        voided boolean NOT NULL,
+        voided_by uuid,
+        voided_at timestamptz,
+        fingerprint text NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS register_transfers_date_idx ON app.register_transfers (date)`,
+      `CREATE INDEX IF NOT EXISTS register_transfers_status_idx ON app.register_transfers (status)`,
     ];
     for (const sql of alters) {
       await pool.query(sql);
@@ -189,7 +240,10 @@ async function main() {
       }
       console.log('[migrate] business rows inserted:', JSON.stringify(result.counts));
     } else {
-      console.log('[migrate] database already initialized; skipping demo seed');
+      const adminRow = await pool.query(`SELECT id FROM app.users WHERE role = 'admin' ORDER BY created_at ASC LIMIT 1`);
+      const actorId = adminRow.rows[0]?.id ?? anyUser.rows[0]?.id;
+      if (actorId) await seedDefaultAccounts(db, actorId);
+      console.log('[migrate] database already initialized; ensured default accounts and skipped demo seed');
     }
   } finally {
     await pool.end();

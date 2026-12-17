@@ -9,6 +9,8 @@ import { seedAll } from '../functions/seed.mjs';
 
 const PORT = Number(process.env.PORT || 8000);
 const HOST = '127.0.0.1';
+const CNIC_IMAGES_PATH = /^\/(?:functions\/v1\/)?(?:app|app-d[0-9a-f]{32})\/api\/customers\/[0-9a-f-]{36}\/cnic-images$/;
+const CNIC_BODY_LIMIT = 2 * 1024 * 1024;
 
 // Local-only fixture passwords (in-memory; never deployed). Printed for local sign-in.
 const LOCAL_ACCOUNTS = [
@@ -30,11 +32,12 @@ const server = createServer(async (incoming, outgoing) => {
       outgoing.end(JSON.stringify({ error: 'invalid_host' }));
       return;
     }
+    const maxBody = incoming.method === 'PUT' && CNIC_IMAGES_PATH.test(url.pathname) ? CNIC_BODY_LIMIT : 8192;
     const chunks = [];
     let size = 0;
     for await (const chunk of incoming) {
       size += chunk.length;
-      if (size > 8192) { outgoing.writeHead(413, { 'content-type': 'application/json' }); outgoing.end(JSON.stringify({ error: 'payload_too_large' })); return; }
+      if (size > maxBody) { outgoing.writeHead(413, { 'content-type': 'application/json' }); outgoing.end(JSON.stringify({ error: 'payload_too_large' })); return; }
       chunks.push(chunk);
     }
     const hasBody = !['GET', 'HEAD'].includes(incoming.method);

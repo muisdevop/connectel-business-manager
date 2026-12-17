@@ -50,6 +50,9 @@ export interface Meta {
   olt_ports_by_type?: Record<string, string[]>;
   distributors: string[];
   salary_kinds: string[];
+  account_types?: string[];
+  transfer_kinds?: string[];
+  transfer_channels?: string[];
 }
 
 // A register/master row as returned by the API (fingerprint stripped server-side).
@@ -63,6 +66,15 @@ export interface Row {
   voided: boolean;
   voided_by?: string | null;
   voided_at?: string | null;
+  created_by_name?: string;
+  created_by_username?: string;
+  created_by_role?: string;
+  reviewed_by_name?: string;
+  cnic?: string;
+  has_cnic_front?: boolean;
+  has_cnic_back?: boolean;
+  cnic_front_image?: string;
+  cnic_back_image?: string;
   [key: string]: unknown;
 }
 
@@ -153,11 +165,22 @@ export interface DailyCashFlow {
   net: number;
 }
 
-export type CashierDay = { cashier: string; date: string; income: number; expenses: number; opening: number | null; closing: number | null };
+export type CashierDay = {
+  cashier: string;
+  date: string;
+  income: number;
+  expenses: number;
+  opening: number | null;
+  closing: number | null;
+  handed_over?: number;
+  pending_handover?: number;
+  retained?: number;
+};
 export type Submission = { resource: "income" | "expenses" | "ledger"; cashier: string; subscriber: string; row: Row };
 
 export interface Dashboard {
   cashier_days?: CashierDay[];
+  pending_handovers?: number;
   revision: number;
   daily?: DailyCashFlow[];
   limited?: boolean;
@@ -171,8 +194,15 @@ export interface Dashboard {
   pending_total: number;
   billed_mtd: number;
   collected_mtd: number;
-  operating_expenses: number;
+  operating_expenses?: number;
+  cash_expenses_mtd?: number;
+  bank_expenses_mtd?: number;
+  today_date?: string;
+  today_income?: number;
+  today_expenses?: number;
+  operating_net?: number;
   salaries_paid?: number;
+  cash_pnl?: number;
   monthly_pnl?: number;
   customer_outstanding: number;
   migration_impact?: number;
@@ -236,6 +266,7 @@ export interface OutstandingRow {
   code: string;
   name: string;
   phone?: string;
+  cnic?: string;
   address?: string;
   customer_kind?: string;
   is_active?: boolean;
@@ -337,6 +368,14 @@ export interface ReconciliationRow {
   register_cash_paid: number;
   register_bank_received: number;
   register_bank_paid: number;
+  transfers_cash_in?: number;
+  transfers_cash_out?: number;
+  transfers_bank_in?: number;
+  transfers_bank_out?: number;
+  pending_handovers_cash?: number;
+  pending_handovers_bank?: number;
+  retained_cash?: number;
+  retained_bank?: number;
   checked_by: string;
   has_record: boolean;
 }
@@ -345,6 +384,124 @@ export interface ReconciliationReport {
   from: string;
   to: string;
   rows: ReconciliationRow[];
+}
+
+export type AccountType = "cash" | "bank" | "wallet";
+export type TransferKind = "cashier_handover" | "contra" | "upper_handover";
+export type TransferChannel = "Cash" | "Bank";
+export type TransferStatus = "pending" | "accepted" | "rejected";
+
+export interface Account extends Row {
+  code: string;
+  name: string;
+  account_type: AccountType;
+  opening_balance: string | null;
+  is_active: boolean;
+  notes: string;
+}
+
+export interface RegisterTransfer extends Row {
+  date: string;
+  transfer_kind: TransferKind;
+  channel: TransferChannel;
+  amount: string;
+  from_register_owner: string;
+  from_account_id: string | null;
+  to_register_owner: string;
+  to_account_id: string;
+  to_user_id: string | null;
+  status: TransferStatus;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  review_note: string | null;
+  reference: string;
+  notes: string;
+  from_account_name?: string;
+  from_account_code?: string;
+  to_account_name?: string;
+  to_account_code?: string;
+  to_user_name?: string;
+}
+
+export interface AccountLedgerEntry {
+  id: string;
+  date: string;
+  created_at: string;
+  source: "opening" | "income" | "expense" | "salary" | "transfer_in" | "transfer_out";
+  description: string;
+  reference: string;
+  channel: string;
+  inflow: number;
+  outflow: number;
+  running_balance: number;
+  actor_name?: string;
+  actor_role?: string;
+  transfer_kind?: string;
+}
+
+export interface AccountRegisterSummary {
+  id: string;
+  code: string;
+  name: string;
+  account_type: AccountType;
+  is_active: boolean;
+  notes?: string;
+  version?: number;
+  opening_balance?: number;
+  total_in?: number;
+  total_out?: number;
+  balance?: number;
+  pending_in?: number;
+  ledger?: AccountLedgerEntry[];
+}
+
+export interface CashierRegisterSummary {
+  cashier_id: string;
+  cashier_name: string;
+  cashier_username: string;
+  last_date: string | null;
+  opening_cash: number;
+  opening_bank: number;
+  income_cash: number;
+  income_bank: number;
+  expenses_cash: number;
+  expenses_bank: number;
+  closing_cash: number | null;
+  closing_bank: number | null;
+  handed_over_cash: number;
+  handed_over_bank: number;
+  pending_handover_cash: number;
+  pending_handover_bank: number;
+  retained_cash: number;
+  retained_bank: number;
+  total_handed_over_cash: number;
+  total_handed_over_bank: number;
+  total_pending_cash: number;
+  total_pending_bank: number;
+}
+
+export interface UpperUserOption {
+  id: string;
+  username: string;
+  display_name: string;
+  role: "admin" | "accountant";
+}
+
+export interface AccountRegisterReport {
+  role_view: "office" | "cashier";
+  accounts: AccountRegisterSummary[];
+  totals?: {
+    cash_balance: number;
+    bank_balance: number;
+    wallet_balance: number;
+    total_balance: number;
+    pending_handovers_total: number;
+  };
+  pending_handovers?: RegisterTransfer[];
+  transfers: RegisterTransfer[];
+  cashier_registers?: CashierRegisterSummary[];
+  cashier_summary?: CashierRegisterSummary;
+  upper_users: UpperUserOption[];
 }
 
 export interface AuditEvent {

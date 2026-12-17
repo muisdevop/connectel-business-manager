@@ -11,7 +11,7 @@ const moduleOf = (resource) => RESOURCES[resource]?.module ?? specialModules[res
 // idempotency fingerprints and session identifiers are never copied.
 function differences(resource, before, after) {
   const spec = RESOURCES[resource];
-  const fields = spec ? [...Object.keys(spec.fields), spec.byField, 'voided', 'approval_status', 'review_note', 'reviewed_by', 'reviewed_at'].filter(Boolean)
+  const fields = spec ? [...Object.keys(spec.fields), spec.byField, 'voided', 'approval_status', 'status', 'from_register_owner', 'to_register_owner', 'review_note', 'reviewed_by', 'reviewed_at'].filter(Boolean)
     : resource === 'users' ? userFields : resource === 'settings' ? ['value'] : [];
   const changes = {};
   for (const key of fields) {
@@ -23,6 +23,14 @@ function differences(resource, before, after) {
   }
   if (resource === 'users' && before && after.password_hash !== before.password_hash) {
     changes.password_reset = { before: null, after: true };
+  }
+  if (resource === 'customers' && before && after) {
+    if ((after.cnic_front_image ?? '') !== (before.cnic_front_image ?? '')) {
+      changes.cnic_front_updated = { before: Boolean(before.cnic_front_image), after: Boolean(after.cnic_front_image) };
+    }
+    if ((after.cnic_back_image ?? '') !== (before.cnic_back_image ?? '')) {
+      changes.cnic_back_updated = { before: Boolean(before.cnic_back_image), after: Boolean(after.cnic_back_image) };
+    }
   }
   return changes;
 }
@@ -48,12 +56,15 @@ export async function auditReport({ db, user, url }) {
   const params = url.searchParams;
   const resource = params.get('resource') || null;
   const action = params.get('action') || null;
+  const actorRole = params.get('actor_role') || params.get('role') || null;
+  const validAuditRoles = [...ROLES, 'custom', 'unauthenticated'];
   const from = params.get('from');
   const to = params.get('to');
   const query = (params.get('q') ?? '').trim().toLowerCase();
   const limit = Number(params.get('limit') ?? 50);
   const offset = Number(params.get('offset') ?? 0);
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200 || !Number.isSafeInteger(offset) || offset < 0 ||
+      (actorRole && !validAuditRoles.includes(actorRole)) ||
       (from && !isDate(from)) || (to && !isDate(to)) || (from && to && from > to)) {
     throw new AppError('invalid_input', 400);
   }
@@ -64,8 +75,9 @@ export async function auditReport({ db, user, url }) {
   const permitted = new Set([...Object.keys(RESOURCES), ...Object.keys(specialModules)]
     .filter((key) => can(user, moduleOf(key), 'view')));
   const resources = [...permitted].filter((key) => !resource || key === resource);
-  const roles = user.role === 'admin' ? [...ROLES, 'custom', 'unauthenticated'] : user.role === 'custom' ? ['custom']
+  const permittedRoles = user.role === 'admin' ? validAuditRoles : user.role === 'custom' ? ['custom']
     : ROLES.filter((_, index) => ROLES.indexOf(user.role) >= 0 && index >= ROLES.indexOf(user.role));
+  const roles = actorRole ? permittedRoles.filter((r) => r === actorRole) : permittedRoles;
   const actorId = user.role === 'custom' ? user.id : null;
   let events, total;
   if (db.auditPage) {
@@ -84,7 +96,10 @@ export async function auditReport({ db, user, url }) {
   const restricted = resolveLimitedVisibility(user);
   const eventsPage = events.map((e) => {
     const changes = restricted ? {} : { ...e.changes };
-    if (resolveMaskPhone(user)) delete changes.phone;
+    if (resolveMaskPhone(user)) {
+      delete changes.phone;
+      delete changes.cnic;
+    }
     return { ...e, changes };
   });
   return json({ rows: eventsPage, total });

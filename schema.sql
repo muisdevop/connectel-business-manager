@@ -55,6 +55,9 @@ CREATE TABLE app.customers (
   code text NOT NULL UNIQUE,
   name text NOT NULL,
   phone text NOT NULL,
+  cnic text NOT NULL DEFAULT '',
+  cnic_front_image text NOT NULL DEFAULT '',
+  cnic_back_image text NOT NULL DEFAULT '',
   address text NOT NULL,
   package_speed text NOT NULL,
   package_list_price text NOT NULL,
@@ -367,6 +370,58 @@ CREATE TABLE app.daily_reconciliation (
   voided_at timestamptz,
   fingerprint text NOT NULL
 );
+
+-- ---- Account registers & transfers ----
+CREATE TABLE app.accounts (
+  id uuid PRIMARY KEY,
+  code text NOT NULL UNIQUE,
+  name text NOT NULL,
+  account_type text NOT NULL CHECK (account_type IN ('cash', 'bank', 'wallet')),
+  opening_balance text NOT NULL DEFAULT '0',
+  is_active boolean NOT NULL DEFAULT true,
+  notes text NOT NULL DEFAULT '',
+  created_by uuid NOT NULL,
+  updated_by uuid NOT NULL,
+  created_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL,
+  version integer NOT NULL,
+  voided boolean NOT NULL,
+  voided_by uuid,
+  voided_at timestamptz,
+  fingerprint text NOT NULL
+);
+
+CREATE TABLE app.register_transfers (
+  financial_role text,
+  id uuid PRIMARY KEY,
+  date text NOT NULL,
+  transfer_kind text NOT NULL CHECK (transfer_kind IN ('cashier_handover', 'contra', 'upper_handover')),
+  channel text NOT NULL CHECK (channel IN ('Cash', 'Bank')),
+  amount text NOT NULL,
+  from_register_owner text NOT NULL,
+  from_account_id uuid,
+  to_register_owner text NOT NULL DEFAULT 'office',
+  to_account_id uuid NOT NULL,
+  to_user_id uuid,
+  status text NOT NULL CHECK (status IN ('pending', 'accepted', 'rejected')),
+  reviewed_by uuid,
+  reviewed_at timestamptz,
+  review_note text,
+  reference text NOT NULL DEFAULT '',
+  notes text NOT NULL DEFAULT '',
+  created_by uuid NOT NULL,
+  updated_by uuid NOT NULL,
+  created_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL,
+  version integer NOT NULL,
+  voided boolean NOT NULL,
+  voided_by uuid,
+  voided_at timestamptz,
+  fingerprint text NOT NULL
+);
+CREATE INDEX register_transfers_date_idx ON app.register_transfers (date);
+CREATE INDEX register_transfers_status_idx ON app.register_transfers (status);
+
 -- Append-only history, retained when business registers are cleared.
 CREATE TABLE app.audit_events (
   id uuid PRIMARY KEY,

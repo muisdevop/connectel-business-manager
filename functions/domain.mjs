@@ -24,6 +24,9 @@ export const DEFAULT_OLT_PORTS_BY_TYPE = {
 };
 export const DEFAULT_DISTRIBUTORS = ['Direct ConnecTEL'];
 export const SALARY_KINDS = ['Monthly Salary', 'Advance'];
+export const ACCOUNT_TYPES = ['cash', 'bank', 'wallet'];
+export const TRANSFER_KINDS = ['cashier_handover', 'contra', 'upper_handover'];
+export const TRANSFER_CHANNELS = ['Cash', 'Bank'];
 
 const isUuid = (v) => typeof v === 'string'
   && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
@@ -90,6 +93,15 @@ function cleanValue(name, spec, raw) {
       if (raw === undefined || raw === null || raw === '') return spec.default ?? false;
       if (typeof raw !== 'boolean') fail(name);
       return raw;
+    }
+    case 'cnic': {
+      if (!present) { if (spec.required) fail(name); return ''; }
+      if (typeof raw !== 'string') fail(name);
+      const t = raw.trim();
+      if (!t) { if (spec.required) fail(name); return ''; }
+      if (/^\d{13}$/.test(t)) return `${t.slice(0, 5)}-${t.slice(5, 12)}-${t.slice(12)}`;
+      if (/^\d{5}-\d{7}-\d$/.test(t)) return t;
+      fail(name);
     }
     default:
       fail(name);
@@ -176,7 +188,7 @@ export const RESOURCES = {
     table: 'customers', module: 'customers', byField: null, uniqueField: 'code',
     fields: {
       code: { ...T(80), required: true }, name: { ...T(160), required: true },
-      phone: T(40), address: T(300),
+      phone: T(40), cnic: { type: 'cnic' }, address: T(300),
       package_speed: T(80), package_list_price: { type: 'money' }, agreed_bill_amount: { type: 'money' },
       installation_date: { type: 'date' }, agreed_billing_date: { type: 'date' },
       customer_kind: { type: 'enum', values: CUSTOMER_KINDS },
@@ -233,6 +245,31 @@ export const RESOURCES = {
       actual_closing_cash: { type: 'money?' }, opening_bank: { type: 'money' },
       bank_received: { type: 'money' }, bank_paid: { type: 'money' },
       actual_closing_bank: { type: 'money?' }, notes: T(500),
+    },
+  },
+  accounts: {
+    table: 'accounts', module: 'reconciliation', byField: null, uniqueField: 'code',
+    fields: {
+      code: { ...T(40), required: true },
+      name: { ...T(120), required: true },
+      account_type: { type: 'enum', values: ACCOUNT_TYPES, required: true },
+      opening_balance: { type: 'money' },
+      is_active: { type: 'bool', default: true },
+      notes: T(500),
+    },
+  },
+  register_transfers: {
+    table: 'register_transfers', module: 'reconciliation', byField: null,
+    fields: {
+      date: { type: 'date', required: true },
+      transfer_kind: { type: 'enum', values: TRANSFER_KINDS, required: true },
+      channel: { type: 'enum', values: TRANSFER_CHANNELS, required: true },
+      amount: { type: 'money', required: true },
+      from_account_id: { type: 'ref' },
+      to_account_id: { type: 'ref', required: true },
+      to_user_id: { type: 'ref' },
+      reference: T(120),
+      notes: T(500),
     },
   },
 };
@@ -348,5 +385,8 @@ export function meta(customOptions = null) {
     olt_ports_by_type: oltPortsByType,
     distributors: opts.distributors ?? DEFAULT_DISTRIBUTORS,
     salary_kinds: SALARY_KINDS,
+    account_types: ACCOUNT_TYPES,
+    transfer_kinds: TRANSFER_KINDS,
+    transfer_channels: TRANSFER_CHANNELS,
   };
 }

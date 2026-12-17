@@ -31,6 +31,8 @@ if (!process.env.DATABASE_URL) {
 
 const API_PREFIX = '/functions/v1/app';
 const BODY_LIMIT = 16 * 1024;
+const CNIC_IMAGES_PATH = /^\/functions\/v1\/(?:app|app-d[0-9a-f]{32})\/api\/customers\/[0-9a-f-]{36}\/cnic-images$/;
+const CNIC_BODY_LIMIT = 2 * 1024 * 1024;
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
@@ -83,11 +85,12 @@ async function serveStatic(req, res) {
 
 async function serveApi(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  const maxBody = req.method === 'PUT' && CNIC_IMAGES_PATH.test(url.pathname) ? CNIC_BODY_LIMIT : BODY_LIMIT;
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > BODY_LIMIT) {
+    if (size > maxBody) {
       res.writeHead(413, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: 'payload_too_large' }));
       return;

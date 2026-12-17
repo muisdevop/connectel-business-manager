@@ -3,8 +3,8 @@
 // Uncertain outcomes (network / 5xx) are flagged so the UI never blind-retries.
 
 import type {
-  AuditReport, Dashboard, Meta, OutstandingReport, Permissions, PnlReport,
-  PublicUser, ReconciliationReport, Row, SalaryLiabilitiesReport, StockReport, User,
+  AccountRegisterReport, AuditReport, Dashboard, Meta, OutstandingReport, Permissions, PnlReport,
+  PublicUser, ReconciliationReport, RegisterTransfer, Row, SalaryLiabilitiesReport, StockReport, User,
 } from "./types";
 
 const BASE = "/functions/v1/app";
@@ -120,7 +120,16 @@ export const api = {
   stockSummary: () => request<StockReport>("/api/stock-summary"),
   salaryLiabilities: (month?: string) => request<SalaryLiabilitiesReport>(`/api/salary-liabilities${qs({ month })}`),
   reconciliation: (from: string, to: string) => request<ReconciliationReport>(`/api/reconciliation${qs({ from, to })}`),
-  audit: (filters: { limit: number; offset: number; resource: string; action: string; q: string; from: string; to: string }, signal: AbortSignal) =>
+  accountRegisters: (params: { from?: string; to?: string; date?: string } = {}) =>
+    request<AccountRegisterReport>(`/api/account-registers${qs(params)}`),
+  reviewTransfer: (id: string, version: number, decision: "accepted" | "rejected", note?: string) =>
+    request<RegisterTransfer>("/api/register-transfers/review", {
+      method: "POST",
+      body: { id, version, decision, note },
+    }),
+  updateCustomerCnicImages: (id: string, body: { version: number; cnic_front_image?: string; cnic_back_image?: string }) =>
+    request<Row>(`/api/customers/${id}/cnic-images`, { method: "PUT", body }),
+  audit: (filters: { limit: number; offset: number; resource: string; action: string; actor_role?: string; q: string; from: string; to: string }, signal: AbortSignal) =>
     request<AuditReport>(`/api/audit${qs(filters)}`, { signal }),
 
   reviews: () => request<import("./types").Submission[]>("/api/cashier-reviews"),

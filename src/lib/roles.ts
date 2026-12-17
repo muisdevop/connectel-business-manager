@@ -46,6 +46,9 @@ export function canEditRecord(user: User | null, row: Row, hasEditPermission: bo
   if (user.role === "cashier" && ("income_type" in row || "voucher_ref" in row || "entry_type" in row)) {
     return row.created_by === user.id && (row.approval_status === "pending" || row.approval_status === "rejected");
   }
+  if (user.role === "cashier" && "transfer_kind" in row) {
+    return row.created_by === user.id && (row.status === "pending" || row.status === "rejected");
+  }
   return user.edit_own_only ? row.created_by === user.id : true;
 }
 

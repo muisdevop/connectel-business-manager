@@ -7,7 +7,7 @@ import {
   RESOURCES, INCOME_TYPES, DEFAULT_DISTRIBUTORS, validateFields, serializeFields, deserializeFields, incomeTypeForCharge,
 } from './domain.mjs';
 import {
-  can, canEditRow, redactCustomerRow, redactIncomeRow, redactLedgerRow, resolveAssignedOnly, canSeeFinance, FINANCIAL_TABLES, posted, registerOwner, visibleRow,
+  can, canEditRow, redactCustomerRow, redactIncomeRow, redactLedgerRow, resolveAssignedOnly, resolveLimitedVisibility, canSeeFinance, FINANCIAL_TABLES, posted, registerOwner, visibleRow,
 } from './rbac.mjs';
 import { recordEvent } from './audit.mjs';
 import { inRange, reconciliationForDate } from './calc.mjs';
@@ -28,6 +28,11 @@ function dateFieldOf(spec) {
 function present(row) {
   const { fingerprint, financial_role, ...rest } = row;
   return rest;
+}
+
+async function loadUserMap(db) {
+  const users = rows(await db.from('users').select('id,username,display_name,role'));
+  return new Map(users.map((u) => [u.id, u]));
 }
 
 async function allowedCustomerSet(db, user) {
@@ -57,9 +62,33 @@ function writerLevel(table, user) {
   return FINANCIAL_TABLES.includes(table) || table === 'employees' ? { financial_role: user.role } : {};
 }
 
-function applyVisibility(user, resource, row) {
+function applyVisibility(user, resource, row, userMap = null, { includeImages = false } = {}) {
   const clean = present(row);
-  if (resource === 'customers') return redactCustomerRow(user, clean);
+  if (userMap) {
+    const creator = row.created_by ? userMap.get(row.created_by) : null;
+    const reviewer = row.reviewed_by ? userMap.get(row.reviewed_by) : null;
+    const spec = RESOURCES[resource];
+    const byFallback = spec?.byField && typeof row[spec.byField] === 'string' ? row[spec.byField] : '';
+    clean.created_by_name = creator?.display_name || creator?.username || byFallback || '';
+    clean.created_by_username = creator?.username || '';
+    clean.created_by_role = row.financial_role || creator?.role || '';
+    if (row.reviewed_by) {
+      clean.reviewed_by_name = reviewer?.display_name || reviewer?.username || '';
+    }
+  }
+  if (resource === 'customers') {
+    clean.has_cnic_front = Boolean(row.cnic_front_image);
+    clean.has_cnic_back = Boolean(row.cnic_back_image);
+    if (!includeImages) {
+      delete clean.cnic_front_image;
+      delete clean.cnic_back_image;
+    } else {
+      clean.cnic_front_image = row.cnic_front_image ?? '';
+      clean.cnic_back_image = row.cnic_back_image ?? '';
+    }
+    return redactCustomerRow(user, clean);
+  }
+  if (resource === 'accounts' && user.role === 'cashier') return { ...clean, opening_balance: null };
   if (resource === 'ledger') return redactLedgerRow(user, clean);
   if (resource === 'income') return redactIncomeRow(user, clean);
   if (resource === 'employees' && !canSeeFinance(user, row)) return { ...clean, monthly_salary: null };
@@ -205,8 +234,7 @@ function canReviewCashier(user) {
 export async function reviewQueue({ db, user }) {
   const reviewer = canReviewCashier(user);
   if (!reviewer && user.role !== 'cashier') throw new AppError('forbidden', 403);
-  const allowed = await allowedCustomerSet(db, user);
-  const names = new Map(reviewer ? rows(await db.from('users').select('id,username')).map((u) => [u.id, u.username]) : []);
+  const [allowed, userMap] = await Promise.all([allowedCustomerSet(db, user), loadUserMap(db)]);
   const customers = can(user, 'customers', 'view') ? rows(await db.from('customers').select('id,name')) : [];
   const labels = new Map(customers.map((c) => [c.id, c.name]));
   const queue = [];
@@ -218,8 +246,9 @@ export async function reviewQueue({ db, user }) {
     for (const row of [...pending, ...rejected]) {
       if (row.voided || row.financial_role !== 'cashier' || (reviewer ? row.created_by === user.id : !ownsSubmission(user, row)) ||
           !isRowAllowedForScopedUser(resource, row, allowed, user)) continue;
-      queue.push({ resource, cashier: names.get(row.created_by) ?? user.username,
-        subscriber: labels.get(row.customer_id) ?? '', row: applyVisibility(user, resource, row) });
+      const creator = userMap.get(row.created_by);
+      queue.push({ resource, cashier: creator?.username ?? user.username,
+        subscriber: labels.get(row.customer_id) ?? '', row: applyVisibility(user, resource, row, userMap) });
     }
   }
   return json(queue.sort((a, b) => a.row.updated_at.localeCompare(b.row.updated_at)));
@@ -251,14 +280,185 @@ export async function reviewEntry({ db, user, request }) {
     if (!cashier) throw new AppError('write_conflict', 409);
     await syncIncomeFromLedger(db, { ...cashier, role: 'cashier' }, saved, user);
   }
-  return json(present(saved));
+  const userMap = await loadUserMap(db);
+  return json(applyVisibility(user, resource, saved, userMap));
+}
+
+const CNIC_IMAGE_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+const MAX_CNIC_IMAGE_LEN = 700_000;
+
+export async function updateCustomerCnicImages(ctx, id) {
+  const { db, user, request } = ctx;
+  requireAction(user, RESOURCES.customers, 'edit');
+  if (resolveLimitedVisibility(user)) throw new AppError('forbidden', 403);
+  if (!isUuid(id)) throw new AppError('not_found', 404);
+  const [current, allowed] = await Promise.all([loadRow(db, 'customers', id), allowedCustomerSet(db, user)]);
+  if (!current || current.voided) throw new AppError('not_found', 404);
+  if (!canReadRow('customers', current, allowed, user) || !canEditRow(user, current)) throw new AppError('forbidden', 403);
+
+  const body = await readJson(request, 1_500_000);
+  if (typeof body !== 'object' || body === null) throw new AppError('invalid_input', 400);
+  const version = body.version;
+  if (!Number.isInteger(version) || version < 1 || version >= 2147483647) throw new AppError('invalid_input', 400);
+  if (version !== current.version) throw new AppError('write_conflict', 409);
+
+  const patch = {};
+  const hasFront = 'cnic_front_image' in body;
+  const hasBack = 'cnic_back_image' in body;
+  if (!hasFront && !hasBack) throw new AppError('invalid_input', 400);
+  if (hasFront) {
+    const v = body.cnic_front_image;
+    if (v !== '' && (typeof v !== 'string' || v.length > MAX_CNIC_IMAGE_LEN || !CNIC_IMAGE_RE.test(v))) {
+      throw Object.assign(new AppError('invalid_input', 400), { field: 'cnic_front_image' });
+    }
+    patch.cnic_front_image = v;
+  }
+  if (hasBack) {
+    const v = body.cnic_back_image;
+    if (v !== '' && (typeof v !== 'string' || v.length > MAX_CNIC_IMAGE_LEN || !CNIC_IMAGE_RE.test(v))) {
+      throw Object.assign(new AppError('invalid_input', 400), { field: 'cnic_back_image' });
+    }
+    patch.cnic_back_image = v;
+  }
+
+  const now = new Date().toISOString();
+  const updated = rows(await db.from('customers')
+    .update({ ...patch, version: version + 1, updated_by: user.id, updated_at: now })
+    .eq('id', id).eq('version', version).select('*'));
+  if (updated.length !== 1) return errorJson('write_conflict', 409);
+  await recordEvent(db, user, 'customers', current, updated[0]);
+  const userMap = await loadUserMap(db);
+  return json(applyVisibility(user, 'customers', updated[0], userMap, { includeImages: true }));
+}
+
+async function validateRegisterTransfer(db, user, cleaned, current, now) {
+  const merged = current ? { ...deserializeFields('register_transfers', current), ...cleaned } : cleaned;
+  if (!(Number(merged.amount) > 0)) {
+    throw Object.assign(new AppError('invalid_input', 400), { field: 'amount' });
+  }
+  const toAcct = merged.to_account_id ? await loadRow(db, 'accounts', merged.to_account_id) : null;
+  if (!toAcct || toAcct.voided || toAcct.is_active === false) {
+    throw Object.assign(new AppError('invalid_input', 400), { field: 'to_account_id' });
+  }
+  if (merged.to_user_id) {
+    const [targetUser] = rows(await db.from('users').select('id,role,is_active').eq('id', merged.to_user_id).limit(1));
+    if (!targetUser || targetUser.is_active !== true || !['admin', 'accountant'].includes(targetUser.role)) {
+      throw Object.assign(new AppError('invalid_input', 400), { field: 'to_user_id' });
+    }
+  }
+  if (user.role === 'cashier') {
+    if (merged.transfer_kind !== 'cashier_handover') throw new AppError('forbidden', 403);
+    cleaned.from_account_id = null;
+    return {
+      from_register_owner: user.id,
+      to_register_owner: 'office',
+      from_account_id: null,
+      status: 'pending',
+      reviewed_by: null,
+      reviewed_at: null,
+      review_note: null,
+      financial_role: 'cashier',
+    };
+  }
+  if (user.role === 'admin' || user.role === 'accountant') {
+    if (merged.transfer_kind === 'cashier_handover') {
+      throw Object.assign(new AppError('invalid_input', 400), { field: 'transfer_kind' });
+    }
+    if (merged.transfer_kind === 'contra') {
+      if (!merged.from_account_id || merged.from_account_id === merged.to_account_id) {
+        throw Object.assign(new AppError('invalid_input', 400), { field: 'from_account_id' });
+      }
+      const fromAcct = await loadRow(db, 'accounts', merged.from_account_id);
+      if (!fromAcct || fromAcct.voided || fromAcct.is_active === false) {
+        throw Object.assign(new AppError('invalid_input', 400), { field: 'from_account_id' });
+      }
+      return {
+        from_register_owner: 'office',
+        to_register_owner: 'office',
+        status: 'accepted',
+        reviewed_by: user.id,
+        reviewed_at: now,
+        review_note: null,
+      };
+    }
+    if (merged.transfer_kind === 'upper_handover') {
+      if (merged.from_account_id) {
+        if (merged.from_account_id === merged.to_account_id) {
+          throw Object.assign(new AppError('invalid_input', 400), { field: 'from_account_id' });
+        }
+        const fromAcct = await loadRow(db, 'accounts', merged.from_account_id);
+        if (!fromAcct || fromAcct.voided || fromAcct.is_active === false) {
+          throw Object.assign(new AppError('invalid_input', 400), { field: 'from_account_id' });
+        }
+      }
+      if (current && current.status === 'accepted') {
+        return {
+          from_register_owner: 'office',
+          to_register_owner: 'office',
+          status: current.status,
+          reviewed_by: current.reviewed_by,
+          reviewed_at: current.reviewed_at,
+          review_note: current.review_note,
+        };
+      }
+      const needsAccept = Boolean(merged.to_user_id && merged.to_user_id !== user.id);
+      return {
+        from_register_owner: 'office',
+        to_register_owner: 'office',
+        status: needsAccept ? 'pending' : 'accepted',
+        reviewed_by: needsAccept ? null : user.id,
+        reviewed_at: needsAccept ? null : now,
+        review_note: null,
+      };
+    }
+  }
+  throw new AppError('forbidden', 403);
+}
+
+export async function reviewTransfer({ db, user, request }) {
+  if (!canReviewCashier(user)) throw new AppError('forbidden', 403);
+  requireAction(user, RESOURCES.register_transfers, 'view');
+  requireAction(user, RESOURCES.register_transfers, 'edit');
+  const { id, version, decision, note } = (await readJson(request)) ?? {};
+  if (!isUuid(id) || !Number.isInteger(version) || version < 1 ||
+      !['accepted', 'rejected'].includes(decision) ||
+      (note != null && (typeof note !== 'string' || note.length > 300))) {
+    throw new AppError('invalid_input', 400);
+  }
+  if (decision === 'rejected' && !note?.trim()) {
+    throw Object.assign(new AppError('invalid_input', 400), { field: 'note' });
+  }
+  const current = await loadRow(db, 'register_transfers', id);
+  if (!current || current.voided) throw new AppError('not_found', 404);
+  if (current.created_by === user.id) throw new AppError('forbidden', 403);
+  if (current.status !== 'pending' || current.version !== version) throw new AppError('write_conflict', 409);
+
+  const now = new Date().toISOString();
+  const [saved] = rows(await db.from('register_transfers')
+    .update({
+      status: decision,
+      reviewed_by: user.id,
+      reviewed_at: now,
+      review_note: note?.trim() || null,
+      version: version + 1,
+      updated_by: user.id,
+      updated_at: now,
+    })
+    .eq('id', id).eq('version', version).eq('status', 'pending').select('*'));
+  if (!saved) throw new AppError('write_conflict', 409);
+  await recordEvent(db, user, 'register_transfers', current, saved, { action: decision });
+  const userMap = await loadUserMap(db);
+  return json(applyVisibility(user, 'register_transfers', saved, userMap));
 }
 
 async function list(ctx, resource) {
   const { db, user, url } = ctx;
   const spec = RESOURCES[resource];
   requireAction(user, spec, 'view');
-  const [all, allowed] = await Promise.all([fetchAll(db, spec.table), allowedCustomerSet(db, user)]);
+  if ((resource === 'accounts' || resource === 'register_transfers') && resolveAssignedOnly(user)) {
+    throw new AppError('forbidden', 403);
+  }
+  const [all, allowed, userMap] = await Promise.all([fetchAll(db, spec.table), allowedCustomerSet(db, user), loadUserMap(db)]);
   const includeVoided = url.searchParams.get('include_voided') === 'true' && can(user, spec.module, 'delete');
   let out = all.filter((r) => (includeVoided ? true : !r.voided));
   out = out.filter((r) => canReadRow(resource, r, allowed, user));
@@ -270,24 +470,33 @@ async function list(ctx, resource) {
   if (df && (from || to)) out = out.filter((r) => inRange(r[df], from || '0000-01-01', to || '9999-12-31'));
   if (df) out.sort((a, b) => String(b[df] ?? '').localeCompare(String(a[df] ?? '')) || String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')));
   else out.sort((a, b) => String(a.code ?? a.name ?? '').localeCompare(String(b.code ?? b.name ?? '')));
-  return json(out.map((r) => applyVisibility(user, resource, r)));
+  return json(out.map((r) => applyVisibility(user, resource, r, userMap)));
 }
 
 async function getOne(ctx, resource, id) {
   const { db, user } = ctx;
   const spec = RESOURCES[resource];
   requireAction(user, spec, 'view');
+  if ((resource === 'accounts' || resource === 'register_transfers') && resolveAssignedOnly(user)) {
+    throw new AppError('forbidden', 403);
+  }
   if (!isUuid(id)) throw new AppError('not_found', 404);
-  const [row, allowed] = await Promise.all([loadRow(db, spec.table, id), allowedCustomerSet(db, user)]);
+  const [row, allowed, userMap] = await Promise.all([loadRow(db, spec.table, id), allowedCustomerSet(db, user), loadUserMap(db)]);
   if (!row) throw new AppError('not_found', 404);
   if (!canReadRow(resource, row, allowed, user) && !(ownsSubmission(user, row) && isRowAllowedForScopedUser(resource, row, allowed, user))) throw new AppError('forbidden', 403);
-  return json(applyVisibility(user, resource, row));
+  return json(applyVisibility(user, resource, row, userMap, { includeImages: resource === 'customers' }));
 }
 
 async function create(ctx, resource) {
   const { db, user, request } = ctx;
   const spec = RESOURCES[resource];
   requireAction(user, spec, 'create');
+  if (resource === 'accounts' && (!['admin', 'accountant'].includes(user.role) || resolveAssignedOnly(user) || resolveLimitedVisibility(user))) {
+    throw new AppError('forbidden', 403);
+  }
+  if (resource === 'register_transfers' && (resolveAssignedOnly(user) || resolveLimitedVisibility(user))) {
+    throw new AppError('forbidden', 403);
+  }
   const body = await readJson(request);
   const cleaned = validateFields(resource, body, { partial: false });
   if (resource === 'income' && cleaned.ledger_entry_id) throw new AppError('invalid_input', 400);
@@ -305,8 +514,12 @@ async function create(ctx, resource) {
   if (resource === 'customers') await verifyEmployeeIfPresent(db, cleaned.assigned_employee_id);
   if (resource === 'income') await validateIncome(db, cleaned);
   if (resource === 'daily_reconciliation' && user.role === 'cashier') await setCashierMovement(db, user, cleaned.date, cleaned);
-  const fingerprint = await sha256Hex(JSON.stringify(cleaned));
   const now = new Date().toISOString();
+  let transferServerFields = null;
+  if (resource === 'register_transfers') {
+    transferServerFields = await validateRegisterTransfer(db, user, cleaned, null, now);
+  }
+  const fingerprint = await sha256Hex(JSON.stringify(cleaned));
 
   let id;
   let conflictCol;
@@ -321,9 +534,14 @@ async function create(ctx, resource) {
 
   const row = {
     id, ...serializeFields(resource, cleaned), ...writerLevel(spec.table, user),
+    ...(transferServerFields ?? {}),
     created_by: user.id, updated_by: user.id, created_at: now, updated_at: now,
     version: 1, voided: false, voided_by: null, voided_at: null, fingerprint,
   };
+  if (resource === 'customers') {
+    row.cnic_front_image = '';
+    row.cnic_back_image = '';
+  }
   if (spec.byField) row[spec.byField] = user.display_name || user.username;
   if (resource === 'daily_reconciliation') row.register_owner = registerOwner(user);
   if (user.role === 'cashier' && reviewable.includes(resource)) {
@@ -332,10 +550,11 @@ async function create(ctx, resource) {
   }
 
   const inserted = rows(await db.from(spec.table).insertIfAbsent(row, { onConflict: conflictCol }).select('*'));
+  const userMap = await loadUserMap(db);
   if (inserted.length === 1) {
     await recordEvent(db, user, resource, null, inserted[0]);
     if (resource === 'ledger') await syncIncomeFromLedger(db, user, inserted[0]);
-    return json(applyVisibility(user, resource, inserted[0]), 201);
+    return json(applyVisibility(user, resource, inserted[0], userMap), 201);
   }
 
   if (spec.uniqueField) return errorJson(spec.uniqueField === 'code' ? 'code_taken' : 'date_exists', 409);
@@ -345,13 +564,19 @@ async function create(ctx, resource) {
     return errorJson('idempotency_conflict', 409);
   }
   if (existing[0].fingerprint !== fingerprint) return errorJson('idempotency_conflict', 409);
-  return json(applyVisibility(user, resource, existing[0]), 200);
+  return json(applyVisibility(user, resource, existing[0], userMap), 200);
 }
 
 async function update(ctx, resource, id) {
   const { db, user, request } = ctx;
   const spec = RESOURCES[resource];
   requireAction(user, spec, 'edit');
+  if (resource === 'accounts' && (!['admin', 'accountant'].includes(user.role) || resolveAssignedOnly(user) || resolveLimitedVisibility(user))) {
+    throw new AppError('forbidden', 403);
+  }
+  if (resource === 'register_transfers' && (resolveAssignedOnly(user) || resolveLimitedVisibility(user))) {
+    throw new AppError('forbidden', 403);
+  }
   if (!isUuid(id)) throw new AppError('not_found', 404);
   const [current, allowed] = await Promise.all([loadRow(db, spec.table, id), allowedCustomerSet(db, user)]);
   if (!current || current.voided) throw new AppError('not_found', 404);
@@ -359,6 +584,14 @@ async function update(ctx, resource, id) {
   const submission = ownsSubmission(user, current) && isRowAllowedForScopedUser(resource, current, allowed, user);
   if (!submission && !canReadRow(resource, current, allowed, user)) throw new AppError('forbidden', 403);
   if (user.role === 'cashier' && reviewable.includes(resource) && !submission) throw new AppError('approved_locked', 403);
+  if (resource === 'register_transfers') {
+    if (user.role === 'cashier') {
+      if (current.created_by !== user.id || current.from_register_owner !== user.id) throw new AppError('forbidden', 403);
+      if (current.status === 'accepted') throw new AppError('approved_locked', 403);
+    } else if (current.transfer_kind === 'cashier_handover') {
+      throw new AppError('forbidden', 403);
+    }
+  }
 
   const body = await readJson(request);
   const version = body?.version;
@@ -385,31 +618,56 @@ async function update(ctx, resource, id) {
   }
 
   if (resource === 'employees' && !canSeeFinance(user, current)) throw new AppError('forbidden', 403);
+  const now = new Date().toISOString();
+  let transferPatch = null;
+  if (resource === 'register_transfers') {
+    transferPatch = await validateRegisterTransfer(db, user, cleaned, current, now);
+  }
   const merged = { ...deserializeFields(resource, current), ...cleaned };
   const fingerprint = await sha256Hex(JSON.stringify(merged));
-  const now = new Date().toISOString();
   const updated = rows(await db.from(spec.table)
-    .update({ ...serializeFields(resource, cleaned), ...writerLevel(spec.table, user), ...(submission ? incomingReview : {}), version: version + 1, updated_by: user.id, updated_at: now, fingerprint })
+    .update({
+      ...serializeFields(resource, cleaned),
+      ...writerLevel(spec.table, user),
+      ...(submission ? incomingReview : {}),
+      ...(transferPatch ?? {}),
+      version: version + 1, updated_by: user.id, updated_at: now, fingerprint,
+    })
     .eq('id', id).eq('version', version).select('*'));
   if (updated.length !== 1) return errorJson('write_conflict', 409);
   await recordEvent(db, user, resource, current, updated[0]);
   if (resource === 'ledger') await syncIncomeFromLedger(db, user, updated[0]);
-  return json(applyVisibility(user, resource, updated[0]));
+  const userMap = await loadUserMap(db);
+  return json(applyVisibility(user, resource, updated[0], userMap));
 }
 
 async function voidRow(ctx, resource, id) {
   const { db, user } = ctx;
   const spec = RESOURCES[resource];
-  requireAction(user, spec, 'delete');
+  const cashierOwnTransfer = resource === 'register_transfers' && user.role === 'cashier';
+  if (cashierOwnTransfer) {
+    requireAction(user, spec, 'edit');
+  } else {
+    requireAction(user, spec, 'delete');
+  }
+  if (resource === 'accounts' && user.role !== 'admin') throw new AppError('forbidden', 403);
+  if ((resource === 'accounts' || resource === 'register_transfers') && resolveAssignedOnly(user)) {
+    throw new AppError('forbidden', 403);
+  }
   if (user.role === 'cashier' && reviewable.includes(resource)) throw new AppError('forbidden', 403);
   if (!isUuid(id)) throw new AppError('not_found', 404);
   const [current, allowed] = await Promise.all([loadRow(db, spec.table, id), allowedCustomerSet(db, user)]);
   if (!current) throw new AppError('not_found', 404);
   if (!canReadRow(resource, current, allowed, user)) throw new AppError('forbidden', 403);
   if (!canEditRow(user, current)) throw new AppError('forbidden', 403);
+  if (cashierOwnTransfer) {
+    if (current.created_by !== user.id || current.from_register_owner !== user.id) throw new AppError('forbidden', 403);
+    if (current.status === 'accepted') throw new AppError('approved_locked', 403);
+  }
   if (resource === 'income' && current.ledger_entry_id) throw new AppError('forbidden', 403);
   if (resource === 'employees' && !canSeeFinance(user, current)) throw new AppError('forbidden', 403);
-  if (current.voided) return json(applyVisibility(user, resource, current));
+  const userMap = await loadUserMap(db);
+  if (current.voided) return json(applyVisibility(user, resource, current, userMap));
   const now = new Date().toISOString();
   const updated = rows(await db.from(spec.table)
     .update({ ...writerLevel(spec.table, user), voided: true, voided_by: user.id, voided_at: now, version: current.version + 1, updated_by: user.id, updated_at: now })
@@ -417,7 +675,7 @@ async function voidRow(ctx, resource, id) {
   if (updated.length !== 1) return errorJson('write_conflict', 409);
   await recordEvent(db, user, resource, current, updated[0]);
   if (resource === 'ledger') await syncIncomeFromLedger(db, user, updated[0]);
-  return json(applyVisibility(user, resource, updated[0]));
+  return json(applyVisibility(user, resource, updated[0], userMap));
 }
 
 // Dispatch a matched resource path. id is null for the collection route.

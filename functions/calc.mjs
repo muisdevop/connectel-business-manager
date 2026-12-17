@@ -7,6 +7,7 @@ const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 export const active = (rows) => (rows ?? []).filter((r) => r && !r.voided);
 const sum = (rows, field) => round2(rows.reduce((acc, r) => acc + num(r[field]), 0));
 export const inRange = (date, from, to) => typeof date === 'string' && date >= from && date <= to;
+export const pkToday = (nowMs = Date.now()) => new Date(nowMs + 5 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
 // ---- Customer outstanding (Customer Ledger -> Outstanding Summary) ----
 export function customerBalances(ledgerRows, customers) {
@@ -38,6 +39,7 @@ export function customerBalances(ledgerRows, customers) {
       code: c.code,
       name: c.name,
       phone: c.phone ?? '',
+      cnic: c.cnic ?? '',
       address: c.address ?? '',
       customer_kind: c.customer_kind ?? 'Existing',
       is_active: c.is_active !== false,
@@ -267,7 +269,7 @@ export function dailyCashFlow(income, expenses, month) {
 }
 
 // ---- Dashboard KPIs for a reporting month ('YYYY-MM') ----
-export function dashboard(data, month) {
+export function dashboard(data, month, todayDate = pkToday()) {
   const from = `${month}-01`;
   const to = monthEnd(month);
   const income = active(data.income).filter((r) => inRange(r.date, from, to));
@@ -288,6 +290,23 @@ export function dashboard(data, month) {
   const bank_received_mtd = round2(income
     .filter((r) => (r.payment_method || 'Cash') !== 'Cash')
     .reduce((acc, r) => acc + incomeAmount(r), 0));
+  const operating_expenses = sum(expenses, 'amount');
+  const cash_expenses_mtd = round2(expenses
+    .filter((r) => (r.payment_method || 'Cash') === 'Cash')
+    .reduce((acc, r) => acc + num(r.amount), 0));
+  const bank_expenses_mtd = round2(expenses
+    .filter((r) => (r.payment_method || 'Cash') !== 'Cash')
+    .reduce((acc, r) => acc + num(r.amount), 0));
+  const salaries_paid = sum(salaries, 'amount_paid');
+  const todayInMonth = inRange(todayDate, from, to);
+  const today_income = todayInMonth
+    ? round2(income.filter((r) => r.date === todayDate).reduce((acc, r) => acc + incomeAmount(r), 0))
+    : 0;
+  const today_expenses = todayInMonth
+    ? round2(expenses.filter((r) => r.date === todayDate).reduce((acc, r) => acc + num(r.amount), 0))
+    : 0;
+  const operating_net = round2(received - operating_expenses);
+  const cash_pnl = round2(received - operating_expenses - salaries_paid);
 
   const collectors = new Map();
   for (const r of income) {
@@ -431,8 +450,15 @@ export function dashboard(data, month) {
     pending_total: pendings.total,
     billed_mtd: sum(ledgerMonth.filter((r) => r.entry_type === 'Invoice'), 'bill_amount'),
     collected_mtd: sum(ledgerMonth, 'payment_amount'),
-    operating_expenses: sum(expenses, 'amount'),
-    salaries_paid: sum(salaries, 'amount_paid'),
+    operating_expenses,
+    cash_expenses_mtd,
+    bank_expenses_mtd,
+    today_date: todayDate,
+    today_income,
+    today_expenses,
+    operating_net,
+    salaries_paid,
+    cash_pnl,
     monthly_pnl: pnlForRange(data, from, to).profit,
     customer_outstanding: pendings.total,
     migration_impact: migrations.impact,
@@ -478,7 +504,7 @@ export function monthEnd(month) {
 const isCash = (r) => r.payment_method === 'Cash';
 const isBank = (r) => Boolean(r.payment_method) && r.payment_method !== 'Cash';
 
-export function reconciliationForDate(data, date) {
+export function reconciliationForDate(data, date, options = {}) {
   const income = active(data.income).filter((r) => r.date === date);
   const expenses = active(data.expenses).filter((r) => r.date === date);
   const salaries = active(data.salaries).filter((r) => r.payment_date === date);
@@ -506,6 +532,63 @@ export function reconciliationForDate(data, date) {
   const expected_bank = round2(opening_bank + bank_received - bank_paid);
   const actual_cash = rec && rec.actual_closing_cash != null ? num(rec.actual_closing_cash) : null;
   const actual_bank = rec && rec.actual_closing_bank != null ? num(rec.actual_closing_bank) : null;
+
+  const owner = options.registerOwner ?? data.registerOwner ?? 'office';
+  const accountById = new Map(active(data.accounts).map((a) => [a.id, a]));
+  const dayTransfers = active(data.transfers).filter((t) => t.date === date);
+  let transfers_cash_in = 0;
+  let transfers_cash_out = 0;
+  let transfers_bank_in = 0;
+  let transfers_bank_out = 0;
+  let pending_handovers_cash = 0;
+  let pending_handovers_bank = 0;
+
+  for (const t of dayTransfers) {
+    const amt = num(t.amount);
+    if (amt <= 0) continue;
+    const isCashChannel = (t.channel || 'Cash') === 'Cash';
+    if (owner === 'office') {
+      const toOffice = (t.to_register_owner ?? 'office') === 'office';
+      if (t.status === 'pending' && t.transfer_kind === 'cashier_handover' && toOffice) {
+        if (isCashChannel) pending_handovers_cash = round2(pending_handovers_cash + amt);
+        else pending_handovers_bank = round2(pending_handovers_bank + amt);
+      } else if (t.status === 'accepted') {
+        if (t.transfer_kind === 'cashier_handover' && toOffice) {
+          if (isCashChannel) transfers_cash_in = round2(transfers_cash_in + amt);
+          else transfers_bank_in = round2(transfers_bank_in + amt);
+        } else if (t.transfer_kind === 'contra' || t.transfer_kind === 'upper_handover') {
+          const fromAcct = t.from_account_id ? accountById.get(t.from_account_id) : null;
+          const toAcct = t.to_account_id ? accountById.get(t.to_account_id) : null;
+          if (fromAcct) {
+            if (fromAcct.account_type === 'cash') transfers_cash_out = round2(transfers_cash_out + amt);
+            else transfers_bank_out = round2(transfers_bank_out + amt);
+          }
+          if (toAcct) {
+            if (toAcct.account_type === 'cash') transfers_cash_in = round2(transfers_cash_in + amt);
+            else transfers_bank_in = round2(transfers_bank_in + amt);
+          }
+        }
+      }
+    } else {
+      if (t.from_register_owner === owner) {
+        if (t.status === 'accepted') {
+          if (isCashChannel) transfers_cash_out = round2(transfers_cash_out + amt);
+          else transfers_bank_out = round2(transfers_bank_out + amt);
+        } else if (t.status === 'pending') {
+          if (isCashChannel) pending_handovers_cash = round2(pending_handovers_cash + amt);
+          else pending_handovers_bank = round2(pending_handovers_bank + amt);
+        }
+      }
+      if (t.to_register_owner === owner && t.status === 'accepted') {
+        if (isCashChannel) transfers_cash_in = round2(transfers_cash_in + amt);
+        else transfers_bank_in = round2(transfers_bank_in + amt);
+      }
+    }
+  }
+
+  const retained_cash = round2((actual_cash ?? expected_cash) + transfers_cash_in - transfers_cash_out);
+  const retained_bank = round2((actual_bank ?? expected_bank) + transfers_bank_in - transfers_bank_out);
+
   return {
     date, opening_cash, cash_received, cash_paid, expected_cash,
     actual_closing_cash: actual_cash, cash_difference: actual_cash == null ? null : round2(actual_cash - expected_cash),
@@ -513,12 +596,287 @@ export function reconciliationForDate(data, date) {
     actual_closing_bank: actual_bank, bank_difference: actual_bank == null ? null : round2(actual_bank - expected_bank),
     register_cash_received: reg_cash_received, register_cash_paid: reg_cash_paid,
     register_bank_received: reg_bank_received, register_bank_paid: reg_bank_paid,
+    transfers_cash_in, transfers_cash_out, transfers_bank_in, transfers_bank_out,
+    pending_handovers_cash, pending_handovers_bank,
+    retained_cash, retained_bank,
     checked_by: rec?.checked_by ?? '', has_record: Boolean(rec),
   };
 }
 
-export function reconciliationRange(data, from, to) {
+export function reconciliationRange(data, from, to, options = {}) {
   return eachDay(from, to)
-    .map((date) => reconciliationForDate(data, date))
-    .filter((r) => r.has_record || r.cash_received || r.cash_paid || r.bank_received || r.bank_paid);
+    .map((date) => reconciliationForDate(data, date, options))
+    .filter((r) => r.has_record || r.cash_received || r.cash_paid || r.bank_received || r.bank_paid
+      || r.transfers_cash_in || r.transfers_cash_out || r.transfers_bank_in || r.transfers_bank_out
+      || r.pending_handovers_cash || r.pending_handovers_bank);
+}
+
+// ---- Office Account Registers & Chronological Running Ledgers ----
+export function computeAccountRegisters(data, { from = null, to = null, userMap = null } = {}) {
+  const accounts = active(data.accounts)
+    .slice()
+    .sort((a, b) => String(a.code ?? '').localeCompare(String(b.code ?? '')));
+  const accountById = new Map(accounts.map((a) => [a.id, a]));
+  const primaryCash = accounts.find((a) => a.code === 'CASH-OFFICE' && a.is_active !== false)
+    ?? accounts.find((a) => a.account_type === 'cash' && a.is_active !== false)
+    ?? accounts.find((a) => a.account_type === 'cash')
+    ?? null;
+  const primaryBank = accounts.find((a) => a.code === 'BANK-MAIN' && a.is_active !== false)
+    ?? accounts.find((a) => a.account_type === 'bank' && a.is_active !== false)
+    ?? accounts.find((a) => a.account_type !== 'cash')
+    ?? null;
+
+  const entriesByAccount = new Map(accounts.map((a) => [a.id, []]));
+  const pendingInByAccount = new Map(accounts.map((a) => [a.id, 0]));
+  const actorMeta = (row) => {
+    const u = row?.created_by ? userMap?.get(row.created_by) : null;
+    return {
+      actor_name: u?.display_name || u?.username || row?.received_by || row?.approved_by || row?.paid_by || '',
+      actor_role: row?.financial_role || u?.role || '',
+    };
+  };
+
+  // Direct office inflows (exclude cashier drawer receipts; those arrive via accepted cashier_handover)
+  for (const r of active(data.income)) {
+    if (r.financial_role === 'cashier') continue;
+    const amt = round2(num(r.service_amount) + num(r.other_amount));
+    if (amt <= 0) continue;
+    const target = isCash(r) ? primaryCash : primaryBank;
+    if (!target) continue;
+    entriesByAccount.get(target.id).push({
+      id: `inc:${r.id}`,
+      date: r.date,
+      created_at: r.created_at ?? '',
+      source: 'income',
+      description: r.customer_name ? `${r.income_type || 'Income'} — ${r.customer_name}` : (r.income_type || 'Income'),
+      reference: r.receipt_ref || '',
+      channel: r.payment_method || 'Cash',
+      inflow: amt,
+      outflow: 0,
+      ...actorMeta(r),
+    });
+  }
+
+  // Direct office operating expense payouts
+  for (const r of active(data.expenses)) {
+    if (r.financial_role === 'cashier') continue;
+    const amt = round2(num(r.amount));
+    if (amt <= 0) continue;
+    const target = isCash(r) ? primaryCash : primaryBank;
+    if (!target) continue;
+    entriesByAccount.get(target.id).push({
+      id: `exp:${r.id}`,
+      date: r.date,
+      created_at: r.created_at ?? '',
+      source: 'expense',
+      description: r.description || r.category || 'Expense',
+      reference: r.voucher_ref || '',
+      channel: r.payment_method || 'Cash',
+      inflow: 0,
+      outflow: amt,
+      ...actorMeta(r),
+    });
+  }
+
+  // Direct office salary payouts
+  for (const r of active(data.salaries)) {
+    if (r.financial_role === 'cashier') continue;
+    const amt = round2(num(r.amount_paid));
+    if (amt <= 0) continue;
+    const target = isCash(r) ? primaryCash : primaryBank;
+    if (!target) continue;
+    entriesByAccount.get(target.id).push({
+      id: `sal:${r.id}`,
+      date: r.payment_date,
+      created_at: r.created_at ?? '',
+      source: 'salary',
+      description: `${r.kind || 'Salary'} — ${r.employee_name || 'Staff'}`,
+      reference: r.period || '',
+      channel: r.payment_method || 'Cash',
+      inflow: 0,
+      outflow: amt,
+      ...actorMeta(r),
+    });
+  }
+
+  // Transfers: only accepted transfers affect balances; pending handovers tracked separately
+  for (const t of active(data.transfers)) {
+    const amt = round2(num(t.amount));
+    if (amt <= 0) continue;
+    if (t.status === 'pending' && t.to_account_id && pendingInByAccount.has(t.to_account_id)) {
+      pendingInByAccount.set(t.to_account_id, round2(pendingInByAccount.get(t.to_account_id) + amt));
+    }
+    if (t.status !== 'accepted') continue;
+    const meta = actorMeta(t);
+    if (t.from_account_id && entriesByAccount.has(t.from_account_id)) {
+      const toName = accountById.get(t.to_account_id)?.name || 'Target Account';
+      entriesByAccount.get(t.from_account_id).push({
+        id: `txout:${t.id}`,
+        date: t.date,
+        created_at: t.reviewed_at || t.created_at || '',
+        source: 'transfer_out',
+        transfer_kind: t.transfer_kind,
+        description: t.transfer_kind === 'contra' ? `Contra to ${toName}` : `Handover to ${toName}`,
+        reference: t.reference || '',
+        channel: t.channel || 'Cash',
+        inflow: 0,
+        outflow: amt,
+        ...meta,
+      });
+    }
+    if (t.to_account_id && entriesByAccount.has(t.to_account_id)) {
+      const fromName = t.from_account_id
+        ? (accountById.get(t.from_account_id)?.name || 'Source Account')
+        : (meta.actor_name || 'Cashier');
+      entriesByAccount.get(t.to_account_id).push({
+        id: `txin:${t.id}`,
+        date: t.date,
+        created_at: t.reviewed_at || t.created_at || '',
+        source: 'transfer_in',
+        transfer_kind: t.transfer_kind,
+        description: t.transfer_kind === 'cashier_handover'
+          ? `Cashier handover from ${fromName}`
+          : t.transfer_kind === 'contra'
+            ? `Contra from ${fromName}`
+            : `Handover from ${fromName}`,
+        reference: t.reference || '',
+        channel: t.channel || 'Cash',
+        inflow: amt,
+        outflow: 0,
+        ...meta,
+      });
+    }
+  }
+
+  let cash_balance = 0;
+  let bank_balance = 0;
+  let wallet_balance = 0;
+  let pending_handovers_total = 0;
+
+  const accountSummaries = accounts.map((acct) => {
+    const opening_balance = round2(num(acct.opening_balance));
+    const list = entriesByAccount.get(acct.id) ?? [];
+    list.sort((a, b) => String(a.date ?? '').localeCompare(String(b.date ?? ''))
+      || String(a.created_at ?? '').localeCompare(String(b.created_at ?? ''))
+      || String(a.id).localeCompare(String(b.id)));
+
+    let running = opening_balance;
+    let total_in = 0;
+    let total_out = 0;
+    const ledger = [];
+    for (const entry of list) {
+      if (to && entry.date > to) continue;
+      running = round2(running + entry.inflow - entry.outflow);
+      total_in = round2(total_in + entry.inflow);
+      total_out = round2(total_out + entry.outflow);
+      if (!from || entry.date >= from) {
+        ledger.push({ ...entry, running_balance: running });
+      }
+    }
+    const pending_in = pendingInByAccount.get(acct.id) ?? 0;
+    pending_handovers_total = round2(pending_handovers_total + pending_in);
+    if (acct.account_type === 'cash') cash_balance = round2(cash_balance + running);
+    else if (acct.account_type === 'bank') bank_balance = round2(bank_balance + running);
+    else wallet_balance = round2(wallet_balance + running);
+
+    return {
+      id: acct.id,
+      code: acct.code,
+      name: acct.name,
+      account_type: acct.account_type,
+      is_active: acct.is_active !== false,
+      notes: acct.notes ?? '',
+      version: acct.version ?? 1,
+      opening_balance,
+      total_in,
+      total_out,
+      balance: running,
+      pending_in,
+      ledger,
+    };
+  });
+
+  return {
+    accounts: accountSummaries,
+    totals: {
+      cash_balance,
+      bank_balance,
+      wallet_balance,
+      total_balance: round2(cash_balance + bank_balance + wallet_balance),
+      pending_handovers_total,
+    },
+  };
+}
+
+// ---- Per-cashier drawer closing, handover, and retained float summary ----
+export function computeCashierSummary({ cashierId, cashierName = '', cashierUsername = '', income = [], expenses = [], reconciliation = [], transfers = [], date = null }) {
+  const myIncome = active(income).filter((r) => r.created_by === cashierId && r.financial_role === 'cashier');
+  const myExpenses = active(expenses).filter((r) => r.created_by === cashierId && r.financial_role === 'cashier');
+  const myRecs = active(reconciliation).filter((r) => r.register_owner === cashierId);
+  const myTransfers = active(transfers).filter((t) => t.from_register_owner === cashierId);
+
+  const dateSet = new Set();
+  for (const r of myIncome) if (r.date) dateSet.add(r.date);
+  for (const r of myExpenses) if (r.date) dateSet.add(r.date);
+  for (const r of myRecs) if (r.date) dateSet.add(r.date);
+  for (const t of myTransfers) if (t.date) dateSet.add(t.date);
+  const sortedDates = [...dateSet].sort();
+  const targetDate = date || (sortedDates.length ? sortedDates[sortedDates.length - 1] : null);
+
+  let prevRetainedCash = 0;
+  let prevRetainedBank = 0;
+  let dayMetrics = null;
+
+  const evalDates = targetDate && !dateSet.has(targetDate) ? [...sortedDates, targetDate].sort() : sortedDates;
+  for (const d of evalDates) {
+    if (targetDate && d > targetDate) break;
+    const rec = myRecs.find((r) => r.date === d) ?? null;
+    const incD = myIncome.filter((r) => r.date === d);
+    const expD = myExpenses.filter((r) => r.date === d);
+    const txD = myTransfers.filter((t) => t.date === d);
+    const opening_cash = rec ? num(rec.opening_cash) : prevRetainedCash;
+    const opening_bank = rec ? num(rec.opening_bank) : prevRetainedBank;
+    const income_cash = round2(incD.filter(isCash).reduce((a, r) => a + num(r.service_amount) + num(r.other_amount), 0));
+    const income_bank = round2(incD.filter(isBank).reduce((a, r) => a + num(r.service_amount) + num(r.other_amount), 0));
+    const expenses_cash = round2(expD.filter(isCash).reduce((a, r) => a + num(r.amount), 0));
+    const expenses_bank = round2(expD.filter(isBank).reduce((a, r) => a + num(r.amount), 0));
+    const closing_cash = rec && rec.actual_closing_cash != null ? num(rec.actual_closing_cash) : null;
+    const closing_bank = rec && rec.actual_closing_bank != null ? num(rec.actual_closing_bank) : null;
+    const handed_over_cash = round2(txD.filter((t) => t.status === 'accepted' && (t.channel || 'Cash') === 'Cash').reduce((a, t) => a + num(t.amount), 0));
+    const handed_over_bank = round2(txD.filter((t) => t.status === 'accepted' && (t.channel || 'Cash') !== 'Cash').reduce((a, t) => a + num(t.amount), 0));
+    const pending_handover_cash = round2(txD.filter((t) => t.status === 'pending' && (t.channel || 'Cash') === 'Cash').reduce((a, t) => a + num(t.amount), 0));
+    const pending_handover_bank = round2(txD.filter((t) => t.status === 'pending' && (t.channel || 'Cash') !== 'Cash').reduce((a, t) => a + num(t.amount), 0));
+    const retained_cash = round2((closing_cash ?? round2(opening_cash + income_cash - expenses_cash)) - handed_over_cash);
+    const retained_bank = round2((closing_bank ?? round2(opening_bank + income_bank - expenses_bank)) - handed_over_bank);
+    prevRetainedCash = retained_cash;
+    prevRetainedBank = retained_bank;
+    if (d === targetDate) {
+      dayMetrics = {
+        opening_cash, opening_bank, income_cash, income_bank, expenses_cash, expenses_bank,
+        closing_cash, closing_bank, handed_over_cash, handed_over_bank,
+        pending_handover_cash, pending_handover_bank, retained_cash, retained_bank,
+      };
+    }
+  }
+
+  const total_handed_over_cash = round2(myTransfers.filter((t) => t.status === 'accepted' && (t.channel || 'Cash') === 'Cash').reduce((a, t) => a + num(t.amount), 0));
+  const total_handed_over_bank = round2(myTransfers.filter((t) => t.status === 'accepted' && (t.channel || 'Cash') !== 'Cash').reduce((a, t) => a + num(t.amount), 0));
+  const total_pending_cash = round2(myTransfers.filter((t) => t.status === 'pending' && (t.channel || 'Cash') === 'Cash').reduce((a, t) => a + num(t.amount), 0));
+  const total_pending_bank = round2(myTransfers.filter((t) => t.status === 'pending' && (t.channel || 'Cash') !== 'Cash').reduce((a, t) => a + num(t.amount), 0));
+
+  return {
+    cashier_id: cashierId,
+    cashier_name: cashierName || cashierUsername || cashierId,
+    cashier_username: cashierUsername || '',
+    last_date: targetDate,
+    ...(dayMetrics ?? {
+      opening_cash: 0, opening_bank: 0, income_cash: 0, income_bank: 0, expenses_cash: 0, expenses_bank: 0,
+      closing_cash: null, closing_bank: null, handed_over_cash: 0, handed_over_bank: 0,
+      pending_handover_cash: 0, pending_handover_bank: 0, retained_cash: 0, retained_bank: 0,
+    }),
+    total_handed_over_cash,
+    total_handed_over_bank,
+    total_pending_cash,
+    total_pending_bank,
+  };
 }

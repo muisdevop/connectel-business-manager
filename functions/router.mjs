@@ -13,8 +13,10 @@ import {
   cleanOltPortsByType, cleanOptionList, DEFAULT_DISTRIBUTORS, DEFAULT_OLT_PORTS,
   DEFAULT_OLT_TYPES, DEFAULT_SERVICE_PORTS, INCOME_TYPES, deserializeFields, meta, RESOURCE_NAMES,
 } from './domain.mjs';
-import { resourceRoute, reviewQueue, reviewEntry } from './registers.mjs';
-import { dashboardReport, pnlReport, outstandingReport, stockReport, salaryLiabilitiesReport, reconciliationReport } from './reports.mjs';
+import { resourceRoute, reviewQueue, reviewEntry, updateCustomerCnicImages, reviewTransfer } from './registers.mjs';
+import {
+  dashboardReport, pnlReport, outstandingReport, stockReport, salaryLiabilitiesReport, reconciliationReport, accountRegistersReport,
+} from './reports.mjs';
 import { listUsers, createUser, updateUser, deactivateUser } from './users.mjs';
 import { auditReport, recordEvent } from './audit.mjs';
 import { seedAll } from './seed.mjs';
@@ -157,7 +159,7 @@ async function seedRoute(db, request) {
 
 const BUSINESS_TABLES = [
   'income', 'customer_ledger', 'expenses', 'cashbook', 'salary_payments', 'stock_transactions',
-  'salary_liabilities', 'daily_salary_accrual', 'daily_reconciliation', 'customers', 'items', 'employees',
+  'salary_liabilities', 'daily_salary_accrual', 'daily_reconciliation', 'register_transfers', 'customers', 'items', 'employees',
 ];
 
 async function clearBusinessDataRoute(ctx) {
@@ -345,6 +347,7 @@ const REPORTS = {
   '/api/stock-summary': stockReport,
   '/api/salary-liabilities': salaryLiabilitiesReport,
   '/api/reconciliation': reconciliationReport,
+  '/api/account-registers': accountRegistersReport,
   '/api/audit': auditReport,
 };
 
@@ -417,6 +420,10 @@ async function route(db, request, origin, enforceOrigin, changes) {
     if (method === 'POST') return reviewEntry(ctx);
     throw new AppError('method_not_allowed', 405);
   }
+  if (path === '/api/register-transfers/review') {
+    if (method === 'POST') return reviewTransfer(ctx);
+    throw new AppError('method_not_allowed', 405);
+  }
   if (path === '/api/me') {
     if (method === 'GET') return json({ user, permissions: user.permissions });
     throw new AppError('method_not_allowed', 405);
@@ -452,6 +459,11 @@ async function route(db, request, origin, enforceOrigin, changes) {
   }
   if (path === '/api/customers/assign') {
     if (method === 'POST') return assignCustomersRoute(ctx);
+    throw new AppError('method_not_allowed', 405);
+  }
+  const cnicImages = path.match(/^\/api\/customers\/([0-9a-f-]{36})\/cnic-images$/);
+  if (cnicImages && UUID_RE.test(cnicImages[1])) {
+    if (method === 'PUT') return updateCustomerCnicImages(ctx, cnicImages[1]);
     throw new AppError('method_not_allowed', 405);
   }
 
