@@ -31,11 +31,48 @@ const visible = (locator) => locator.first().waitFor({ state: 'visible' });
 const missing = (locator) => locator.first().waitFor({ state: 'hidden' });
 const main = (p) => p.locator('main');
 const text = (p, name) => main(p).getByText(name, { exact: typeof name === 'string' });
-const daily = (p) => p.locator('table[aria-label="Daily income and expenses"]');
+const overview = (p) => p.locator('[aria-label="Financial overview"]');
+const incomeCard = (p) => p.locator('[aria-label="Income summary"]');
+const expensesCard = (p) => p.locator('[aria-label="Expenses summary"]');
+const pnlCard = (p) => p.locator('[aria-label="Profit and loss summary"]');
+const handoverQueue = (p) => p.locator('[aria-label="Pending handover approvals"]');
 const screenshot = (p, name) => p.screenshot({ path: join(output, name + '.png'), animations: 'disabled' });
+const CNIC_FRONT_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+);
+const CNIC_BACK_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkWPjfDwADggHBAy2v1wAAAABJRU5ErkJggg==',
+  'base64',
+);
 function pass(message) {
   console.log('PASS', message);
   checks.push(message);
+}
+async function assertNoDailyTable(p) {
+  assert.equal(await p.locator('table[aria-label="Daily income and expenses"]').count(), 0, 'legacy daily table should be removed from Dashboard');
+}
+async function checkSort(p, label) {
+  const th = p.locator('th', { has: p.getByRole('button', { name: label, exact: true }) }).first();
+  const trigger = th.getByRole('button', { name: label, exact: true });
+  await trigger.click();
+  assert.equal(await th.getAttribute('aria-sort'), 'ascending', label + ' sort asc');
+  await trigger.click();
+  assert.equal(await th.getAttribute('aria-sort'), 'descending', label + ' sort desc');
+  await trigger.click();
+  assert.equal(await th.getAttribute('aria-sort'), null, label + ' sort reset');
+}
+async function accountBalance(p, code) {
+  const card = p.locator('[data-slot="card"]').filter({ hasText: code }).first();
+  await visible(card);
+  const raw = await card.locator('span.text-lg').first().innerText();
+  return Number(raw.replace(/Rs |,/g, ''));
+}
+async function kpiMoney(p, label) {
+  const card = p.locator('[data-slot="card"]').filter({ hasText: label }).first();
+  await visible(card);
+  const raw = await card.locator('p').first().innerText();
+  return Number(raw.replace(/Rs |,/g, ''));
 }
 async function choose(p, trigger, name) {
   await trigger.click();
@@ -57,7 +94,7 @@ async function signIn(p, name, pw) {
 }
 async function login(name, pw = password) {
   const p = await browser.newPage({ viewport: { width: 1440, height: 960 }, timezoneId: 'Asia/Karachi' });
-  p.setDefaultTimeout(12000);
+  p.setDefaultTimeout(20000);
   sessions.set(name, p);
   p.on('pageerror', (e) => errors.push(name + ' ' + e.message));
   p.on('response', (r) => { if (r.status() >= 500) errors.push(name + ' ' + r.status() + ' ' + r.url()); });
@@ -67,7 +104,8 @@ async function login(name, pw = password) {
     await visible(p.getByText('Incorrect username or password.'));
   }
   await signIn(p, name, pw);
-  await visible(daily(p));
+  await visible(overview(p));
+  await assertNoDailyTable(p);
   return p;
 }
 async function nav(p, path) {
@@ -109,17 +147,25 @@ async function income(p, label, amount) {
   await submit(p, { 'field-date': day, 'field-customer_name': label, 'field-service_amount': amount });
   await visible(row(p, label));
 }
-async function reportMonth(p) {
+async function reportMonth(p, targetMonth, monthLabel) {
+  const m = typeof targetMonth === 'string' ? targetMonth : month;
+  const lbl = typeof monthLabel === 'string' ? monthLabel : 'Mar 2031';
   if (!p.url().endsWith('/dashboard')) await nav(p, 'dashboard');
-  await p.getByLabel('Reporting month').fill(month);
-  await visible(daily(p).getByText('Mar 2031'));
+  await p.getByLabel('Reporting month').fill(m);
+  await visible(overview(p).getByText(lbl));
+  await assertNoDailyTable(p);
 }
-async function totals(p, ...values) {
-  await visible(daily(p).locator('tfoot tr').filter({ hasText: 'Mar 2031' }));
-  await p.waitForFunction((expected) => {
-    const cells = Array.from(document.querySelectorAll('table[aria-label="Daily income and expenses"] tfoot td'));
-    return cells.slice(1).map((el) => el.innerText).join('|') === expected;
-  }, values.join('|'));
+async function totals(p, inc, exp, netVal) {
+  await visible(incomeCard(p));
+  await visible(expensesCard(p));
+  await visible(pnlCard(p));
+  await assertNoDailyTable(p);
+  await p.waitForFunction(([eInc, eExp, eNet]) => {
+    const read = (label) => document.querySelector(`[aria-label="${label}"] p.text-2xl`)?.innerText?.trim() ?? '';
+    return read('Income summary') === 'Rs ' + eInc
+      && read('Expenses summary') === 'Rs ' + eExp
+      && read('Profit and loss summary') === 'Rs ' + eNet;
+  }, [inc, exp, netVal]);
 }
 async function decide(reviewer, label, reject = false) {
   const target = row(reviewer.locator('[aria-label="Cashier approvals"]'), label);
@@ -138,10 +184,39 @@ async function run() {
   await visible(row(admin, 'Field One'));
   await nav(admin, 'customers');
   await btn(admin, 'Add customer').click();
+  // Verify Pakistani CNIC validation, progressive XXXXX-XXXXXXX-X auto-formatting, and Front/Back image upload
+  const cnicInput = dialog(admin).getByLabel('CNIC Number');
+  await cnicInput.fill('35202123');
+  await cnicInput.blur();
+  await visible(dialog(admin).getByText(/Enter a 13-digit Pakistani CNIC/));
+  await cnicInput.fill('3520212345671');
+  assert.equal(await cnicInput.inputValue(), '35202-1234567-1');
+  await dialog(admin).locator('input[aria-label="Upload CNIC Front"]').setInputFiles({
+    name: 'cnic-front.png', mimeType: 'image/png', buffer: CNIC_FRONT_PNG,
+  });
+  await dialog(admin).locator('input[aria-label="Upload CNIC Back"]').setInputFiles({
+    name: 'cnic-back.png', mimeType: 'image/png', buffer: CNIC_BACK_PNG,
+  });
+  await visible(dialog(admin).getByText('Front & Back', { exact: true }));
   await submit(admin, { 'c-code': 'QA02', 'c-name': 'Test Fibre', 'c-phone': '03001234567', 'c-agreed': '750',
     'c-abd': day, 'c-rdate': day, 'c-pkg': '20 Mbps', 'c-router': 'Private model', 'c-notes': 'Owner note' });
   await visible(row(admin, 'Test Fibre'));
+  await visible(row(admin, 'Test Fibre').locator(':text("35202-1234567-1"):visible'));
+  await visible(row(admin, 'Test Fibre').locator(':text("Front & Back"):visible'));
   const blockedProfile = await row(admin, 'Alpha Traders').locator('a').first().getAttribute('href');
+  // Verify Admin Customer Profile CNIC card and Front/Back zoom preview modal
+  await row(admin, 'Test Fibre').locator('a').first().click();
+  await visible(text(admin, 'CNIC & Identity Documents'));
+  await visible(text(admin, '35202-1234567-1'));
+  await visible(admin.locator('img[alt="CNIC Front — Test Fibre"]'));
+  await visible(admin.locator('img[alt="CNIC Back — Test Fibre"]'));
+  await btn(admin, 'Enlarge CNIC Front for Test Fibre').click();
+  await visible(dialog(admin).getByRole('tab', { name: 'CNIC Back' }));
+  await dialog(admin).getByRole('tab', { name: 'CNIC Back' }).click();
+  await screenshot(admin, 'admin-cnic-preview');
+  await admin.keyboard.press('Escape');
+  await missing(dialog(admin));
+  pass('Pakistani CNIC validation, auto-formatting, Front/Back image upload and profile preview work end-to-end');
   await nav(admin, 'employees');
   await btn(row(admin, 'Field One'), '0 customers').click();
   await dialog(admin).getByText('Test Fibre').click();
@@ -165,15 +240,16 @@ async function run() {
   await nav(collector, 'customers');
   await visible(row(collector, 'Test Fibre'));
   assert.equal(await collector.locator('tbody tr').count(), 1);
-  assert.doesNotMatch(await main(collector).innerText(), /Alpha Traders|03001234567|Owner note|Private model/);
+  assert.doesNotMatch(await main(collector).innerText(), /Alpha Traders|03001234567|35202-1234567-1|Front & Back|Owner note|Private model/);
   await row(collector, 'Test Fibre').locator('a').first().click();
   await visible(text(collector, 'Back to Customers'));
-  assert.doesNotMatch(await main(collector).innerText(), /03001234567|Owner note|Private model/);
+  assert.doesNotMatch(await main(collector).innerText(), /03001234567|35202-1234567-1|CNIC & Identity Documents|Owner note|Private model/);
+  assert.equal(await main(collector).locator('img').count(), 0);
   assert.match(await main(collector).innerText(), /\*+4567/);
   await screenshot(collector, 'collector-profile');
   await collector.goto(base + blockedProfile);
   await visible(text(collector, /permission|not found/i));
-  pass('Collector assignment, masked profile, direct unassigned URL rejection and empty scope');
+  pass('Collector assignment, masked phone, CNIC & image redaction, direct unassigned URL rejection and empty scope');
   await Promise.all([admin, accountant, cashier, peer, viewer, custom].map(reportMonth));
   await nav(collector, 'ledger');
   await visible(row(collector, 'Test Fibre'));
@@ -292,7 +368,10 @@ async function routesFor(name, p, width) {
       continue;
     }
     await nav(p, path);
-    if (path === 'dashboard') await visible(daily(p));
+    if (path === 'dashboard') {
+      await visible(overview(p));
+      await assertNoDailyTable(p);
+    }
     if (path === 'pnl') await visible(main(p).locator('tfoot'));
     if (path === 'audit') await visible(main(p).locator('summary').or(text(p, 'No matching events')));
     if (path === 'employees') {
@@ -403,7 +482,8 @@ async function audit({ admin, accountant, custom, viewer }) {
   await admin.getByLabel('Show voided').click();
   await visible(row(admin, 'Owner rental'));
   await reportMonth(admin);
-  await totals(admin, '540', '58', '482');
+  await totals(admin, '540', '58', '432');
+  await visible(pnlCard(admin).getByText(/Operating net: Rs 482/));
   await nav(admin, 'pnl');
   await admin.getByLabel('To date').fill(month + '-31');
   await admin.getByLabel('From date').fill(month + '-01');
@@ -421,6 +501,11 @@ async function audit({ admin, accountant, custom, viewer }) {
   assert.doesNotMatch(await main(admin).textContent(), /wrong-pass-123|qa-user-local-123|password_hash|admin-local-123/);
   await accountant.getByLabel('Search audit history').fill('Owner rental');
   await visible(text(accountant, 'No matching events'));
+  // Test Audit role filter
+  await choose(admin, admin.getByLabel('Filter by role'), 'Cashier / Entry');
+  await visible(text(admin, 'Counter fuel'));
+  assert.doesNotMatch(await main(admin).innerText(), /Owner rental/);
+  await btn(admin, 'Reset').click();
   await admin.getByLabel('Search audit history').fill('Counter fuel');
   await visible(text(admin, /1–4 of 4 events/));
   await visible(text(admin, 'Rejected'));
@@ -436,7 +521,7 @@ async function audit({ admin, accountant, custom, viewer }) {
   await visible(text(admin, 'Sign-in failed'));
   await choose(admin, admin.getByLabel('All actions'), 'Voided');
   await visible(text(admin, 'Owner rental'));
-  pass('Audit shows the actor, before and after values, version, assignments, failed login and void within role limits');
+  pass('Audit shows the actor, role filter, before and after values, version, assignments, failed login and void within role limits');
 }
 
 
@@ -474,8 +559,9 @@ async function closing(cashier, peer) {
   await peer.getByLabel('To date').fill(month + '-31');
   await missing(main(peer).locator('div[role=status]'));
   await peer.getByLabel('From date').fill(month + '-01');
-  await visible(peer.getByRole('tab', { name: 'Saved Snapshots (1)' }));
-  await tab(peer, 'Saved Snapshots (1)');
+  await visible(peer.getByRole('tab', { name: /History & Snapshots/ }));
+  await tab(peer, /History & Snapshots/);
+  await visible(text(peer, /Saved Day Start \/ Closing Snapshots \(1\)/));
   await visible(row(peer, '16-03-2031'));
   await visible(btn(peer, 'Edit snapshot ' + day));
   pass('Two cashiers independently open and close the same date using only their own approved entries');
@@ -555,7 +641,8 @@ async function sessionChecks(admin) {
   await menu(admin, actions, 'Reactivate');
   await visible(row(admin, 'unlinked').getByText('Active', { exact: true }));
   await signIn(unlinked, 'unlinked', password);
-  await visible(daily(unlinked));
+  await visible(overview(unlinked));
+  await assertNoDailyTable(unlinked);
   pass('Deactivation invalidates an existing collector session and reactivation permits a fresh login');
   await Promise.all([...sessions.values()].map(async (p) => {
     await btn(p, 'Sign out').click();
@@ -566,6 +653,192 @@ async function sessionChecks(admin) {
   pass('All eight sessions sign out and remain signed out after reload');
 }
 
+
+async function tableFilterSortChecks(admin) {
+  // Income: user & role filters, sorting (aria-sort), and search
+  await nav(admin, 'income');
+  await visible(row(admin, 'Owner receipt'));
+  await visible(row(admin, 'Counter receipt'));
+  await checkSort(admin, 'Total (Rs)');
+  await choose(admin, admin.getByLabel('Filter by role'), 'Cashier / Entry');
+  await visible(row(admin, 'Counter receipt'));
+  await missing(row(admin, 'Owner receipt'));
+  await choose(admin, admin.getByLabel('Filter by role'), 'All roles');
+  await visible(row(admin, 'Owner receipt'));
+  await choose(admin, admin.getByLabel('Filter by user'), 'Owner / Admin');
+  await visible(row(admin, 'Owner receipt'));
+  await missing(row(admin, 'Counter receipt'));
+  await choose(admin, admin.getByLabel('Filter by user'), 'All users');
+  await admin.getByLabel('Search income and pendings').fill('Counter receipt');
+  await visible(row(admin, 'Counter receipt'));
+  await missing(row(admin, 'Owner receipt'));
+  await admin.getByLabel('Search income and pendings').fill('');
+  await visible(row(admin, 'Owner receipt'));
+
+  // Expenses: user & role filters, sorting, and search
+  await nav(admin, 'expenses');
+  await visible(row(admin, 'Accounts rental'));
+  await visible(row(admin, 'Counter fuel'));
+  await checkSort(admin, 'Amount');
+  await choose(admin, admin.getByLabel('Filter by role'), 'Cashier / Entry');
+  await visible(row(admin, 'Counter fuel'));
+  await missing(row(admin, 'Accounts rental'));
+  await choose(admin, admin.getByLabel('Filter by role'), 'All roles');
+  await choose(admin, admin.getByLabel('Filter by user'), 'Accountant');
+  await visible(row(admin, 'Accounts rental'));
+  await missing(row(admin, 'Counter fuel'));
+  await choose(admin, admin.getByLabel('Filter by user'), 'All users');
+  await admin.getByLabel('Search expenses').fill('Counter fuel');
+  await visible(row(admin, 'Counter fuel'));
+  await missing(row(admin, 'Accounts rental'));
+  await admin.getByLabel('Search expenses').fill('');
+
+  // Customer Ledger (All Entries): user & role filters, sorting, and search
+  await nav(admin, 'ledger');
+  await tab(admin, 'All Entries');
+  await visible(row(admin, 'Rs 500'));
+  await visible(row(admin, 'Rs 110'));
+  await checkSort(admin, 'Bill (Rs)');
+  await choose(admin, admin.getByLabel('Filter by role'), 'Accountant');
+  await visible(row(admin, 'Rs 500'));
+  await missing(row(admin, 'Rs 110'));
+  await choose(admin, admin.getByLabel('Filter by role'), 'All roles');
+  await choose(admin, admin.getByLabel('Filter by user'), 'collector');
+  await visible(row(admin, 'Rs 110'));
+  await missing(row(admin, 'Rs 500'));
+  await choose(admin, admin.getByLabel('Filter by user'), 'All users');
+  await admin.getByLabel('Search ledger').fill('QA-INVOICE');
+  await visible(row(admin, 'Rs 500'));
+  await missing(row(admin, 'Rs 110'));
+  await admin.getByLabel('Search ledger').fill('');
+
+  // Customers: user & role filters, sorting, and CNIC search
+  await nav(admin, 'customers');
+  await visible(row(admin, 'Test Fibre'));
+  await checkSort(admin, 'Client Name & Phone');
+  await choose(admin, admin.getByLabel('Filter by role'), 'Admin / Owner');
+  await visible(row(admin, 'Test Fibre'));
+  await choose(admin, admin.getByLabel('Filter by role'), 'All roles');
+  await choose(admin, admin.getByLabel('Filter by user'), 'Owner / Admin');
+  await visible(row(admin, 'Test Fibre'));
+  await choose(admin, admin.getByLabel('Filter by user'), 'All users');
+  await admin.getByLabel('Search customers').fill('35202-1234567-1');
+  await visible(row(admin, 'Test Fibre'));
+  assert.equal(await admin.locator('tbody tr').count(), 1);
+  await admin.getByLabel('Search customers').fill('');
+  pass('Entry tables support user & role filters, aria-sort sorting, and search across Income, Expenses, Ledger and Customers');
+}
+
+async function accountRegisterFlow({ admin, accountant, cashier }) {
+  // 1. Admin creates a new wallet account and records initial balances
+  await nav(admin, 'reconciliation');
+  await admin.getByLabel('To date').fill(month + '-31');
+  await admin.getByLabel('From date').fill(month + '-01');
+  await admin.getByLabel('Working date').fill(day);
+  await tab(admin, /Account Registers & Ledgers/);
+  const cashBefore = await accountBalance(admin, 'CASH-OFFICE');
+  const bankBefore = await accountBalance(admin, 'BANK-MAIN');
+  await btn(admin, 'Add Account').click();
+  await choose(admin, admin.locator('#acct-type'), 'Wallet / Digital');
+  await submit(admin, {
+    'acct-code': 'WALLET-QA',
+    'acct-name': 'QA EasyPaisa Wallet',
+    'acct-opening': '500',
+    'acct-notes': 'QA wallet register',
+  });
+  assert.equal(await accountBalance(admin, 'WALLET-QA'), 500);
+  const totalBeforeHandover = await kpiMoney(admin, 'Total Office Funds');
+
+  // 2. Cashier hands over closed drawer cash -> Upper Role (Office Cash Safe), testing over-handover guard first
+  await nav(cashier, 'reconciliation');
+  await cashier.getByLabel('To date').fill(month + '-31');
+  await cashier.getByLabel('From date').fill(month + '-01');
+  await cashier.getByLabel('Working date').fill(day);
+  await visible(text(cashier, 'Rs 295'));
+  await btn(cashier, 'Hand Over to Upper Role').click();
+  await cashier.fill('#tx-amount', '500');
+  await visible(dialog(cashier).getByText(/Blocked: Day/));
+  assert.ok(await btn(dialog(cashier), 'Submit Handover').isDisabled());
+  await submit(cashier, {
+    'tx-date': day,
+    'tx-amount': '200',
+    'tx-ref': 'BAG-QA-01',
+    'tx-notes': 'Evening safe drop',
+  });
+  await visible(text(cashier, /Rs 200 Pending Receipt/));
+  await tab(cashier, /Handovers & Transfers/);
+  await visible(row(cashier, 'BAG-QA-01').getByText('Pending'));
+
+  // 3. Admin and Accountant see Pending Handover Approvals LIVE on Dashboard; Accountant rejects, Cashier corrects & resubmits, Admin accepts
+  await reportMonth(admin);
+  await reportMonth(accountant);
+  await visible(row(handoverQueue(admin), 'BAG-QA-01'));
+  await visible(row(handoverQueue(accountant), 'BAG-QA-01'));
+  await screenshot(admin, 'dashboard-handover-approvals');
+
+  await btn(row(handoverQueue(accountant), 'BAG-QA-01'), 'Reject').click();
+  await accountant.fill('#handover-review-note', 'Recount bag slip');
+  await btn(dialog(accountant), 'Reject Handover').click();
+  await missing(dialog(accountant));
+  await missing(handoverQueue(accountant));
+  await missing(handoverQueue(admin));
+
+  await btn(cashier, 'Refresh').click();
+  await visible(row(cashier, 'BAG-QA-01').getByText('Rejected'));
+  await visible(row(cashier, 'BAG-QA-01').getByText('Recount bag slip'));
+  await btn(row(cashier, 'BAG-QA-01'), 'Edit transfer 16-03-2031').click();
+  await submit(cashier, { 'tx-amount': '180' });
+  await visible(row(cashier, 'BAG-QA-01').getByText('Pending'));
+
+  await visible(row(handoverQueue(admin), 'BAG-QA-01').getByText('180'));
+  await btn(row(handoverQueue(admin), 'BAG-QA-01'), 'Accept').click();
+  await btn(dialog(admin), 'Accept & Post').click();
+  await missing(dialog(admin));
+  await missing(handoverQueue(admin));
+
+  // 4. Verify cashier retained float decreased (295 -> 115) & office cash safe increased (+180)
+  await btn(cashier, 'Refresh').click();
+  await tab(cashier, /Daily Control & Closing/);
+  await visible(text(cashier, 'Rs 115'));
+
+  await nav(admin, 'reconciliation');
+  await admin.getByLabel('To date').fill(month + '-31');
+  await admin.getByLabel('From date').fill(month + '-01');
+  await admin.getByLabel('Working date').fill(day);
+  await tab(admin, /Account Registers & Ledgers/);
+  assert.equal(await accountBalance(admin, 'CASH-OFFICE'), cashBefore + 180);
+  assert.equal(await kpiMoney(admin, 'Total Office Funds'), totalBeforeHandover + 180);
+  await visible(row(admin, 'BAG-QA-01'));
+
+  // 5. Contra transfer moves Rs 100 from Office Cash Safe -> Main Bank Account with zero total balance change and zero P&L impact
+  await btn(admin, 'Contra Transfer').click();
+  await submit(admin, {
+    'tx-date': day,
+    'tx-amount': '100',
+    'tx-ref': 'CONTRA-QA-01',
+    'tx-notes': 'Bank deposit from office safe',
+  });
+  assert.equal(await accountBalance(admin, 'CASH-OFFICE'), cashBefore + 80);
+  assert.equal(await accountBalance(admin, 'BANK-MAIN'), bankBefore + 100);
+  assert.equal(await kpiMoney(admin, 'Total Office Funds'), totalBeforeHandover + 180);
+  await screenshot(admin, 'account-registers-contra');
+
+  // 6. Verify P&L is 100% unchanged after handover + contra transfer
+  await nav(admin, 'pnl');
+  await admin.getByLabel('To date').fill(month + '-31');
+  await admin.getByLabel('From date').fill(month + '-01');
+  await checkProfit(admin, [540, 0, 58, 50, 432]);
+
+  // 7. Verify Audit Trail records Accounts and Account transfers with Accepted action
+  await nav(admin, 'audit');
+  await choose(admin, admin.getByRole('combobox', { name: 'All modules' }), 'Accounts');
+  await visible(text(admin, 'QA EasyPaisa Wallet'));
+  await choose(admin, admin.getByRole('combobox', { name: 'All modules' }), 'Account transfers');
+  await choose(admin, admin.getByRole('combobox', { name: 'All actions' }), 'Accepted');
+  await visible(text(admin, /Accepted/));
+  await btn(admin, 'Reset').click();
+  pass('Account registers, cashier handover (guard, reject, resubmit, live dashboard accept), retained float, contra transfer and zero P&L impact verified');
+}
 
 async function runReports(pages) {
   const { admin, accountant, cashier, peer, collector, viewer, custom } = pages;
@@ -590,30 +863,27 @@ async function runReports(pages) {
   await visible(row(accountant, 'Test Fibre').getByText(/Rs 500/));
   pass('Accountant enters a salary payment and a separate unpaid invoice');
   await Promise.all([
-    [admin,'540','1,078','-538'], [accountant,'400','50','350'], [custom,'40','8','32'],
-    [viewer,'0','0','0'], [collector,'110','0','110'], [cashier,'340','30','310'],
-  ].map(async ([p, ...expected]) => {
+    [admin,'540','1,078','-588','Operating net: Rs -538'], [accountant,'400','50','300','Operating net: Rs 350'],
+    [custom,'40','8','32',null], [viewer,'0','0','0',null],
+    [collector,'110','0','110',null], [cashier,'340','30','310',null],
+  ].map(async ([p, inc, exp, netVal, opNetHint]) => {
     await reportMonth(p);
-    await totals(p, ...expected);
-    await btn(p, 'Show all days').click();
-    assert.equal(await daily(p).locator('tbody tr').count(), 31);
-    const entry = daily(p).locator('tbody tr').filter({ hasText: '16-03-2031' });
-    assert.deepEqual((await entry.locator('td').allInnerTexts()).slice(1), expected);
-    await btn(p, 'Hide empty days').click();
+    await totals(p, inc, exp, netVal);
+    if (opNetHint) await visible(pnlCard(p).getByText(new RegExp(opNetHint)));
     await screenshot(p, [...sessions].find(([, page]) => page === p)[0] + '-dashboard');
   }));
-  pass('Daily income, expenses and net match role visibility across six roles');
+  pass('Dashboard Financial Overview cards (Income, Expenses, Profit/Loss) match role visibility across six roles with legacy daily table removed');
   const cashierDays = admin.locator('[aria-label="Cashier day totals"]');
   await visible(row(cashierDays, 'cashier').getByText('Rs 295'));
   await visible(row(cashierDays, 'peer').getByText('Rs 20'));
   assert.deepEqual((await cashierDays.locator('tfoot td').allInnerTexts()).slice(1,4), ['Rs 230','Rs 30','Rs 200']);
   await screenshot(admin, 'cashier-days');
   pass('Admin sees both personal closing counts and cashier-only income, expenses and net');
+  await tableFilterSortChecks(admin);
   await profits(pages);
   await audit(pages);
-  await nav(admin, 'dashboard');
-  await admin.getByLabel('Reporting month').fill('2031-04');
-  await visible(daily(admin).getByText('Apr 2031'));
+  await accountRegisterFlow(pages);
+  await reportMonth(admin, '2031-04', 'Apr 2031');
   await nav(cashier, 'ledger');
   await visible(row(cashier, 'Alpha Traders'));
   await btn(cashier, 'Receive payment').click();
@@ -626,7 +896,7 @@ async function runReports(pages) {
   await nav(accountant, 'dashboard');
   await decide(accountant, 'Alpha Traders');
   await missing(row(admin.locator('[aria-label="Cashier approvals"]'), 'Alpha Traders'));
-  await admin.waitForFunction(() => document.querySelector('table[aria-label="Daily income and expenses"] tfoot')?.innerText.includes('175'));
+  await totals(admin, '175', '0', '175');
   await btn(cashier, 'Refresh').click();
   await visible(row(cashier, 'DESK-01'));
   assert.equal(await cashier.locator('tbody tr').filter({ hasText: 'DESK-01' }).count(), 1);

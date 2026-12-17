@@ -17,10 +17,11 @@ const modules: Record<string, string> = {
   income: "Income", expenses: "Expenses", cashbook: "Cashbook", ledger: "Customer ledger",
   salaries: "Salaries", stock: "Stock", customers: "Customers", items: "Items", employees: "Employees",
   salary_liabilities: "Salary liabilities", daily_salary_accrual: "Salary accruals", daily_reconciliation: "Day closing",
+  accounts: "Accounts", register_transfers: "Account transfers",
   users: "Users", sessions: "Sign-ins", settings: "Settings", administration: "Administration",
 };
 const actions: Record<string, string> = {
-  approved: "Approved", rejected: "Rejected", created: "Created", updated: "Updated", voided: "Voided", restored: "Restored", assigned: "Assignment changed",
+  approved: "Approved", accepted: "Accepted", rejected: "Rejected", created: "Created", updated: "Updated", voided: "Voided", restored: "Restored", assigned: "Assignment changed",
   deactivated: "Deactivated", reactivated: "Reactivated", login: "Signed in", login_failed: "Sign-in failed", logout: "Signed out",
   seeded: "Imported", cleared: "Cleared",
 };

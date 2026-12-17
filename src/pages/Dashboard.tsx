@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/auth/AuthContext";
 import { CashierReviews, CashierTotals } from "@/components/CashierReviews";
+import { HandoverApprovals } from "@/components/HandoverApprovals";
 import { useLiveDashboard } from "@/lib/useLiveDashboard";
 import { currentMonth, formatDate, formatMonth, money, shiftMonth, todayISO } from "@/lib/format";
 import type { Dashboard as DashboardData } from "@/lib/types";
@@ -121,6 +122,7 @@ export function Dashboard() {
       ) : (
         <>
           <CashierReviews revision={data} onChange={retry} />
+          <HandoverApprovals revision={data} onChange={retry} />
           {data?.cashier_days && <CashierTotals days={data.cashier_days} />}
 
           {(canIncome || canExpenses) && (
