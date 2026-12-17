@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Banknote, Landmark, Pencil, Plus, Search, Tag, Trash2, TrendingDown,
+  Banknote, Landmark, Pencil, Plus, Tag, Trash2, TrendingDown,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/auth/AuthContext";
@@ -11,19 +11,21 @@ import { CashierReviews } from "@/components/CashierReviews";
 import { PageHeader } from "@/components/PageHeader";
 import { ResourceFormDialog } from "@/components/ResourceFormDialog";
 import { SortableHead } from "@/components/SortableHead";
-import { StatusBadge } from "@/components/StatusBadge";
+import { RoleBadge, StatusBadge } from "@/components/StatusBadge";
+import {
+  resolveRowRole, resolveRowUser, UserRoleFilterControls, useUserRoleFilter,
+} from "@/components/TableFilterBar";
 import { EmptyState, ErrorState, Forbidden, Loading } from "@/components/states";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { api, messageFor } from "@/lib/api";
 import { amount, formatDate, num } from "@/lib/format";
-import { canEditRecord } from "@/lib/roles";
+import { canEditRecord, roleLabel } from "@/lib/roles";
 import { useSort } from "@/lib/sort";
 import { cn } from "@/lib/utils";
 import type { Row } from "@/lib/types";
@@ -80,18 +82,24 @@ export function Expenses() {
     return Array.from(set);
   }, [meta?.expense_categories, rows]);
 
+  const userRole = useUserRoleFilter(rows);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return rows.filter((r) => {
+    return userRole.filtered.filter((r) => {
       if (mine && r.created_by !== user?.id) return false;
       if (categoryFilter !== "ALL" && String(r.category ?? "") !== categoryFilter) return false;
       if (methodFilter === "CASH" && r.payment_method !== "Cash") return false;
       if (methodFilter === "BANK" && r.payment_method === "Cash") return false;
       if (!q) return true;
-      return [r.description, r.category, r.voucher_ref, r.payment_method, r.approved_by, r.notes]
+      const role = resolveRowRole(r);
+      return [
+        r.description, r.category, r.voucher_ref, r.payment_method, r.approved_by,
+        r.created_by_name, r.created_by_username, role, role ? roleLabel(role) : "", r.notes,
+      ]
         .some((v) => String(v ?? "").toLowerCase().includes(q));
     });
-  }, [rows, mine, user?.id, search, categoryFilter, methodFilter]);
+  }, [userRole.filtered, mine, user?.id, search, categoryFilter, methodFilter]);
 
   const stats = useMemo(() => {
     const active = filtered.filter((r) => !r.voided);
@@ -127,7 +135,11 @@ export function Expenses() {
     category: (r) => r.category,
     payment_method: (r) => r.payment_method,
     voucher_ref: (r) => r.voucher_ref,
-    approved_by: (r) => r.approved_by,
+    approved_by: (r) => {
+      const u = resolveRowUser(r);
+      const role = resolveRowRole(r);
+      return role ? `${u} ${roleLabel(role)}` : u;
+    },
     amount: (r) => num(r.amount),
   });
 
@@ -190,30 +202,49 @@ export function Expenses() {
         />
       </div>
 
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <DateRangeFilter
-          from={from}
-          to={to}
-          onChange={(nextFrom, nextTo) => {
-            setFrom(nextFrom);
-            setTo(nextTo);
-          }}
-        />
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <DateRangeFilter
+            from={from}
+            to={to}
+            onChange={(nextFrom, nextTo) => {
+              setFrom(nextFrom);
+              setTo(nextTo);
+            }}
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" variant={mine ? "secondary" : "outline"} aria-pressed={mine} onClick={() => setMine(!mine)}>My entries</Button>
+            {canVoid ? (
+              <label className="flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs text-muted-foreground select-none hover:bg-muted/40">
+                <input
+                  type="checkbox"
+                  className="accent-primary"
+                  checked={showVoided}
+                  onChange={(e) => setShowVoided(e.target.checked)}
+                />
+                Show voided
+              </label>
+            ) : null}
+          </div>
+        </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-[200px] flex-1 sm:flex-initial">
-            <Search className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-muted-foreground" />
-            <Input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search description, voucher…"
-              className="h-8 pl-8 text-sm sm:w-56"
-            />
-          </div>
+          <UserRoleFilterControls
+            search={search}
+            onSearchChange={setSearch}
+            searchPlaceholder="Search description, voucher, user, role…"
+            searchLabel="Search expenses"
+            userFilter={userRole.userFilter}
+            onUserFilterChange={userRole.setUserFilter}
+            users={userRole.users}
+            roleFilter={userRole.roleFilter}
+            onRoleFilterChange={userRole.setRoleFilter}
+            roles={userRole.roles}
+            className="flex-1"
+          />
 
-          <Button size="sm" variant={mine ? "secondary" : "outline"} aria-pressed={mine} onClick={() => setMine(!mine)}>My entries</Button>
           <Select value={categoryFilter} onValueChange={setCategoryFilter}>
-            <SelectTrigger size="sm" className="w-[155px]">
+            <SelectTrigger size="sm" aria-label="Filter by category" className="h-8 min-w-[130px] max-w-full flex-1 sm:w-[155px] sm:flex-none">
               <SelectValue placeholder="Category" />
             </SelectTrigger>
             <SelectContent>
@@ -225,7 +256,7 @@ export function Expenses() {
           </Select>
 
           <Select value={methodFilter} onValueChange={setMethodFilter}>
-            <SelectTrigger size="sm" className="w-[140px]">
+            <SelectTrigger size="sm" aria-label="Filter by payment method" className="h-8 min-w-[125px] max-w-full flex-1 sm:w-[140px] sm:flex-none">
               <SelectValue placeholder="Method" />
             </SelectTrigger>
             <SelectContent>
@@ -234,18 +265,6 @@ export function Expenses() {
               <SelectItem value="BANK">Account / Bank</SelectItem>
             </SelectContent>
           </Select>
-
-          {canVoid ? (
-            <label className="flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs text-muted-foreground select-none hover:bg-muted/40">
-              <input
-                type="checkbox"
-                className="accent-primary"
-                checked={showVoided}
-                onChange={(e) => setShowVoided(e.target.checked)}
-              />
-              Show voided
-            </label>
-          ) : null}
         </div>
       </div>
 
@@ -269,7 +288,8 @@ export function Expenses() {
         </Card>
       ) : (
         <Card className="gap-0 overflow-hidden py-0 shadow-xs">
-          <Table>
+          <div role="region" tabIndex={0} aria-label="Expenses" className="overflow-x-auto">
+            <Table>
             <TableHeader className="bg-muted/40">
               <TableRow className="hover:bg-transparent">
                 <SortableHead label="Date" sortKey="date" sort={sort} onSort={onSort} />
@@ -320,8 +340,17 @@ export function Expenses() {
                   <TableCell className="hidden text-xs text-muted-foreground md:table-cell">
                     {row.voucher_ref ? String(row.voucher_ref) : "—"}
                   </TableCell>
-                  <TableCell className="hidden text-xs text-muted-foreground lg:table-cell">
-                    {row.approved_by ? String(row.approved_by) : "—"}
+                  <TableCell className="hidden lg:table-cell">
+                    {(() => {
+                      const enteredBy = resolveRowUser(row);
+                      const enteredRole = resolveRowRole(row);
+                      return (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs text-muted-foreground">{enteredBy || "—"}</span>
+                          {enteredRole ? <RoleBadge role={enteredRole} label={roleLabel(enteredRole)} /> : null}
+                        </div>
+                      );
+                    })()}
                   </TableCell>
                   <TableCell className="text-right font-semibold tabular-nums">
                     {amount(row.amount)}
@@ -374,6 +403,7 @@ export function Expenses() {
               </TableRow>
             </TableFooter>
           </Table>
+          </div>
         </Card>
       )}
 

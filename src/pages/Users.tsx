@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
-  Check, Loader2, MoreHorizontal, Pencil, Plus, RefreshCw, Shield,
+  Check, Loader2, MoreHorizontal, Pencil, Plus, RefreshCw, Search, Shield,
   Trash2, TriangleAlert, UserCheck, Users as UsersIcon, UserX,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -70,6 +70,9 @@ export function Users() {
   const [target, setTarget] = useState<PublicUser | null>(null);
   const [deactivateTarget, setDeactivateTarget] = useState<PublicUser | null>(null);
   const [clearOpen, setClearOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const [roleFilter, setRoleFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all");
 
   const load = useCallback(async () => {
     if (!allowed) return;
@@ -98,7 +101,20 @@ export function Users() {
     [employees],
   );
 
-  const { sort, onSort, rows: sortedUsers } = useSort(users, {
+  const filteredUsers = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return users.filter((u) => {
+      if (roleFilter !== "all" && u.role !== roleFilter) return false;
+      if (statusFilter === "active" && !u.is_active) return false;
+      if (statusFilter === "inactive" && u.is_active) return false;
+      if (!q) return true;
+      const empName = u.employee_id ? (employeeNameById.get(u.employee_id) ?? "") : "";
+      return [u.username, u.display_name, u.role, roleLabel(u.role), empName]
+        .some((v) => String(v ?? "").toLowerCase().includes(q));
+    });
+  }, [users, search, roleFilter, statusFilter, employeeNameById]);
+
+  const { sort, onSort, rows: sortedUsers } = useSort(filteredUsers, {
     username: (u) => u.display_name || u.username,
     role: (u) => roleLabel(u.role),
     access: (u) => summarizePermissions(u.permissions, u.edit_own_only),
@@ -149,15 +165,51 @@ export function Users() {
         }
       />
 
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative min-w-0 flex-1 basis-52 sm:max-w-xs">
+          <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search username, name, role, employee…"
+            aria-label="Search users"
+            className="h-8 w-full pl-8 text-sm"
+          />
+        </div>
+        <Select value={roleFilter} onValueChange={setRoleFilter}>
+          <SelectTrigger size="sm" aria-label="Filter by role" className="h-8 min-w-[130px] max-w-full flex-1 sm:w-44 sm:flex-none">
+            <SelectValue placeholder="All roles" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All roles</SelectItem>
+            {roles.map((r) => (
+              <SelectItem key={r} value={r}>{roleLabel(r)}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Select value={statusFilter} onValueChange={setStatusFilter}>
+          <SelectTrigger size="sm" aria-label="Filter by status" className="h-8 min-w-[120px] max-w-full flex-1 sm:w-36 sm:flex-none">
+            <SelectValue placeholder="All statuses" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All</SelectItem>
+            <SelectItem value="active">Active</SelectItem>
+            <SelectItem value="inactive">Inactive</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+
       <Card className="gap-0 overflow-hidden py-0 shadow-xs">
         {loading ? (
           <Loading />
         ) : error ? (
           <ErrorState message={error} onRetry={() => void load()} />
-        ) : users.length === 0 ? (
-          <p className="py-12 text-center text-sm text-muted-foreground">No users yet.</p>
+        ) : sortedUsers.length === 0 ? (
+          <p className="py-12 text-center text-sm text-muted-foreground">
+            {users.length === 0 ? "No users yet." : "No matching users."}
+          </p>
         ) : (
-          <div className="overflow-x-auto">
+          <div role="region" tabIndex={0} aria-label="Users table" className="overflow-x-auto">
             <Table>
               <TableHeader className="bg-muted/40">
                 <TableRow className="hover:bg-transparent">
@@ -166,7 +218,7 @@ export function Users() {
                   <SortableHead label="Effective Permissions" sortKey="access" sort={sort} onSort={onSort} className="hidden md:table-cell" />
                   <SortableHead label="Status" sortKey="status" sort={sort} onSort={onSort} />
                   <SortableHead label="Created" sortKey="created_at" sort={sort} onSort={onSort} className="hidden lg:table-cell" />
-                  {canEdit || canDelete ? <TableHead className="w-px"><span className="sr-only">Actions</span></TableHead> : null}
+                  {canEdit || canDelete ? <TableHead scope="col" className="w-px"><span className="sr-only">Actions</span></TableHead> : null}
                 </TableRow>
               </TableHeader>
               <TableBody>

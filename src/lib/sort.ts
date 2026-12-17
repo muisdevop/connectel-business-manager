@@ -8,6 +8,7 @@ export interface SortState {
 }
 
 const NUMERIC_RE = /^-?\d+(?:\.\d+)?$/;
+export const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
 function isEmpty(v: unknown): boolean {
   return v === null || v === undefined || v === "";
@@ -30,7 +31,7 @@ function comparePrimitive(a: unknown, b: unknown): number {
     return Number(a) - Number(b);
   }
 
-  return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: "base" });
+  return collator.compare(String(a), String(b));
 }
 
 export function toggleSort(prev: SortState | null, key: string, defaultDir: SortDir = "asc"): SortState | null {

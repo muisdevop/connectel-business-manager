@@ -1,13 +1,13 @@
 import { useState } from "react";
 import {
-  ArrowDownRight, ArrowUpRight, Banknote, ChevronLeft, ChevronRight, Coins,
-  Contact, Cpu, Network, Receipt, Router, TrendingUp, Users, Wallet,
+  ArrowDownRight, ArrowUpRight, ChevronLeft, ChevronRight,
+  Contact, Cpu, Network, Receipt, Router, Scale, TrendingDown, TrendingUp, Users, Wallet,
 } from "lucide-react";
 import { useAuth } from "@/auth/AuthContext";
 import { CashierReviews, CashierTotals } from "@/components/CashierReviews";
-import { DailyReport } from "@/components/DailyReport";
 import { useLiveDashboard } from "@/lib/useLiveDashboard";
 import { currentMonth, formatDate, formatMonth, money, shiftMonth, todayISO } from "@/lib/format";
+import type { Dashboard as DashboardData } from "@/lib/types";
 import { PageHeader } from "@/components/PageHeader";
 import { KpiCard } from "@/components/KpiCard";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -16,7 +16,18 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Link } from "@/lib/router";
+import { cn } from "@/lib/utils";
+
+type DashboardSummary = DashboardData & {
+  today_income?: number;
+  today_expenses?: number;
+  cash_expenses_mtd?: number;
+  bank_expenses_mtd?: number;
+  cash_pnl?: number;
+  operating_net?: number;
+};
 
 function dueBadge(dueDate: string | null) {
   if (!dueDate) return null;
@@ -31,18 +42,33 @@ export function Dashboard() {
   const allowed = can("dashboard", "view");
   const [month, setMonth] = useState(currentMonth());
   const { data, loading, error, retry } = useLiveDashboard(month, allowed);
-  const detailed = data && !data.limited;
+  const summary = data as DashboardSummary | null;
+  const detailed = Boolean(summary && !summary.limited);
 
   if (!allowed) return <Forbidden section="Dashboard" />;
 
-  const migrationImpact = data?.migration_impact ?? 0;
+  const canIncome = can("income", "view");
+  const canExpenses = can("expenses", "view");
+  const canSalaries = can("salaries", "view");
+  const canPnl = can("pnl", "view");
+
+  const today = todayISO();
+  const todayDaily = summary?.daily?.find((d) => d.date === today);
+  const todayIncome = summary?.today_income ?? todayDaily?.income ?? 0;
+  const todayExpenses = summary?.today_expenses ?? todayDaily?.expenses ?? 0;
+  const operatingNet = summary?.operating_net ?? ((summary?.received_mtd ?? 0) - (summary?.operating_expenses ?? 0));
+  const fullPnlMode = !summary?.limited && canPnl;
+  const pnlValue = fullPnlMode ? (summary?.cash_pnl ?? operatingNet ?? 0) : operatingNet;
+  const pnlPositive = pnlValue >= 0;
+
+  const migrationImpact = summary?.migration_impact ?? 0;
   const migrationTone = migrationImpact >= 0 ? "positive" : "negative";
-  const pendingsByDue = data?.pendings_by_due ?? [];
-  const migrations = data?.migrations ?? [];
-  const customSales = data?.custom_sales ?? [];
-  const collectors = data?.received_by_collector ?? [];
-  const counts = data?.customer_counts;
-  const ports = data?.port_summary;
+  const pendingsByDue = summary?.pendings_by_due ?? [];
+  const migrations = summary?.migrations ?? [];
+  const customSales = summary?.custom_sales ?? [];
+  const collectors = summary?.received_by_collector ?? [];
+  const counts = summary?.customer_counts;
+  const ports = summary?.port_summary;
   const portTotals = ports?.port_totals;
   const servicePortStats = ports?.service_port_stats ?? [];
   const oltTypeStats = (ports?.olt_type_stats ?? []).filter(
@@ -58,8 +84,8 @@ export function Dashboard() {
     .map((g) => `${g.olt_type}: ${g.active_count}`)
     .join(" · ");
 
-  const cashAmt = data?.cash_received_mtd ?? 0;
-  const bankAmt = data?.bank_received_mtd ?? 0;
+  const cashAmt = summary?.cash_received_mtd ?? 0;
+  const bankAmt = summary?.bank_received_mtd ?? 0;
   const receivedTotal = cashAmt + bankAmt;
   const cashPct = receivedTotal > 0 ? Math.round((cashAmt / receivedTotal) * 100) : 0;
 
@@ -96,31 +122,182 @@ export function Dashboard() {
         <>
           <CashierReviews revision={data} onChange={retry} />
           {data?.cashier_days && <CashierTotals days={data.cashier_days} />}
-          {data?.daily && <DailyReport days={data.daily} month={month} />}
-          <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
-            <KpiCard
-              label="Total Received (MTD)"
-              value={money(data?.received_mtd)}
-              icon={Wallet}
-              tone="positive"
-              loading={loading}
-              hint={`Service ${money(data?.service_income)} · Install/Other ${money(data?.other_income)}`}
-            />
+
+          {(canIncome || canExpenses) && (
+            <section aria-label="Financial overview" className="space-y-3">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-semibold tracking-tight">Financial Overview</h2>
+                  <p className="text-xs text-muted-foreground">
+                    Month-to-date income, operating expenses, and net position for {formatMonth(month)}.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
+                {canIncome && (
+                  <Card
+                    aria-label="Income summary"
+                    className="gap-3 border-t-2 border-t-emerald-500/75 py-4 shadow-xs transition-colors hover:border-border"
+                  >
+                    <div className="flex items-center justify-between gap-2 px-4">
+                      <h3 className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                        Income (MTD)
+                      </h3>
+                      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-emerald-500/12 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400">
+                        <Wallet className="size-4" aria-hidden="true" />
+                      </span>
+                    </div>
+                    <div className="space-y-2 px-4">
+                      {loading ? (
+                        <Skeleton className="h-8 w-32" />
+                      ) : (
+                        <p className="text-2xl font-semibold tracking-tight tabular-nums text-emerald-600 dark:text-emerald-400">
+                          {money(summary?.received_mtd)}
+                        </p>
+                      )}
+                      <div className="space-y-1 border-t border-border/60 pt-2 text-xs text-muted-foreground">
+                        <p className="font-medium tabular-nums text-foreground">
+                          {`Today: ${money(todayIncome)}`}
+                        </p>
+                        <p className="tabular-nums">
+                          {`Service ${money(summary?.service_income)} · Other ${money(summary?.other_income)}`}
+                        </p>
+                        <p className="tabular-nums">
+                          {`Cash ${money(summary?.cash_received_mtd)} · Bank ${money(summary?.bank_received_mtd)}`}
+                        </p>
+                      </div>
+                      <div className="pt-0.5">
+                        <Link to="/income" className="text-xs font-medium text-primary underline-offset-4 hover:underline">
+                          View Income →
+                        </Link>
+                      </div>
+                    </div>
+                  </Card>
+                )}
+
+                {canExpenses && (
+                  <Card
+                    aria-label="Expenses summary"
+                    className="gap-3 border-t-2 border-t-rose-500/75 py-4 shadow-xs transition-colors hover:border-border"
+                  >
+                    <div className="flex items-center justify-between gap-2 px-4">
+                      <h3 className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                        Expenses (MTD)
+                      </h3>
+                      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-rose-500/12 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400">
+                        <TrendingDown className="size-4" aria-hidden="true" />
+                      </span>
+                    </div>
+                    <div className="space-y-2 px-4">
+                      {loading ? (
+                        <Skeleton className="h-8 w-32" />
+                      ) : (
+                        <p className="text-2xl font-semibold tracking-tight tabular-nums text-rose-600 dark:text-rose-400">
+                          {money(summary?.operating_expenses ?? 0)}
+                        </p>
+                      )}
+                      <div className="space-y-1 border-t border-border/60 pt-2 text-xs text-muted-foreground">
+                        <p className="font-medium tabular-nums text-foreground">
+                          {`Today: ${money(todayExpenses)}`}
+                        </p>
+                        <p className="tabular-nums">
+                          {`Cash ${money(summary?.cash_expenses_mtd ?? 0)} · Bank ${money(summary?.bank_expenses_mtd ?? 0)}`}
+                        </p>
+                        {!summary?.limited && canSalaries ? (
+                          <p className="tabular-nums">
+                            {`Salaries paid: ${money(summary?.salaries_paid ?? 0)}`}
+                          </p>
+                        ) : null}
+                      </div>
+                      <div className="pt-0.5">
+                        <Link to="/expenses" className="text-xs font-medium text-primary underline-offset-4 hover:underline">
+                          View Expenses →
+                        </Link>
+                      </div>
+                    </div>
+                  </Card>
+                )}
+
+                {canIncome && canExpenses && (
+                  <Card
+                    aria-label="Profit and loss summary"
+                    className={cn(
+                      "gap-3 border-t-2 py-4 shadow-xs transition-colors hover:border-border",
+                      pnlPositive ? "border-t-emerald-500/75" : "border-t-rose-500/75",
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-2 px-4">
+                      <h3 className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                        {fullPnlMode
+                          ? (pnlPositive ? "Net Profit (Cash)" : "Net Loss (Cash)")
+                          : "Net Operating (Income − Expenses)"}
+                      </h3>
+                      <span
+                        className={cn(
+                          "flex size-8 shrink-0 items-center justify-center rounded-lg",
+                          pnlPositive
+                            ? "bg-emerald-500/12 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400"
+                            : "bg-rose-500/12 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400",
+                        )}
+                      >
+                        <Scale className="size-4" aria-hidden="true" />
+                      </span>
+                    </div>
+                    <div className="space-y-2 px-4">
+                      {loading ? (
+                        <Skeleton className="h-8 w-32" />
+                      ) : (
+                        <p
+                          className={cn(
+                            "text-2xl font-semibold tracking-tight tabular-nums",
+                            pnlPositive
+                              ? "text-emerald-600 dark:text-emerald-400"
+                              : "text-rose-600 dark:text-rose-400",
+                          )}
+                        >
+                          {money(pnlValue)}
+                        </p>
+                      )}
+                      <div className="space-y-1 border-t border-border/60 pt-2 text-xs text-muted-foreground">
+                        {fullPnlMode ? (
+                          <p className="leading-relaxed tabular-nums">
+                            {`Operating net: ${money(operatingNet)} · Salaries: ${money(summary?.salaries_paid)} · Invoice P&L: ${money(summary?.monthly_pnl)}`}
+                          </p>
+                        ) : (
+                          <p>Receipts less operating expenses (MTD)</p>
+                        )}
+                      </div>
+                      {fullPnlMode ? (
+                        <div className="pt-0.5">
+                          <Link to="/pnl" className="text-xs font-medium text-primary underline-offset-4 hover:underline">
+                            Open Profit &amp; Loss →
+                          </Link>
+                        </div>
+                      ) : null}
+                    </div>
+                  </Card>
+                )}
+              </div>
+            </section>
+          )}
+
+          <div className={cn("grid grid-cols-2 gap-3.5", detailed ? "lg:grid-cols-5" : "lg:grid-cols-3")}>
             <KpiCard
               label="Total Pending (Payable)"
-              value={money(data?.pending_total)}
+              value={money(summary?.pending_total)}
               icon={Receipt}
-              tone={(data?.pending_total ?? 0) > 0 ? "warning" : "positive"}
+              tone={(summary?.pending_total ?? 0) > 0 ? "warning" : "positive"}
               loading={loading}
               hint={`${counts?.pending_customers ?? 0} customer(s) with balance`}
             />
             <KpiCard
               label="Billed (Ledger MTD)"
-              value={money(data?.billed_mtd)}
+              value={money(summary?.billed_mtd)}
               icon={TrendingUp}
               tone="info"
               loading={loading}
-              hint={`Ledger collected: ${money(data?.collected_mtd)}`}
+              hint={`Ledger collected: ${money(summary?.collected_mtd)}`}
             />
             <KpiCard
               label="Active Customers"
@@ -129,22 +306,6 @@ export function Dashboard() {
               loading={loading}
               hint={`Existing ${counts?.existing ?? 0} · New ${counts?.new ?? 0} · Shifted ${counts?.shifted ?? 0}${(counts?.inactive ?? 0) > 0 ? ` · ${counts?.inactive} inactive` : ""}`}
             />
-            <KpiCard
-              label="Cash Received (MTD)"
-              value={money(cashAmt)}
-              icon={Banknote}
-              tone="positive"
-              loading={loading}
-              hint={receivedTotal > 0 ? `${cashPct}% of collections` : "Cash collections"}
-            />
-            <KpiCard
-              label="Account / Bank (MTD)"
-              value={money(bankAmt)}
-              icon={Coins}
-              tone="info"
-              loading={loading}
-              hint={receivedTotal > 0 ? `${100 - cashPct}% via account / bank` : "Bank / account transfers"}
-            />
             {detailed && <>
             <KpiCard
               label="Migration Impact"
@@ -152,11 +313,11 @@ export function Dashboard() {
               icon={migrationImpact >= 0 ? ArrowUpRight : ArrowDownRight}
               tone={migrationTone}
               loading={loading}
-              hint={`${data?.migration_upgrade_count ?? 0} up (+${money(data?.migration_upgrade_impact)}) · ${data?.migration_downgrade_count ?? 0} down (${money(data?.migration_downgrade_impact)})`}
+              hint={`${summary?.migration_upgrade_count ?? 0} up (+${money(summary?.migration_upgrade_impact)}) · ${summary?.migration_downgrade_count ?? 0} down (${money(summary?.migration_downgrade_impact)})`}
             />
             <KpiCard
               label="Dedicated / Random Uplift"
-              value={`+${money(data?.custom_sale_uplift)}`}
+              value={`+${money(summary?.custom_sale_uplift)}`}
               icon={TrendingUp}
               tone="positive"
               loading={loading}

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Banknote, HandCoins, Landmark, Pencil, Plus, Search, Trash2, Users,
+  Banknote, HandCoins, Landmark, Pencil, Plus, Trash2, Users,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/auth/AuthContext";
@@ -10,19 +10,21 @@ import { KpiCard } from "@/components/KpiCard";
 import { PageHeader } from "@/components/PageHeader";
 import { ResourceFormDialog } from "@/components/ResourceFormDialog";
 import { SortableHead } from "@/components/SortableHead";
-import { StatusBadge } from "@/components/StatusBadge";
+import { RoleBadge, StatusBadge } from "@/components/StatusBadge";
+import {
+  resolveRowRole, resolveRowUser, UserRoleFilterControls, useUserRoleFilter,
+} from "@/components/TableFilterBar";
 import { EmptyState, ErrorState, Forbidden, Loading } from "@/components/states";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { api, messageFor } from "@/lib/api";
 import { amount, formatDate, num } from "@/lib/format";
-import { canEditRecord } from "@/lib/roles";
+import { canEditRecord, roleLabel } from "@/lib/roles";
 import { useSort } from "@/lib/sort";
 import { cn } from "@/lib/utils";
 import type { Row } from "@/lib/types";
@@ -78,17 +80,23 @@ export function Salaries() {
     return Array.from(set);
   }, [meta?.salary_kinds, rows]);
 
+  const userRole = useUserRoleFilter(rows);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return rows.filter((r) => {
+    return userRole.filtered.filter((r) => {
       if (kindFilter !== "ALL" && String(r.kind ?? "") !== kindFilter) return false;
       if (methodFilter === "CASH" && r.payment_method !== "Cash") return false;
       if (methodFilter === "BANK" && r.payment_method === "Cash") return false;
       if (!q) return true;
-      return [r.employee_name, r.kind, r.period, r.payment_method, r.paid_by, r.notes]
+      const role = resolveRowRole(r);
+      return [
+        r.employee_name, r.kind, r.period, r.payment_method, r.paid_by,
+        r.created_by_name, r.created_by_username, role, role ? roleLabel(role) : "", r.notes,
+      ]
         .some((v) => String(v ?? "").toLowerCase().includes(q));
     });
-  }, [rows, search, kindFilter, methodFilter]);
+  }, [userRole.filtered, search, kindFilter, methodFilter]);
 
   const stats = useMemo(() => {
     const active = filtered.filter((r) => !r.voided);
@@ -116,7 +124,11 @@ export function Salaries() {
     kind: (r) => r.kind,
     period: (r) => r.period,
     payment_method: (r) => r.payment_method,
-    paid_by: (r) => r.paid_by,
+    paid_by: (r) => {
+      const u = resolveRowUser(r);
+      const role = resolveRowRole(r);
+      return role ? `${u} ${roleLabel(role)}` : u;
+    },
     amount_paid: (r) => num(r.amount_paid),
   });
 
@@ -178,50 +190,16 @@ export function Salaries() {
         />
       </div>
 
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <DateRangeFilter
-          from={from}
-          to={to}
-          onChange={(nextFrom, nextTo) => {
-            setFrom(nextFrom);
-            setTo(nextTo);
-          }}
-        />
-
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-[200px] flex-1 sm:flex-initial">
-            <Search className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-muted-foreground" />
-            <Input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search staff name, period…"
-              className="h-8 pl-8 text-sm sm:w-56"
-            />
-          </div>
-
-          <Select value={kindFilter} onValueChange={setKindFilter}>
-            <SelectTrigger size="sm" className="w-[155px]">
-              <SelectValue placeholder="Kind" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="ALL">All types</SelectItem>
-              {kinds.map((k) => (
-                <SelectItem key={k} value={k}>{k}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-
-          <Select value={methodFilter} onValueChange={setMethodFilter}>
-            <SelectTrigger size="sm" className="w-[140px]">
-              <SelectValue placeholder="Method" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="ALL">All methods</SelectItem>
-              <SelectItem value="CASH">Cash only</SelectItem>
-              <SelectItem value="BANK">Account / Bank</SelectItem>
-            </SelectContent>
-          </Select>
-
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <DateRangeFilter
+            from={from}
+            to={to}
+            onChange={(nextFrom, nextTo) => {
+              setFrom(nextFrom);
+              setTo(nextTo);
+            }}
+          />
           {canVoid ? (
             <label className="flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs text-muted-foreground select-none hover:bg-muted/40">
               <input
@@ -233,6 +211,45 @@ export function Salaries() {
               Show voided
             </label>
           ) : null}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <UserRoleFilterControls
+            search={search}
+            onSearchChange={setSearch}
+            searchPlaceholder="Search staff name, period, user, role…"
+            searchLabel="Search salary payments"
+            userFilter={userRole.userFilter}
+            onUserFilterChange={userRole.setUserFilter}
+            users={userRole.users}
+            roleFilter={userRole.roleFilter}
+            onRoleFilterChange={userRole.setRoleFilter}
+            roles={userRole.roles}
+            className="flex-1"
+          />
+
+          <Select value={kindFilter} onValueChange={setKindFilter}>
+            <SelectTrigger size="sm" aria-label="Filter by salary kind" className="h-8 min-w-[130px] max-w-full flex-1 sm:w-[155px] sm:flex-none">
+              <SelectValue placeholder="Kind" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="ALL">All types</SelectItem>
+              {kinds.map((k) => (
+                <SelectItem key={k} value={k}>{k}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+
+          <Select value={methodFilter} onValueChange={setMethodFilter}>
+            <SelectTrigger size="sm" aria-label="Filter by payment method" className="h-8 min-w-[125px] max-w-full flex-1 sm:w-[140px] sm:flex-none">
+              <SelectValue placeholder="Method" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="ALL">All methods</SelectItem>
+              <SelectItem value="CASH">Cash only</SelectItem>
+              <SelectItem value="BANK">Account / Bank</SelectItem>
+            </SelectContent>
+          </Select>
         </div>
       </div>
 
@@ -256,19 +273,20 @@ export function Salaries() {
         </Card>
       ) : (
         <Card className="gap-0 overflow-hidden py-0 shadow-xs">
-          <Table>
-            <TableHeader className="bg-muted/40">
-              <TableRow className="hover:bg-transparent">
-                <SortableHead label="Payment Date" sortKey="payment_date" sort={sort} onSort={onSort} />
-                <SortableHead label="Staff / Employee" sortKey="employee_name" sort={sort} onSort={onSort} />
-                <SortableHead label="Kind" sortKey="kind" sort={sort} onSort={onSort} />
-                <SortableHead label="Period" sortKey="period" sort={sort} onSort={onSort} />
-                <SortableHead label="Method" sortKey="payment_method" sort={sort} onSort={onSort} />
-                <SortableHead label="Paid By" sortKey="paid_by" sort={sort} onSort={onSort} className="hidden lg:table-cell" />
-                <SortableHead label="Amount Paid" sortKey="amount_paid" sort={sort} onSort={onSort} align="right" />
-                {(canEdit || canVoid) ? <TableHead className="w-px text-right"><span className="sr-only">Actions</span></TableHead> : null}
-              </TableRow>
-            </TableHeader>
+          <div role="region" tabIndex={0} aria-label="Salary payments" className="overflow-x-auto">
+            <Table>
+              <TableHeader className="bg-muted/40">
+                <TableRow className="hover:bg-transparent">
+                  <SortableHead label="Payment Date" sortKey="payment_date" sort={sort} onSort={onSort} />
+                  <SortableHead label="Staff / Employee" sortKey="employee_name" sort={sort} onSort={onSort} />
+                  <SortableHead label="Kind" sortKey="kind" sort={sort} onSort={onSort} />
+                  <SortableHead label="Period" sortKey="period" sort={sort} onSort={onSort} />
+                  <SortableHead label="Method" sortKey="payment_method" sort={sort} onSort={onSort} />
+                  <SortableHead label="Entered / Paid By" sortKey="paid_by" sort={sort} onSort={onSort} className="hidden lg:table-cell" />
+                  <SortableHead label="Amount Paid" sortKey="amount_paid" sort={sort} onSort={onSort} align="right" />
+                  {(canEdit || canVoid) ? <TableHead scope="col" className="w-px text-right"><span className="sr-only">Actions</span></TableHead> : null}
+                </TableRow>
+              </TableHeader>
             <TableBody>
               {sortedRows.map((row) => (
                 <TableRow key={row.id} className={cn(row.voided && "opacity-55")}>
@@ -301,8 +319,17 @@ export function Salaries() {
                       {String(row.payment_method ?? "Cash")}
                     </Badge>
                   </TableCell>
-                  <TableCell className="hidden text-xs text-muted-foreground lg:table-cell">
-                    {row.paid_by ? String(row.paid_by) : "—"}
+                  <TableCell className="hidden lg:table-cell">
+                    {(() => {
+                      const enteredBy = resolveRowUser(row);
+                      const enteredRole = resolveRowRole(row);
+                      return (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs text-muted-foreground">{enteredBy || "—"}</span>
+                          {enteredRole ? <RoleBadge role={enteredRole} label={roleLabel(enteredRole)} /> : null}
+                        </div>
+                      );
+                    })()}
                   </TableCell>
                   <TableCell className="text-right font-semibold tabular-nums">
                     {amount(row.amount_paid)}
@@ -355,6 +382,7 @@ export function Salaries() {
               </TableRow>
             </TableFooter>
           </Table>
+          </div>
         </Card>
       )}
 

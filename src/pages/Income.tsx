@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { useAuth } from "@/auth/AuthContext";
 import { api, messageFor } from "@/lib/api";
 import { formatDate, money, num, todayISO } from "@/lib/format";
-import { canEditRecord } from "@/lib/roles";
+import { canEditRecord, roleLabel } from "@/lib/roles";
 import { Link } from "@/lib/router";
 import { useSort } from "@/lib/sort";
 import type { OutstandingReport, OutstandingRow, PendingDueGroup, Row } from "@/lib/types";
@@ -20,7 +20,10 @@ import { ResourceFormDialog } from "@/components/ResourceFormDialog";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { QuickPaymentDialog, paymentMethodLabel } from "@/components/LedgerDialogs";
 import { SortableHead } from "@/components/SortableHead";
-import { StatusBadge } from "@/components/StatusBadge";
+import { RoleBadge, StatusBadge } from "@/components/StatusBadge";
+import {
+  resolveRowRole, resolveRowUser, UserRoleFilterControls, useUserRoleFilter,
+} from "@/components/TableFilterBar";
 import { EmptyState, ErrorState, Forbidden, Loading } from "@/components/states";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -97,20 +100,25 @@ export function Income() {
 
   useEffect(() => { void load(); }, [load]);
 
+  const userRole = useUserRoleFilter(rows);
+
   const visibleReceivings = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return rows.filter((r) => {
+    return userRole.filtered.filter((r) => {
       if (mine && r.created_by !== user?.id) return false;
       if (typeFilter !== ALL && r.income_type !== typeFilter) return false;
       if (distributorFilter !== ALL && r.distributor !== distributorFilter) return false;
       if (methodFilter !== ALL && String(r.payment_method ?? "") !== methodFilter) return false;
       if (!q) return true;
+      const role = resolveRowRole(r);
       const text = [
-        r.customer_name, r.income_type, r.distributor, r.payment_method, r.received_by, r.receipt_ref, r.notes,
+        r.customer_name, r.income_type, r.distributor, r.payment_method, r.received_by,
+        r.created_by_name, r.created_by_username, role, role ? roleLabel(role) : "",
+        r.receipt_ref, r.notes,
       ].map((v) => String(v ?? "")).join(" ").toLowerCase();
       return text.includes(q);
     });
-  }, [rows, mine, user?.id, methodFilter, typeFilter, distributorFilter, search]);
+  }, [userRole.filtered, mine, user?.id, methodFilter, typeFilter, distributorFilter, search]);
 
   const receivingStats = useMemo(() => {
     const active = visibleReceivings.filter((r) => !r.voided);
@@ -171,6 +179,11 @@ export function Income() {
     total: (r) => num(r.service_amount) + num(r.other_amount),
     payment_method: (r) => r.payment_method,
     received_by: (r) => r.received_by,
+    created_by_name: (r) => {
+      const u = resolveRowUser(r);
+      const role = resolveRowRole(r);
+      return role ? `${u} ${roleLabel(role)}` : u;
+    },
     source: (r) => (r.ledger_entry_id ? "Auto · Ledger" : "Manual"),
   });
 
@@ -290,16 +303,16 @@ export function Income() {
             <Search className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               value={search} onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search customer, receipt, collector…" className="pl-9" aria-label="Search income and pendings"
+              placeholder="Search customer, receipt, user, role…" className="pl-9" aria-label="Search income and pendings"
             />
           </div>
         </div>
 
         <TabsContent value="receivings" className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center gap-2">
               <Select value={typeFilter} onValueChange={setTypeFilter}>
-                <SelectTrigger aria-label="Filter income type" className="h-8 w-44"><SelectValue /></SelectTrigger>
+                <SelectTrigger aria-label="Filter income type" className="h-8 min-w-[130px] max-w-full flex-1 sm:w-44 sm:flex-none"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value={ALL}>All income types</SelectItem>
                   {Array.from(new Set(rows.map((r) => String(r.income_type || "")).filter(Boolean))).sort().map((v) =>
@@ -307,7 +320,7 @@ export function Income() {
                 </SelectContent>
               </Select>
               {!limited && <Select value={distributorFilter} onValueChange={setDistributorFilter}>
-                <SelectTrigger aria-label="Filter distributor" className="h-8 w-44"><SelectValue /></SelectTrigger>
+                <SelectTrigger aria-label="Filter distributor" className="h-8 min-w-[130px] max-w-full flex-1 sm:w-44 sm:flex-none"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value={ALL}>All distributors</SelectItem>
                   {Array.from(new Set(rows.map((r) => String(r.distributor || "")).filter(Boolean))).sort().map((v) =>
@@ -315,24 +328,34 @@ export function Income() {
                 </SelectContent>
               </Select>}
               <Select value={methodFilter} onValueChange={setMethodFilter}>
-                <SelectTrigger className="h-8 w-48"><SelectValue /></SelectTrigger>
+                <SelectTrigger aria-label="Filter payment method" className="h-8 min-w-[130px] max-w-full flex-1 sm:w-44 sm:flex-none"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value={ALL}>All Payment Methods</SelectItem>
                   {paymentMethods.map((m) => <SelectItem key={m} value={m}>{paymentMethodLabel(m)}</SelectItem>)}
                 </SelectContent>
               </Select>
+              <UserRoleFilterControls
+                userFilter={userRole.userFilter}
+                onUserFilterChange={userRole.setUserFilter}
+                users={userRole.users}
+                roleFilter={userRole.roleFilter}
+                onRoleFilterChange={userRole.setRoleFilter}
+                roles={userRole.roles}
+              />
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button size="sm" variant={mine ? "secondary" : "outline"} aria-pressed={mine} onClick={() => setMine(!mine)}>My entries</Button>
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <DateRangeFilter from={from} to={to} onChange={(f, t) => { setFrom(f); setTo(t); }} />
-              {canDelete ? (
-                <Button
-                  variant={includeVoided ? "secondary" : "outline"} size="sm" className="h-8"
-                  onClick={() => setIncludeVoided((v) => !v)} aria-pressed={includeVoided}
-                >
-                  <Eye /> {includeVoided ? "Hide voided" : "Show voided"}
-                </Button>
-              ) : null}
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" variant={mine ? "secondary" : "outline"} aria-pressed={mine} onClick={() => setMine(!mine)}>My entries</Button>
+                {canDelete ? (
+                  <Button
+                    variant={includeVoided ? "secondary" : "outline"} size="sm" className="h-8"
+                    onClick={() => setIncludeVoided((v) => !v)} aria-pressed={includeVoided}
+                  >
+                    <Eye /> {includeVoided ? "Hide voided" : "Show voided"}
+                  </Button>
+                ) : null}
+              </div>
             </div>
           </div>
 
@@ -348,7 +371,7 @@ export function Income() {
                 action={canLedgerCreate ? <Button size="sm" onClick={() => openReceivePayment()}><Wallet /> Record payment</Button> : undefined}
               />
             ) : (
-              <div className="overflow-x-auto">
+              <div role="region" tabIndex={0} aria-label="Income receivings" className="overflow-x-auto">
                 <Table>
                   <TableHeader className="bg-muted/40">
                     <TableRow className="hover:bg-transparent">
@@ -360,8 +383,9 @@ export function Income() {
                       <SortableHead label="Total (Rs)" sortKey="total" sort={receivingsSort.sort} onSort={receivingsSort.onSort} align="right" />
                       <SortableHead label="Method" sortKey="payment_method" sort={receivingsSort.sort} onSort={receivingsSort.onSort} className="hidden md:table-cell" />
                       <SortableHead label="Received By" sortKey="received_by" sort={receivingsSort.sort} onSort={receivingsSort.onSort} className="hidden md:table-cell" />
-                      <SortableHead label="Source" sortKey="source" sort={receivingsSort.sort} onSort={receivingsSort.onSort} className="hidden lg:table-cell" />
-                      <TableHead className="w-px"><span className="sr-only">Actions</span></TableHead>
+                      <SortableHead label="Entered By" sortKey="created_by_name" sort={receivingsSort.sort} onSort={receivingsSort.onSort} className="hidden lg:table-cell" />
+                      <SortableHead label="Source" sortKey="source" sort={receivingsSort.sort} onSort={receivingsSort.onSort} className="hidden xl:table-cell" />
+                      <TableHead scope="col" className="w-px"><span className="sr-only">Actions</span></TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -370,6 +394,8 @@ export function Income() {
                       const fromLedger = Boolean(r.ledger_entry_id);
                       const editable = !fromLedger && canEditRecord(user, r, canEdit);
                       const voidable = !fromLedger && canDelete && !r.voided;
+                      const enteredBy = resolveRowUser(r);
+                      const enteredRole = resolveRowRole(r);
 
                       return (
                         <TableRow key={r.id} className={cn(Boolean(r.voided) && "opacity-55")}>
@@ -393,6 +419,12 @@ export function Income() {
                           <TableCell className="hidden md:table-cell">{paymentMethodLabel(String(r.payment_method || "Cash"))}</TableCell>
                           <TableCell className="hidden md:table-cell text-muted-foreground">{String(r.received_by || "—")}</TableCell>
                           <TableCell className="hidden lg:table-cell">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-xs text-muted-foreground">{enteredBy || "—"}</span>
+                              {enteredRole ? <RoleBadge role={enteredRole} label={roleLabel(enteredRole)} /> : null}
+                            </div>
+                          </TableCell>
+                          <TableCell className="hidden xl:table-cell">
                             {fromLedger ? <StatusBadge value="Auto · Ledger" /> : <Badge variant="outline">Manual</Badge>}
                           </TableCell>
                           <TableCell className="text-right">
@@ -531,7 +563,7 @@ function IncomePendingGroupCard({
         </span>
       </CardHeader>
       <CardContent className="p-0">
-        <div className="overflow-x-auto">
+        <div role="region" tabIndex={0} aria-label={group.due_date ? `Pending dues for ${formatDate(group.due_date)}` : "Pending dues without billing date"} className="overflow-x-auto">
           <Table>
             <TableHeader className="bg-muted/40">
               <TableRow className="hover:bg-transparent">
