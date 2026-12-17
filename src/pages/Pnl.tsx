@@ -1,20 +1,23 @@
-import { useEffect, useState } from "react";
-import { Download, RefreshCw, Coins, Scale, TrendingDown, TrendingUp, Banknote } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Download, RefreshCw, Coins, Scale, Search, TrendingDown, TrendingUp, Banknote } from "lucide-react";
 import { Bar, BarChart, Cell, CartesianGrid, XAxis, YAxis } from "recharts";
 import { useAuth } from "@/auth/AuthContext";
 import { api, messageFor } from "@/lib/api";
 import { currentMonth, formatDate, formatMonth, money, monthEnd, monthStart } from "@/lib/format";
-import type { PnlReport } from "@/lib/types";
+import { useSort } from "@/lib/sort";
+import type { PnlReport, PnlRow } from "@/lib/types";
 import { PageHeader } from "@/components/PageHeader";
 import { KpiCard } from "@/components/KpiCard";
 import { DateRangeFilter } from "@/components/DateRangeFilter";
+import { SortableHead } from "@/components/SortableHead";
 import { ErrorState, Forbidden, Loading } from "@/components/states";
 import { ResourcePage } from "@/pages/ResourcePage";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Table, TableBody, TableCell, TableFooter, TableHeader, TableRow } from "@/components/ui/table";
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart";
 import { cn } from "@/lib/utils";
 
@@ -34,6 +37,7 @@ export function Pnl() {
   const [basis, setBasis] = useState<PnlReport["basis"]>("cash");
   const [tab, setTab] = useState("report");
   const [refresh, setRefresh] = useState(0);
+  const [periodSearch, setPeriodSearch] = useState("");
   const cash = basis === "cash";
   const firstLabel = cash ? "Service receipts" : "Invoiced";
   const salaryLabel = cash ? "Salary payments" : "Salary accruals";
@@ -51,10 +55,36 @@ export function Pnl() {
     return () => controller.abort();
   }, [allowed, invalid, from, to, group, basis, tab, refresh]);
 
+  const rows = useMemo(() => report?.rows ?? [], [report?.rows]);
+
+  const filteredRows = useMemo(() => {
+    const q = periodSearch.trim().toLowerCase();
+    if (!q) return rows;
+    return rows.filter((row) => {
+      const formatted = group === "day" ? formatDate(row.period) : group === "month" ? formatMonth(row.period) : row.period;
+      return `${row.period} ${formatted} ${row.billed} ${row.other} ${row.opex} ${row.salary} ${row.profit}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [rows, periodSearch, group]);
+
+  const pnlGetters = useMemo(
+    () => ({
+      period: (r: PnlRow) => r.period,
+      billed: (r: PnlRow) => r.billed,
+      other: (r: PnlRow) => r.other,
+      opex: (r: PnlRow) => r.opex,
+      salary: (r: PnlRow) => r.salary,
+      profit: (r: PnlRow) => r.profit,
+    }),
+    [],
+  );
+
+  const { sort, onSort, rows: sortedRows } = useSort(filteredRows, pnlGetters);
+
   if (!allowed) return <Forbidden section="Profit & Loss" />;
 
   const totals = report?.totals;
-  const rows = report?.rows ?? [];
   const reload = () => setRefresh((n) => n + 1);
   const exportCsv = () => {
     if (!report) return;
@@ -152,40 +182,63 @@ export function Pnl() {
               </Card>
 
               <Card className="gap-0 overflow-hidden py-0">
-                {loading ? <Loading /> : rows.length === 0 ? (
-                  <p className="py-12 text-center text-sm text-muted-foreground">No data in this range.</p>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/25 px-4 py-3">
+                  <div>
+                    <h2 className="text-sm font-semibold">Period breakdown</h2>
+                    <p className="text-xs text-muted-foreground">
+                      {sortedRows.length} {sortedRows.length === 1 ? "period" : "periods"}
+                      {periodSearch.trim() ? ` matching "${periodSearch.trim()}"` : ""}
+                    </p>
+                  </div>
+                  <div className="relative min-w-0 w-full sm:w-56">
+                    <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+                    <Input
+                      value={periodSearch}
+                      onChange={(e) => setPeriodSearch(e.target.value)}
+                      placeholder="Filter period or amount…"
+                      aria-label="Filter P&L periods"
+                      className="h-8 w-full pl-8 text-sm"
+                    />
+                  </div>
+                </div>
+                {loading ? <Loading /> : sortedRows.length === 0 ? (
+                  <p className="py-12 text-center text-sm text-muted-foreground">
+                    {rows.length === 0 ? "No data in this range." : "No periods match your filter."}
+                  </p>
                 ) : (
-                  <Table>
-                    <TableHeader>
-                      <TableRow className="hover:bg-transparent">
-                        <TableHead>Period</TableHead>
-                        <TableHead className="text-right">{firstLabel} (Rs)</TableHead>
-                        <TableHead className="text-right">Other (Rs)</TableHead>
-                        <TableHead className="text-right">Opex (Rs)</TableHead>
-                        <TableHead className="text-right">{salaryLabel} (Rs)</TableHead>
-                        <TableHead className="text-right">Profit (Rs)</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {rows.map((row) => (
-                        <TableRow key={row.period}>
-                          <TableCell className="font-medium">{group === "day" ? formatDate(row.period) : group === "month" ? formatMonth(row.period) : row.period}</TableCell>
-                          <TableCell className="text-right tabular-nums">{money(row.billed)}</TableCell>
-                          <TableCell className="text-right tabular-nums">{money(row.other)}</TableCell>
-                          <TableCell className="text-right tabular-nums">{money(row.opex)}</TableCell>
-                          <TableCell className="text-right tabular-nums">{money(row.salary)}</TableCell>
-                          <TableCell className={cn("text-right font-medium tabular-nums", row.profit < 0 && "text-destructive")}>{money(row.profit)}</TableCell>
+                  <div role="region" tabIndex={0} aria-label="Profit and loss breakdown" className="overflow-x-auto">
+                    <Table>
+                      <TableHeader className="bg-muted/40">
+                        <TableRow className="hover:bg-transparent">
+                          <SortableHead label="Period" sortKey="period" sort={sort} onSort={onSort} />
+                          <SortableHead label={`${firstLabel} (Rs)`} sortKey="billed" sort={sort} onSort={onSort} align="right" />
+                          <SortableHead label="Other (Rs)" sortKey="other" sort={sort} onSort={onSort} align="right" />
+                          <SortableHead label="Opex (Rs)" sortKey="opex" sort={sort} onSort={onSort} align="right" />
+                          <SortableHead label={`${salaryLabel} (Rs)`} sortKey="salary" sort={sort} onSort={onSort} align="right" />
+                          <SortableHead label="Profit (Rs)" sortKey="profit" sort={sort} onSort={onSort} align="right" />
                         </TableRow>
-                      ))}
-                    </TableBody>
-                    {totals && <TableFooter>
-                      <TableRow>
-                        <TableCell>Total</TableCell>
-                        {[totals.billed, totals.other, totals.opex, totals.salary, totals.profit].map((value, i) =>
-                          <TableCell key={i} className="text-right font-semibold tabular-nums">{money(value)}</TableCell>)}
-                      </TableRow>
-                    </TableFooter>}
-                  </Table>
+                      </TableHeader>
+                      <TableBody>
+                        {sortedRows.map((row) => (
+                          <TableRow key={row.period}>
+                            <TableCell className="font-medium whitespace-nowrap">{group === "day" ? formatDate(row.period) : group === "month" ? formatMonth(row.period) : row.period}</TableCell>
+                            <TableCell className="text-right tabular-nums">{money(row.billed)}</TableCell>
+                            <TableCell className="text-right tabular-nums">{money(row.other)}</TableCell>
+                            <TableCell className="text-right tabular-nums">{money(row.opex)}</TableCell>
+                            <TableCell className="text-right tabular-nums">{money(row.salary)}</TableCell>
+                            <TableCell className={cn("text-right font-medium tabular-nums", row.profit < 0 && "text-destructive")}>{money(row.profit)}</TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                      {totals && <TableFooter>
+                        <TableRow>
+                          <TableCell>Total</TableCell>
+                          {[totals.billed, totals.other, totals.opex, totals.salary, totals.profit].map((value, i) =>
+                            <TableCell key={i} className="text-right font-semibold tabular-nums">{money(value)}</TableCell>)}
+                        </TableRow>
+                      </TableFooter>}
+                    </Table>
+                  </div>
                 )}
               </Card>
             </>

@@ -1,20 +1,22 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Eye, MoreHorizontal, Pencil, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
+import { Eye, MoreHorizontal, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/auth/AuthContext";
 import { api, messageFor } from "@/lib/api";
 import { money } from "@/lib/format";
 import { RESOURCES, refLabel } from "@/lib/resources";
-import { canEditRecord } from "@/lib/roles";
+import { canEditRecord, roleLabel } from "@/lib/roles";
 import type { Row } from "@/lib/types";
 import { PageHeader } from "@/components/PageHeader";
 import { DataTable, type RefMaps } from "@/components/DataTable";
 import { DateRangeFilter } from "@/components/DateRangeFilter";
 import { ResourceFormDialog } from "@/components/ResourceFormDialog";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import {
+  resolveRowRole, resolveRowUser, UserRoleFilterControls, useUserRoleFilter,
+} from "@/components/TableFilterBar";
 import { EmptyState, ErrorState, Forbidden, Loading } from "@/components/states";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/card";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
@@ -77,7 +79,13 @@ export function ResourcePage({ resource }: { resource: string }) {
   }, [resource, from, to, includeVoided, canView, config]);
 
   useEffect(() => { void load(); }, [load]);
-  useEffect(() => { setSegment("all"); }, [resource]);
+  const userRole = useUserRoleFilter(rows);
+
+  useEffect(() => {
+    setSegment("all");
+    userRole.reset();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resource]);
 
   const segmentChoices = useMemo(() => {
     if (!config.segmentField || !config.segmentOptions) return [] as string[];
@@ -86,7 +94,7 @@ export function ResourcePage({ resource }: { resource: string }) {
   }, [config, meta]);
 
   const visible = useMemo(() => {
-    let filtered = rows;
+    let filtered = userRole.filtered;
     if (config.segmentField && segment !== "all") {
       filtered = filtered.filter((row) => String(row[config.segmentField!] ?? "") === segment);
     }
@@ -98,9 +106,11 @@ export function ResourcePage({ resource }: { resource: string }) {
         .filter((c) => c.type === "ref" && c.refResource)
         .map((c) => refMaps[c.refResource!]?.get(String(row[c.key])) ?? "")
         .join(" ");
-      return `${text} ${refs}`.toLowerCase().includes(q);
+      const actor = resolveRowUser(row);
+      const role = resolveRowRole(row);
+      return `${text} ${refs} ${actor} ${role} ${role ? roleLabel(role) : ""}`.toLowerCase().includes(q);
     });
-  }, [rows, search, config, refMaps, segment]);
+  }, [userRole.filtered, search, config, refMaps, segment]);
 
   const totals = useMemo(() => {
     const fields = SUMMARY[resource];
@@ -165,24 +175,32 @@ export function ResourcePage({ resource }: { resource: string }) {
         </div>
       ) : null}
 
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <div className="relative w-full lg:max-w-xs">
-          <Search className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            value={search} onChange={(e) => setSearch(e.target.value)} placeholder={`Search ${config.label.toLowerCase()}…`}
-            className="pl-9" aria-label={`Search ${config.label}`}
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <UserRoleFilterControls
+            search={search}
+            onSearchChange={setSearch}
+            searchPlaceholder={`Search ${config.label.toLowerCase()}…`}
+            searchLabel={`Search ${config.label}`}
+            userFilter={userRole.userFilter}
+            onUserFilterChange={userRole.setUserFilter}
+            users={userRole.users}
+            roleFilter={userRole.roleFilter}
+            onRoleFilterChange={userRole.setRoleFilter}
+            roles={userRole.roles}
+            className="flex-1"
           />
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {config.dateField ? <DateRangeFilter from={from} to={to} onChange={(f, t) => { setFrom(f); setTo(t); }} /> : null}
-          {canDelete ? (
-            <Button
-              variant={includeVoided ? "secondary" : "outline"} size="sm" className="h-8"
-              onClick={() => setIncludeVoided((v) => !v)} aria-pressed={includeVoided}
-            >
-              <Eye /> {includeVoided ? "Hide voided" : "Show voided"}
-            </Button>
-          ) : null}
+          <div className="flex flex-wrap items-center gap-2">
+            {config.dateField ? <DateRangeFilter from={from} to={to} onChange={(f, t) => { setFrom(f); setTo(t); }} /> : null}
+            {canDelete ? (
+              <Button
+                variant={includeVoided ? "secondary" : "outline"} size="sm" className="h-8"
+                onClick={() => setIncludeVoided((v) => !v)} aria-pressed={includeVoided}
+              >
+                <Eye /> {includeVoided ? "Hide voided" : "Show voided"}
+              </Button>
+            ) : null}
+          </div>
         </div>
       </div>
 
@@ -206,15 +224,17 @@ export function ResourcePage({ resource }: { resource: string }) {
           <ErrorState message={error} onRetry={() => void load()} />
         ) : visible.length === 0 ? (
           <EmptyState
-            title={search || from || to ? "No matching entries" : `No ${config.label.toLowerCase()} yet`}
-            description={search || from || to ? "Try adjusting your search or date range." : canCreate ? `Add the first ${config.singular} to get started.` : "Entries will appear here once added."}
-            action={canCreate && !search && !from && !to ? <Button size="sm" onClick={openCreate}><Plus /> Add {config.singular}</Button> : undefined}
+            title={search || from || to || userRole.hasActiveFilter ? "No matching entries" : `No ${config.label.toLowerCase()} yet`}
+            description={search || from || to || userRole.hasActiveFilter ? "Try adjusting your search, user/role filter, or date range." : canCreate ? `Add the first ${config.singular} to get started.` : "Entries will appear here once added."}
+            action={canCreate && !search && !from && !to && !userRole.hasActiveFilter ? <Button size="sm" onClick={openCreate}><Plus /> Add {config.singular}</Button> : undefined}
           />
         ) : (
           <DataTable
             columns={config.columns}
             rows={visible}
             refMaps={refMaps}
+            ariaLabel={config.label}
+            showUserRole
             actions={showActions ? (row) => {
               const editable = canEditRecord(user, row, canEdit);
               const voidable = canDelete && !row.voided;

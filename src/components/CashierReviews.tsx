@@ -1,24 +1,44 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { useAuth } from "@/auth/AuthContext";
 import { api, messageFor } from "@/lib/api";
 import { formatDate, money, num } from "@/lib/format";
+import { useSort } from "@/lib/sort";
 import type { CashierDay, Row, Submission } from "@/lib/types";
+import { SortableHead } from "@/components/SortableHead";
+import {
+  ALL_FILTER, UserRoleFilterControls, useUserRoleFilter,
+} from "@/components/TableFilterBar";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableFooter } from "@/components/ui/table";
 
 const titles = { income: "Income", expenses: "Expense", ledger: "Customer ledger" };
+
 function label(item: Submission) {
   const r = item.row;
   return String(r.description || r.customer_name || item.subscriber || r.distributor || r.income_type || r.charge_kind);
 }
+
 function amount({ row: r, resource }: Submission) {
   if (resource === "ledger") return "Bill " + money(r.bill_amount) + " · Paid " + money(r.payment_amount);
   return resource === "expenses" ? money(r.amount) : money(num(r.service_amount) + num(r.other_amount));
 }
+
+function numericAmount({ row: r, resource }: Submission): number {
+  if (resource === "ledger") return num(r.payment_amount) || num(r.bill_amount);
+  return resource === "expenses" ? num(r.amount) : num(r.service_amount) + num(r.other_amount);
+}
+
+type ExtendedCashierDay = CashierDay & {
+  handed_over?: number | null;
+  retained?: number | null;
+};
 
 export function CashierReviews({ revision, resource, onEdit, onChange }: {
   revision: unknown; resource?: Submission["resource"]; onEdit?: (r: Row) => void; onChange?: () => void;
@@ -33,6 +53,9 @@ export function CashierReviews({ revision, resource, onEdit, onChange }: {
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [nonce, reload] = useState(0);
+  const [search, setSearch] = useState("");
+  const [resourceFilter, setResourceFilter] = useState(ALL_FILTER);
+
   useEffect(() => {
     if (!enabled) return;
     let live = true;
@@ -44,6 +67,46 @@ export function CashierReviews({ revision, resource, onEdit, onChange }: {
     }).catch((err) => { if (live) setError(messageFor(err)); });
     return () => { live = false; };
   }, [enabled, resource, revision, nonce, user?.id]);
+
+  const userRole = useUserRoleFilter(items, {
+    userResolver: (item) => item.cashier || String(item.row.created_by_name ?? item.row.created_by_username ?? ""),
+    roleResolver: (item) => String(item.row.created_by_role ?? "cashier"),
+  });
+
+  const filteredItems = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return userRole.filtered.filter((item) => {
+      if (!resource && resourceFilter !== ALL_FILTER && item.resource !== resourceFilter) return false;
+      if (!q) return true;
+      const r = item.row;
+      const text = [
+        r.date,
+        label(item),
+        titles[item.resource],
+        item.cashier,
+        item.subscriber,
+        r.charge_kind,
+        r.income_type,
+        r.category,
+        r.payment_method,
+        r.approval_status,
+        r.review_note,
+        r.notes,
+      ]
+        .map((v) => String(v ?? ""))
+        .join(" ")
+        .toLowerCase();
+      return text.includes(q);
+    });
+  }, [userRole.filtered, resource, resourceFilter, search]);
+
+  const { sort, onSort, rows: sortedItems } = useSort(filteredItems, {
+    date: (item) => item.row.date,
+    entry: (item) => label(item),
+    amount: (item) => numericAmount(item),
+    actor: (item) => (reviewer ? item.cashier : String(item.row.approval_status ?? "pending")),
+  });
+
   async function decide(decision: "approved" | "rejected") {
     if (!target || busy) return;
     setBusy(true);
@@ -55,41 +118,119 @@ export function CashierReviews({ revision, resource, onEdit, onChange }: {
     } catch (err) { toast.error(messageFor(err)); }
     finally { setTarget(null); setBusy(false); reload((x) => x + 1); }
   }
+
   if (!enabled || (!items.length && !error && !reviewer)) return null;
+
   return (
     <Card className="gap-3 overflow-hidden py-4" aria-label="Cashier approvals">
       <div className="flex flex-wrap items-center justify-between gap-2 px-4">
         {/* The review queue spans dates even when a dashboard month is selected. */}
         <div>
-          <h2 className="font-semibold">{reviewer ? "Cashier approvals" : "My submissions"} ({items.length})</h2>
+          <h2 className="font-semibold">
+            {reviewer ? "Cashier approvals" : "My submissions"} ({sortedItems.length}
+            {sortedItems.length !== items.length ? ` of ${items.length}` : ""})
+          </h2>
           <p className="text-xs text-muted-foreground">All dates · Only approved entries count toward balances and reports.</p>
         </div>
-        <Button size="sm" variant="outline" onClick={() => { reload((x) => x + 1); if (resource) onChange?.(); }}>Refresh submissions</Button>
+        <Button size="sm" variant="outline" onClick={() => { reload((x) => x + 1); if (resource) onChange?.(); }}>
+          Refresh submissions
+        </Button>
       </div>
+
+      {items.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 px-4">
+          <UserRoleFilterControls
+            search={search}
+            onSearchChange={setSearch}
+            searchPlaceholder="Search submissions…"
+            searchLabel="Search submissions"
+            showUserFilter={reviewer}
+            userFilter={userRole.userFilter}
+            onUserFilterChange={userRole.setUserFilter}
+            users={userRole.users}
+            userAriaLabel="Filter by user"
+            userAllLabel="All users"
+            showRoleFilter={reviewer && userRole.roles.length > 0}
+            roleFilter={userRole.roleFilter}
+            onRoleFilterChange={userRole.setRoleFilter}
+            roles={userRole.roles}
+            roleAriaLabel="Filter by role"
+            roleAllLabel="All roles"
+            className="flex-1"
+          />
+          {!resource && (
+            <Select value={resourceFilter} onValueChange={setResourceFilter}>
+              <SelectTrigger size="sm" aria-label="Filter by module" className="h-8 min-w-[128px] max-w-full sm:w-40">
+                <SelectValue placeholder="All types" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL_FILTER}>All types</SelectItem>
+                <SelectItem value="income">Income</SelectItem>
+                <SelectItem value="expenses">Expense</SelectItem>
+                <SelectItem value="ledger">Customer ledger</SelectItem>
+              </SelectContent>
+            </Select>
+          )}
+        </div>
+      )}
+
       {error && <p role="alert" className="px-4 text-destructive">{error}</p>}
-      {items.length > 0 && <div className="max-h-80 overflow-auto">
-        <Table>
-          <TableHeader><TableRow>
-            <TableHead>Date</TableHead><TableHead>Entry</TableHead><TableHead>Amount</TableHead>
-            <TableHead>{reviewer ? "Cashier" : "Status"}</TableHead><TableHead>Action</TableHead>
-          </TableRow></TableHeader>
-          <TableBody>{items.map((item) => {
-            const r = item.row;
-            const rejected = r.approval_status === "rejected";
-            return <TableRow key={item.resource + r.id}>
-              <TableCell>{formatDate(r.date)}</TableCell>
-              <TableCell><strong>{label(item)}</strong><div className="text-xs text-muted-foreground">{titles[item.resource]} · {String(r.charge_kind || r.income_type || r.category || r.payment_method)}</div></TableCell>
-              <TableCell>{amount(item)}</TableCell>
-              <TableCell>{reviewer ? item.cashier : rejected
-                ? <div className="max-w-60 whitespace-normal break-words text-destructive">Rejected · {String(r.review_note)}</div>
-                : "Pending approval"}</TableCell>
-              <TableCell>{reviewer ? <Button size="sm" onClick={() => { setNote(""); setTarget(item); }}>Review</Button>
-                : onEdit && can(item.resource, "edit") ? <Button size="sm" variant="outline" onClick={() => onEdit(r)}>{rejected ? "Correct" : "Edit"}</Button>
-                : <a className="underline" href={"#/" + item.resource}>Open register</a>}</TableCell>
-            </TableRow>;
-          })}</TableBody>
-        </Table>
-      </div>}
+      {items.length > 0 && sortedItems.length === 0 && (
+        <p className="px-4 text-sm text-muted-foreground">No matching submissions.</p>
+      )}
+      {sortedItems.length > 0 && (
+        <div
+          role="region"
+          tabIndex={0}
+          aria-label={reviewer ? "Cashier approvals table" : "My submissions table"}
+          className="max-h-80 overflow-auto"
+        >
+          <Table>
+            <TableHeader className="bg-muted/40">
+              <TableRow className="hover:bg-transparent">
+                <SortableHead label="Date" sortKey="date" sort={sort} onSort={onSort} />
+                <SortableHead label="Entry" sortKey="entry" sort={sort} onSort={onSort} />
+                <SortableHead label="Amount" sortKey="amount" sort={sort} onSort={onSort} align="right" />
+                <SortableHead label={reviewer ? "Cashier" : "Status"} sortKey="actor" sort={sort} onSort={onSort} />
+                <TableHead scope="col" className="text-right">Action</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {sortedItems.map((item) => {
+                const r = item.row;
+                const rejected = r.approval_status === "rejected";
+                return (
+                  <TableRow key={item.resource + r.id}>
+                    <TableCell className="whitespace-nowrap">{formatDate(r.date)}</TableCell>
+                    <TableCell>
+                      <strong>{label(item)}</strong>
+                      <div className="text-xs text-muted-foreground">
+                        {titles[item.resource]} · {String(r.charge_kind || r.income_type || r.category || r.payment_method)}
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">{amount(item)}</TableCell>
+                    <TableCell>
+                      {reviewer ? item.cashier : rejected
+                        ? <div className="max-w-60 whitespace-normal break-words text-destructive">Rejected · {String(r.review_note)}</div>
+                        : "Pending approval"}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      {reviewer ? (
+                        <Button size="sm" onClick={() => { setNote(""); setTarget(item); }}>Review</Button>
+                      ) : onEdit && can(item.resource, "edit") ? (
+                        <Button size="sm" variant="outline" onClick={() => onEdit(r)}>{rejected ? "Correct" : "Edit"}</Button>
+                      ) : (
+                        <a className="underline" href={"#/" + item.resource}>Open register</a>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </div>
+      )}
+
       <Dialog open={!!target} onOpenChange={(v) => { if (!busy && !v) setTarget(null); }}>
         <DialogContent className="max-h-[90vh] overflow-y-auto">
           {target && <>
@@ -117,30 +258,133 @@ export function CashierReviews({ revision, resource, onEdit, onChange }: {
   );
 }
 
-export function CashierTotals({ days }: { days: CashierDay[] }) {
-  const [filter, setFilter] = useState("");
-  const shown = days.filter((d) => !filter || d.cashier.toLowerCase().includes(filter.trim().toLowerCase()));
+export function CashierTotals({ days }: { days: ExtendedCashierDay[] }) {
+  const [search, setSearch] = useState("");
+  const userRole = useUserRoleFilter(days, {
+    userResolver: (d) => d.cashier,
+    roleResolver: () => "",
+  });
+
+  const hasHandover = useMemo(
+    () => days.some((d) => d.handed_over !== undefined || d.retained !== undefined),
+    [days],
+  );
+
+  const shown = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return userRole.filtered.filter((d) => {
+      if (!q) return true;
+      return `${d.cashier} ${d.date} ${formatDate(d.date)}`.toLowerCase().includes(q);
+    });
+  }, [userRole.filtered, search]);
+
+  const { sort, onSort, rows: sorted } = useSort(shown, {
+    date: (d) => d.date,
+    cashier: (d) => d.cashier,
+    opening: (d) => d.opening,
+    income: (d) => d.income,
+    expenses: (d) => d.expenses,
+    net: (d) => d.income - d.expenses,
+    closing: (d) => d.closing,
+    handed_over: (d) => d.handed_over,
+    retained: (d) => d.retained,
+    variance: (d) => (d.closing == null ? null : d.closing - num(d.opening) - d.income + d.expenses),
+  });
+
   const income = shown.reduce((n, d) => n + d.income, 0);
   const expenses = shown.reduce((n, d) => n + d.expenses, 0);
-  return <Card className="gap-3 overflow-hidden py-4" aria-label="Cashier day totals">
-    <div className="flex flex-wrap items-center justify-between gap-2 px-4">
-      <div><h2 className="font-semibold">Cashier day totals</h2>
-        <p className="text-xs text-muted-foreground">Approved entries in the selected month · Cash and bank combined</p></div>
-      <Input className="w-44" placeholder="Filter by cashier" aria-label="Filter by cashier" value={filter} onChange={(e) => setFilter(e.target.value)} />
-    </div>
-    {!shown.length ? <p className="px-4 text-sm text-muted-foreground">No matching cashier activity.</p> :
-    <div className="max-h-80 overflow-auto"><Table>
-      <TableHeader><TableRow>{["Date","Cashier","Opening","Income","Expenses","Net","Counted close","Variance"].map((label, i) =>
-        <TableHead key={label} className={i > 1 ? "text-right" : ""}>{label}</TableHead>)}</TableRow></TableHeader>
-      <TableBody>{shown.map((d) => <TableRow key={d.date + d.cashier} className="text-right tabular-nums">
-        <TableCell className="text-left">{formatDate(d.date)}</TableCell><TableCell className="text-left">{d.cashier}</TableCell>
-        <TableCell>{d.opening == null ? "—" : money(d.opening)}</TableCell>
-        <TableCell>{money(d.income)}</TableCell><TableCell>{money(d.expenses)}</TableCell><TableCell>{money(d.income - d.expenses)}</TableCell>
-        <TableCell>{d.closing == null ? d.opening == null ? "Not started" : "Open" : money(d.closing)}</TableCell>
-        <TableCell>{d.closing == null ? "—" : money(d.closing - num(d.opening) - d.income + d.expenses)}</TableCell>
-      </TableRow>)}</TableBody>
-      <TableFooter><TableRow className="text-right"><TableCell colSpan={3} className="text-left">Total</TableCell>
-        <TableCell>{money(income)}</TableCell><TableCell>{money(expenses)}</TableCell><TableCell>{money(income - expenses)}</TableCell><TableCell colSpan={2} /></TableRow></TableFooter>
-    </Table></div>}
-  </Card>;
+  const handedOverTotal = shown.reduce((n, d) => n + num(d.handed_over), 0);
+  const retainedTotal = shown.reduce((n, d) => n + num(d.retained), 0);
+
+  return (
+    <Card className="gap-3 overflow-hidden py-4" aria-label="Cashier day totals">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4">
+        <div>
+          <h2 className="font-semibold">Cashier day totals</h2>
+          <p className="text-xs text-muted-foreground">Approved entries in the selected month · Cash and bank combined</p>
+        </div>
+        <UserRoleFilterControls
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="Search cashier or date…"
+          searchLabel="Search cashier day totals"
+          showUserFilter
+          userFilter={userRole.userFilter}
+          onUserFilterChange={userRole.setUserFilter}
+          users={userRole.users}
+          userAriaLabel="Filter by user"
+          userAllLabel="All cashiers"
+          showRoleFilter={false}
+        />
+      </div>
+
+      {!sorted.length ? (
+        <p className="px-4 text-sm text-muted-foreground">No matching cashier activity.</p>
+      ) : (
+        <div
+          role="region"
+          tabIndex={0}
+          aria-label="Cashier day totals table"
+          className="max-h-80 overflow-auto"
+        >
+          <Table>
+            <TableHeader className="bg-muted/40">
+              <TableRow className="hover:bg-transparent">
+                <SortableHead label="Date" sortKey="date" sort={sort} onSort={onSort} />
+                <SortableHead label="Cashier" sortKey="cashier" sort={sort} onSort={onSort} />
+                <SortableHead label="Opening" sortKey="opening" sort={sort} onSort={onSort} align="right" />
+                <SortableHead label="Income" sortKey="income" sort={sort} onSort={onSort} align="right" />
+                <SortableHead label="Expenses" sortKey="expenses" sort={sort} onSort={onSort} align="right" />
+                <SortableHead label="Net" sortKey="net" sort={sort} onSort={onSort} align="right" />
+                <SortableHead label="Counted close" sortKey="closing" sort={sort} onSort={onSort} align="right" />
+                {hasHandover && (
+                  <>
+                    <SortableHead label="Handed over" sortKey="handed_over" sort={sort} onSort={onSort} align="right" />
+                    <SortableHead label="Retained" sortKey="retained" sort={sort} onSort={onSort} align="right" />
+                  </>
+                )}
+                <SortableHead label="Variance" sortKey="variance" sort={sort} onSort={onSort} align="right" />
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {sorted.map((d) => (
+                <TableRow key={d.date + d.cashier} className="text-right tabular-nums">
+                  <TableCell className="text-left">{formatDate(d.date)}</TableCell>
+                  <TableCell className="text-left">{d.cashier}</TableCell>
+                  <TableCell>{d.opening == null ? "—" : money(d.opening)}</TableCell>
+                  <TableCell>{money(d.income)}</TableCell>
+                  <TableCell>{money(d.expenses)}</TableCell>
+                  <TableCell>{money(d.income - d.expenses)}</TableCell>
+                  <TableCell>{d.closing == null ? (d.opening == null ? "Not started" : "Open") : money(d.closing)}</TableCell>
+                  {hasHandover && (
+                    <>
+                      <TableCell>{d.handed_over == null ? "—" : money(d.handed_over)}</TableCell>
+                      <TableCell>{d.retained == null ? "—" : money(d.retained)}</TableCell>
+                    </>
+                  )}
+                  <TableCell>{d.closing == null ? "—" : money(d.closing - num(d.opening) - d.income + d.expenses)}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+            <TableFooter>
+              <TableRow className="text-right tabular-nums">
+                <TableCell colSpan={3} className="text-left">Total</TableCell>
+                <TableCell>{money(income)}</TableCell>
+                <TableCell>{money(expenses)}</TableCell>
+                <TableCell>{money(income - expenses)}</TableCell>
+                <TableCell />
+                {hasHandover && (
+                  <>
+                    <TableCell>{money(handedOverTotal)}</TableCell>
+                    <TableCell>{money(retainedTotal)}</TableCell>
+                  </>
+                )}
+                <TableCell />
+              </TableRow>
+            </TableFooter>
+          </Table>
+        </div>
+      )}
+    </Card>
+  );
 }

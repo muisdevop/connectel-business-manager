@@ -25,23 +25,29 @@ export function SortableHead({
 
   return (
     <TableHead
-      aria-sort={active ? (dir === "asc" ? "ascending" : "descending") : "none"}
+      scope="col"
+      aria-sort={active ? (dir === "asc" ? "ascending" : "descending") : undefined}
       className={cn(align === "right" && "text-right", className)}
     >
       <button
         type="button"
+        aria-description="Sortable"
         onClick={() => onSort(sortKey, defaultDir)}
         className={cn(
-          "inline-flex items-center gap-1 font-medium transition-colors select-none hover:text-foreground",
+          "inline-flex min-h-6 items-center gap-1 rounded-sm font-medium transition-colors select-none hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1",
           align === "right" && "flex-row-reverse",
           active ? "text-foreground" : "text-muted-foreground",
         )}
       >
         <span>{label}</span>
         {active ? (
-          dir === "asc" ? <ArrowUp className="size-3.5 text-primary" /> : <ArrowDown className="size-3.5 text-primary" />
+          dir === "asc" ? (
+            <ArrowUp aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
+          ) : (
+            <ArrowDown aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
+          )
         ) : (
-          <ArrowUpDown className="size-3 opacity-45" />
+          <ArrowUpDown aria-hidden="true" className="size-3 shrink-0 opacity-45" />
         )}
       </button>
     </TableHead>

@@ -24,10 +24,19 @@ const actions: Record<string, string> = {
   deactivated: "Deactivated", reactivated: "Reactivated", login: "Signed in", login_failed: "Sign-in failed", logout: "Signed out",
   seeded: "Imported", cleared: "Cleared",
 };
+const auditRoles: Record<string, string> = {
+  admin: roleLabel("admin"),
+  accountant: roleLabel("accountant"),
+  cashier: roleLabel("cashier"),
+  collector: roleLabel("collector"),
+  viewer: roleLabel("viewer"),
+  custom: roleLabel("custom"),
+  unauthenticated: "Unauthenticated",
+};
 const time = new Intl.DateTimeFormat("en-GB", {
   timeZone: "Asia/Karachi", dateStyle: "medium", timeStyle: "medium",
 });
-const initial = { q: "", resource: "", action: "", from: "", to: "", offset: 0, limit: 50 };
+const initial = { q: "", resource: "", action: "", actor_role: "", from: "", to: "", offset: 0, limit: 50 };
 
 export function Audit() {
   const { can, user } = useAuth();
@@ -62,14 +71,15 @@ export function Audit() {
       <PageHeader title="Audit Trail" description="Changes within your access level, newest first. Times are in Pakistan Standard Time."
         actions={<Button variant="outline" size="sm" onClick={refresh}><RefreshCw /> Refresh</Button>} />
       <div className="flex flex-wrap items-center gap-2">
-        <Input className="h-9 min-w-48 flex-1" aria-label="Search audit history" placeholder="Search username, entry or record ID"
+        <Input className="h-9 min-w-0 flex-1 basis-48" aria-label="Search audit history" placeholder="Search username, entry or record ID"
           value={filters.q} onChange={(e) => change({ q: e.target.value })} />
-        {(["resource", "action"] as const).map((key) => {
-          const items = key === "resource" ? modules : actions;
-          const title = key === "resource" ? "All modules" : "All actions";
+        {(["resource", "action", "actor_role"] as const).map((key) => {
+          const items = key === "resource" ? modules : key === "action" ? actions : auditRoles;
+          const title = key === "resource" ? "All modules" : key === "action" ? "All actions" : "All roles";
+          const ariaLabel = key === "actor_role" ? "Filter by role" : title;
           return (
             <Select key={key} value={filters[key] || "all"} onValueChange={(v) => change({ [key]: v === "all" ? "" : v })}>
-              <SelectTrigger className="w-44" aria-label={title}><SelectValue /></SelectTrigger>
+              <SelectTrigger className="min-w-[130px] max-w-full flex-1 sm:w-44 sm:flex-none" aria-label={ariaLabel}><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">{title}</SelectItem>
                 {Object.entries(items).map(([id, name]) => <SelectItem key={id} value={id}>{name}</SelectItem>)}

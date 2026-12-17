@@ -9,7 +9,10 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { KpiCard } from "@/components/KpiCard";
 import { PageHeader } from "@/components/PageHeader";
 import { SortableHead } from "@/components/SortableHead";
-import { StatusBadge } from "@/components/StatusBadge";
+import { RoleBadge, StatusBadge } from "@/components/StatusBadge";
+import {
+  resolveRowRole, resolveRowUser, UserRoleFilterControls, useUserRoleFilter,
+} from "@/components/TableFilterBar";
 import { EmptyState, ErrorState, Forbidden, Loading } from "@/components/states";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -29,6 +32,7 @@ import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, Table
 import { Textarea } from "@/components/ui/textarea";
 import { api, ApiError, messageFor, newIdempotencyKey } from "@/lib/api";
 import { amount, formatDate, money, num, todayISO } from "@/lib/format";
+import { roleLabel } from "@/lib/roles";
 import { useSort } from "@/lib/sort";
 import type { Row } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -98,17 +102,23 @@ export function Employees() {
     return { total: valid.length, active: active.length, inactive, payroll };
   }, [rows]);
 
+  const userRole = useUserRoleFilter(rows);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return rows.filter((r) => {
+    return userRole.filtered.filter((r) => {
       const isAct = r.is_active !== false;
       if (statusFilter === "active" && !isAct) return false;
       if (statusFilter === "inactive" && isAct) return false;
       if (!q) return true;
-      return [r.code, r.name, r.role_title, r.phone, r.notes]
+      const role = resolveRowRole(r);
+      return [
+        r.code, r.name, r.role_title, r.phone, r.notes,
+        r.created_by_name, r.created_by_username, role, role ? roleLabel(role) : "",
+      ]
         .some((v) => String(v ?? "").toLowerCase().includes(q));
     });
-  }, [rows, search, statusFilter]);
+  }, [userRole.filtered, search, statusFilter]);
 
   const { sort, onSort, rows: sortedRows } = useSort(filtered, {
     code: (r) => r.code,
@@ -117,6 +127,11 @@ export function Employees() {
     phone: (r) => r.phone,
     assigned_count: (r) => assignedCountByEmp.get(r.id) ?? 0,
     joining_date: (r) => r.joining_date,
+    entered_by: (r) => {
+      const u = resolveRowUser(r);
+      const role = resolveRowRole(r);
+      return role ? `${u} ${roleLabel(role)}` : u;
+    },
     monthly_salary: (r) => num(r.monthly_salary),
     is_active: (r) => (r.is_active !== false ? 1 : 0),
   });
@@ -162,16 +177,24 @@ export function Employees() {
         <KpiCard label="Monthly Payroll Rate" value={money(stats.payroll)} icon={Banknote} tone="info" loading={loading} hint="Active staff agreed sum" />
       </div>
 
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <Select value={statusFilter} onValueChange={setStatusFilter}>
-            <SelectTrigger size="sm" className="w-[150px]"><SelectValue /></SelectTrigger>
+            <SelectTrigger size="sm" aria-label="Filter by status" className="h-8 min-w-[130px] max-w-full flex-1 sm:w-[150px] sm:flex-none"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="all">All Statuses</SelectItem>
               <SelectItem value="active">Active Only</SelectItem>
               <SelectItem value="inactive">Inactive Only</SelectItem>
             </SelectContent>
           </Select>
+          <UserRoleFilterControls
+            userFilter={userRole.userFilter}
+            onUserFilterChange={userRole.setUserFilter}
+            users={userRole.users}
+            roleFilter={userRole.roleFilter}
+            onRoleFilterChange={userRole.setRoleFilter}
+            roles={userRole.roles}
+          />
           {canDelete ? (
             <Button
               variant={showVoided ? "secondary" : "outline"}
@@ -186,12 +209,13 @@ export function Employees() {
         </div>
 
         <div className="relative w-full sm:max-w-xs">
-          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search name, ID, role, phone…"
-            className="pl-9"
+            placeholder="Search name, ID, role, phone, user…"
+            aria-label="Search employees"
+            className="h-8 pl-9 text-sm"
           />
         </div>
       </div>
@@ -212,7 +236,7 @@ export function Employees() {
             ) : undefined}
           />
         ) : (
-          <div className="overflow-x-auto">
+          <div role="region" tabIndex={0} aria-label="Employees" className="overflow-x-auto">
             <Table>
               <TableHeader className="bg-muted/40">
                 <TableRow className="hover:bg-transparent">
@@ -222,9 +246,10 @@ export function Employees() {
                   <SortableHead label="Phone" sortKey="phone" sort={sort} onSort={onSort} className="hidden md:table-cell" />
                   <SortableHead label="Customers" sortKey="assigned_count" sort={sort} onSort={onSort} />
                   <SortableHead label="Joined" sortKey="joining_date" sort={sort} onSort={onSort} className="hidden lg:table-cell" />
+                  <SortableHead label="Entered By" sortKey="entered_by" sort={sort} onSort={onSort} className="hidden xl:table-cell" />
                   <SortableHead label="Status" sortKey="is_active" sort={sort} onSort={onSort} />
                   <SortableHead label="Salary (Rs)" sortKey="monthly_salary" sort={sort} onSort={onSort} align="right" />
-                  {(canEdit || canDelete || canAssignCustomers) ? <TableHead className="w-px text-right"><span className="sr-only">Actions</span></TableHead> : null}
+                  {(canEdit || canDelete || canAssignCustomers) ? <TableHead scope="col" className="w-px text-right"><span className="sr-only">Actions</span></TableHead> : null}
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -262,6 +287,18 @@ export function Employees() {
                       </TableCell>
                       <TableCell className="hidden whitespace-nowrap text-sm lg:table-cell">
                         {formatDate(row.joining_date)}
+                      </TableCell>
+                      <TableCell className="hidden xl:table-cell">
+                        {(() => {
+                          const enteredBy = resolveRowUser(row);
+                          const enteredRole = resolveRowRole(row);
+                          return (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-xs text-muted-foreground">{enteredBy || "—"}</span>
+                              {enteredRole ? <RoleBadge role={enteredRole} label={roleLabel(enteredRole)} /> : null}
+                            </div>
+                          );
+                        })()}
                       </TableCell>
                       <TableCell>
                         <StatusBadge value={isAct ? "Active" : "Inactive"} />
@@ -315,7 +352,7 @@ export function Employees() {
               </TableBody>
               <TableFooter>
                 <TableRow>
-                  <TableCell colSpan={7} className="font-medium">Showing {sortedRows.length} staff</TableCell>
+                  <TableCell colSpan={8} className="font-medium">Showing {sortedRows.length} staff</TableCell>
                   <TableCell className="text-right font-semibold tabular-nums">
                     {amount(sortedRows.filter((r) => !r.voided).reduce((a, r) => a + num(r.monthly_salary), 0))}
                   </TableCell>
