@@ -254,6 +254,22 @@ export async function reverseJournalBySource(db, actor, source_type, source_id, 
   return reversed;
 }
 
+export async function purgeJournalBySource(db, sourceTypes, sourceId) {
+  if (!sourceId) return 0;
+  const types = Array.isArray(sourceTypes) ? sourceTypes : [sourceTypes];
+  const allForSource = rows(await db.from('journal_entries').select('id,source_type,reverses_entry_id').eq('source_id', String(sourceId)));
+  const orig = allForSource.filter((e) => types.includes(e.source_type));
+  if (orig.length === 0) return 0;
+  const origIds = new Set(orig.map((e) => e.id));
+  const revs = allForSource.filter((e) => e.source_type === 'reversal' && e.reverses_entry_id && origIds.has(e.reverses_entry_id));
+  const ids = [...origIds, ...revs.map((e) => e.id)];
+  for (const entryId of ids) {
+    rows(await db.from('journal_lines').delete().eq('entry_id', entryId));
+    rows(await db.from('journal_entries').delete().eq('id', entryId));
+  }
+  return ids.length;
+}
+
 // ---- Source-to-journal sync helpers ----
 
 export async function syncAccountOpeningJournal(db, actor, account, { deterministic = false, now = new Date().toISOString() } = {}) {
@@ -654,26 +670,15 @@ function isEntryVisible(user, entry, entryLines) {
 
 function buildChartOfAccounts(user, accounts, userMap) {
   const coa = [];
-  for (const a of (accounts ?? []).filter((x) => !x.voided && x.is_active !== false)) {
-    if (user.role === 'admin') {
-      coa.push({ ...treasuryGl(a), manual_allowed: true, account_type: a.account_type });
-    } else if (user.role === 'accountant' && a.account_type !== 'cash') {
+  if (user.role === 'admin') {
+    for (const a of (accounts ?? []).filter((x) => !x.voided && x.is_active !== false)) {
       coa.push({ ...treasuryGl(a), manual_allowed: true, account_type: a.account_type });
     }
-  }
-  if (user.role === 'accountant') {
-    coa.push({ ...custodyGl(user.id, 'accountant', userMap, 'Cash'), manual_allowed: true, account_type: 'cash' });
-  }
-  if (user.role === 'admin') {
     for (const u of userMap.values()) {
       if (u.is_active === false) continue;
-      if (u.role === 'accountant') coa.push({ ...custodyGl(u.id, 'accountant', userMap, 'Cash'), manual_allowed: false, account_type: 'cash' });
       if (u.role === 'cashier') {
         coa.push({ ...custodyGl(u.id, 'cashier', userMap, 'Cash'), manual_allowed: false, account_type: 'cash' });
         coa.push({ ...custodyGl(u.id, 'cashier', userMap, 'Bank'), manual_allowed: false, account_type: 'bank' });
-      }
-      if (u.role === 'collector') {
-        coa.push({ ...custodyGl(u.id, 'collector', userMap, 'Cash'), manual_allowed: false, account_type: 'cash' });
       }
     }
   }
@@ -775,7 +780,7 @@ export async function journalReport({ db, user, url }) {
 }
 
 export async function createManualJournal({ db, user, request }, assertRegisterOpen) {
-  if (!['admin', 'accountant'].includes(user.role) || !can(user, 'cashbook', 'create') || resolveAssignedOnly(user)) {
+  if (user.role !== 'admin' || !can(user, 'cashbook', 'create') || resolveAssignedOnly(user)) {
     throw new AppError('forbidden', 403);
   }
   const body = await readJson(request);
@@ -828,7 +833,7 @@ export async function createManualJournal({ db, user, request }, assertRegisterO
 }
 
 export async function reverseManualJournal({ db, user, request }, id, assertRegisterOpen) {
-  if (!['admin', 'accountant'].includes(user.role) || !can(user, 'cashbook', 'edit') || resolveAssignedOnly(user)) {
+  if (user.role !== 'admin' || !can(user, 'cashbook', 'edit') || resolveAssignedOnly(user)) {
     throw new AppError('forbidden', 403);
   }
   if (!isUuid(id)) throw new AppError('not_found', 404);
@@ -869,7 +874,7 @@ export async function reverseManualJournal({ db, user, request }, id, assertRegi
 }
 
 export async function trialBalanceReport({ db, user, url }) {
-  if (!can(user, 'cashbook', 'view') && !can(user, 'reconciliation', 'view')) throw new AppError('forbidden', 403);
+  if (user.role !== 'admin' || (!can(user, 'cashbook', 'view') && !can(user, 'reconciliation', 'view'))) throw new AppError('forbidden', 403);
   if (resolveAssignedOnly(user)) throw new AppError('forbidden', 403);
   const asOf = url.searchParams.get('as_of') || pkToday();
   const from = url.searchParams.get('from');
@@ -966,35 +971,13 @@ export async function cashbookReport({ db, user, url }) {
     for (const a of accounts.filter((x) => !x.voided).sort((a, b) => a.code.localeCompare(b.code))) {
       books.push({ gl_code: a.code, label: `${a.code} — ${a.name}`, kind: a.account_type, account_id: a.id, custody_owner: 'office', channel: a.account_type === 'cash' ? 'Cash' : 'Bank' });
     }
-    for (const u of users.filter((x) => ['accountant', 'cashier', 'collector'].includes(x.role)).sort((a, b) => a.username.localeCompare(b.username))) {
-      if (u.role === 'accountant') {
-        const g = custodyGl(u.id, 'accountant', userMap, 'Cash');
-        books.push({ gl_code: g.gl_code, label: g.gl_name, kind: 'accountant', custody_owner: u.id, channel: 'Cash' });
-      } else if (u.role === 'cashier') {
-        const gc = custodyGl(u.id, 'cashier', userMap, 'Cash');
-        const gb = custodyGl(u.id, 'cashier', userMap, 'Bank');
-        books.push({ gl_code: gc.gl_code, label: gc.gl_name, kind: 'cashier_cash', custody_owner: u.id, channel: 'Cash' });
-        books.push({ gl_code: gb.gl_code, label: gb.gl_name, kind: 'cashier_bank', custody_owner: u.id, channel: 'Bank' });
-      } else if (u.role === 'collector') {
-        const gf = custodyGl(u.id, 'collector', userMap, 'Cash');
-        books.push({ gl_code: gf.gl_code, label: gf.gl_name, kind: 'collector', custody_owner: u.id, channel: 'Cash' });
-      }
-    }
-    books.push({ gl_code: '1090', label: '1090 — Funds in Transit (Pending Handovers)', kind: 'transit', custody_owner: null, channel: 'All' });
-  } else if (user.role === 'accountant') {
-    const mine = custodyGl(user.id, 'accountant', userMap, 'Cash');
-    books.push({ gl_code: mine.gl_code, label: `${mine.gl_name} (My Register)`, kind: 'accountant', custody_owner: user.id, channel: 'Cash' });
-    for (const a of accounts.filter((x) => !x.voided && x.account_type !== 'cash').sort((a, b) => a.code.localeCompare(b.code))) {
-      books.push({ gl_code: a.code, label: `${a.code} — ${a.name}`, kind: a.account_type, account_id: a.id, custody_owner: 'office', channel: 'Bank' });
-    }
     for (const u of users.filter((x) => x.role === 'cashier').sort((a, b) => a.username.localeCompare(b.username))) {
       const gc = custodyGl(u.id, 'cashier', userMap, 'Cash');
+      const gb = custodyGl(u.id, 'cashier', userMap, 'Bank');
       books.push({ gl_code: gc.gl_code, label: gc.gl_name, kind: 'cashier_cash', custody_owner: u.id, channel: 'Cash' });
+      books.push({ gl_code: gb.gl_code, label: gb.gl_name, kind: 'cashier_bank', custody_owner: u.id, channel: 'Bank' });
     }
-  } else if (user.role === 'viewer') {
-    for (const a of accounts.filter((x) => !x.voided).sort((a, b) => a.code.localeCompare(b.code))) {
-      books.push({ gl_code: a.code, label: `${a.code} — ${a.name}`, kind: a.account_type, account_id: a.id, custody_owner: 'office', channel: a.account_type === 'cash' ? 'Cash' : 'Bank' });
-    }
+    books.push({ gl_code: '1090', label: '1090 — Funds in Transit (Pending Handovers)', kind: 'transit', custody_owner: null, channel: 'All' });
   } else {
     const gc = custodyGl(user.id, user.role, userMap, 'Cash');
     const gb = custodyGl(user.id, user.role, userMap, 'Bank');

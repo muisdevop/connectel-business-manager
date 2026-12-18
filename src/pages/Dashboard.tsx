@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import {
   ArrowDownRight, ArrowUpRight, ChevronLeft, ChevronRight,
   Contact, Cpu, Network, Receipt, Router, Scale, TrendingDown, TrendingUp, Users, Wallet,
@@ -20,6 +20,10 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Link } from "@/lib/router";
 import { cn } from "@/lib/utils";
+
+const DashboardBreakdown = lazy(() =>
+  import("@/components/DashboardBreakdown").then(({ DashboardBreakdown }) => ({ default: DashboardBreakdown })),
+);
 
 type DashboardSummary = DashboardData & {
   today_income?: number;
@@ -124,9 +128,6 @@ export function Dashboard() {
           <CashierReviews revision={data} onChange={retry} />
           <HandoverApprovals revision={data} onChange={retry} />
           {data?.cashier_days && <CashierTotals days={data.cashier_days} />}
-          {data?.accountant_days && data.accountant_days.length > 0 && (
-            <CashierTotals days={data.accountant_days} title="Accountant register totals" ariaLabel="Accountant register totals" entityLabel="Accountant" />
-          )}
 
           {(canIncome || canExpenses) && (
             <section aria-label="Financial overview" className="space-y-3">
@@ -285,6 +286,24 @@ export function Dashboard() {
                 )}
               </div>
             </section>
+          )}
+
+          {(canIncome || canExpenses) && (
+            <Suspense fallback={<Loading label="Loading charts…" className="py-8" />}>
+              <DashboardBreakdown
+                month={month}
+                canIncome={canIncome}
+                canExpenses={canExpenses}
+                incomeByType={summary?.income_by_type ?? []}
+                expensesByCategory={summary?.expenses_by_category ?? []}
+                totalIncome={summary?.received_mtd ?? 0}
+                totalExpenses={summary?.operating_expenses ?? 0}
+                salariesPaid={summary?.salaries_paid ?? 0}
+                showSalariesNote={!summary?.limited && canSalaries}
+                daily={summary?.daily ?? []}
+                loading={loading}
+              />
+            </Suspense>
           )}
 
           <div className={cn("grid grid-cols-2 gap-3.5", detailed ? "lg:grid-cols-5" : "lg:grid-cols-3")}>

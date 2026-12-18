@@ -6,7 +6,7 @@
 import type { LucideIcon } from "lucide-react";
 import {
   ArrowLeftRight, Banknote, BookOpen, BookText, Boxes, Contact, HandCoins, History,
-  Landmark, LayoutDashboard, Package, Repeat, Scale, Shield, TrendingDown, TrendingUp, Users,
+  Landmark, LayoutDashboard, Package, Repeat, Scale, Settings, Shield, TrendingDown, TrendingUp, Users,
 } from "lucide-react";
 import type { Meta, Module, Permissions, Role } from "./types";
 
@@ -84,7 +84,7 @@ export const RESOURCES: Record<string, ResourceConfig> = {
       { name: "service_amount", label: "Service amount (Rs)", type: "money", required: true },
       { name: "other_amount", label: "Other amount (Rs)", type: "money" },
       { name: "payment_method", label: "Payment method", type: "enum", required: true, options: "payment_methods" },
-      { name: "account_id", label: "Account", type: "ref", refResource: "accounts", help: "Target cash/bank/wallet account (cashiers & accountant cash post to personal registers)." },
+      { name: "account_id", label: "Account", type: "ref", refResource: "accounts", help: "Target cash/bank/wallet account (cashiers post to personal registers)." },
       { name: "receipt_ref", label: "Receipt ref", type: "text", max: 120 },
       notes(),
     ],
@@ -109,7 +109,7 @@ export const RESOURCES: Record<string, ResourceConfig> = {
       { name: "category", label: "Category", type: "text", max: 80, suggestions: "expense_categories" },
       { name: "amount", label: "Amount (Rs)", type: "money", required: true },
       { name: "payment_method", label: "Payment method", type: "enum", required: true, options: "payment_methods" },
-      { name: "account_id", label: "Paid from account", type: "ref", refResource: "accounts", help: "Source cash/bank/wallet account (cashiers & accountant cash pay from personal registers)." },
+      { name: "account_id", label: "Paid from account", type: "ref", refResource: "accounts", help: "Source cash/bank/wallet account (cashiers pay from personal registers)." },
       { name: "voucher_ref", label: "Voucher ref", type: "text", max: 120 },
       notes(),
     ],
@@ -406,7 +406,7 @@ export const NAV: NavGroup[] = [
   {
     label: "Accounting", items: [
       { path: "/reconciliation", label: "Registers & Shifts", module: "reconciliation", icon: ArrowLeftRight },
-      { path: "/accounts", label: "Cash & Bank Accounts", module: "reconciliation", icon: Landmark, roles: ["admin", "accountant", "viewer"] },
+      { path: "/accounts", label: "Cash & Bank Accounts", module: "reconciliation", icon: Landmark, roles: ["admin"] },
       { path: "/transfers", label: "Handovers & Transfers", module: "reconciliation", icon: Repeat },
       { path: "/cashbook", label: "Cashbook & Journal", module: "cashbook", icon: BookText },
     ],
@@ -420,6 +420,7 @@ export const NAV: NavGroup[] = [
   {
     label: "Administration", items: [
       { path: "/users", label: "Users", module: "users", icon: Shield },
+      { path: "/settings", label: "Settings", module: "users", icon: Settings, roles: ["admin"] },
     ],
   },
   {

@@ -21,17 +21,14 @@ const modules: Record<string, string> = {
   users: "Users", sessions: "Sign-ins", settings: "Settings", administration: "Administration",
 };
 const actions: Record<string, string> = {
-  approved: "Approved", accepted: "Accepted", rejected: "Rejected", created: "Created", updated: "Updated", voided: "Voided", restored: "Restored", assigned: "Assignment changed",
+  approved: "Approved", accepted: "Accepted", rejected: "Rejected", created: "Created", updated: "Updated", voided: "Voided", deleted: "Deleted", restored: "Restored", assigned: "Assignment changed",
   opened: "Opened", closed: "Closed", reopened: "Reopened", reversed: "Reversed",
   deactivated: "Deactivated", reactivated: "Reactivated", login: "Signed in", login_failed: "Sign-in failed", logout: "Signed out",
   seeded: "Imported", cleared: "Cleared",
 };
 const auditRoles: Record<string, string> = {
   admin: roleLabel("admin"),
-  accountant: roleLabel("accountant"),
   cashier: roleLabel("cashier"),
-  collector: roleLabel("collector"),
-  viewer: roleLabel("viewer"),
   custom: roleLabel("custom"),
   unauthenticated: "Unauthenticated",
 };
@@ -127,7 +124,7 @@ function AuditRow({ event }: { event: AuditEvent }) {
           <ChevronRight className="size-4 shrink-0 group-open:rotate-90" />
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex flex-wrap items-center gap-2 text-sm">
-              <Badge variant={event.action === "voided" || event.action === "cleared" || event.action === "login_failed" ? "destructive" : "secondary"}>{actions[event.action] ?? event.action}</Badge>
+              <Badge variant={event.action === "voided" || event.action === "deleted" || event.action === "cleared" || event.action === "login_failed" ? "destructive" : "secondary"}>{actions[event.action] ?? event.action}</Badge>
               <span className="font-medium">{modules[event.resource] ?? event.resource}</span>
               <span className="truncate text-muted-foreground">{event.label}</span>
             </div>

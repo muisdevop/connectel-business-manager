@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
-  ArrowRightLeft, Coins, HandCoins, Loader2, Pencil, RefreshCw, Repeat, Trash2, UserCheck,
+  ArrowRightLeft, Coins, HandCoins, Loader2, Pencil, RefreshCw, Repeat, Trash2, XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/auth/AuthContext";
@@ -42,6 +42,8 @@ const KIND_LABELS: Record<string, string> = {
   upper_handover: "Upper Handover",
 };
 
+const ACTIVE_KINDS: TransferKind[] = ["cashier_handover", "float_funding", "contra", "upper_handover"];
+
 function TransferDialog({
   open,
   onOpenChange,
@@ -57,17 +59,17 @@ function TransferDialog({
   report: AccountRegisterReport;
   onSaved: () => void;
 }) {
-  const { user } = useAuth();
+  const { user, settings } = useAuth();
   const isAdmin = user?.role === "admin";
-  const isAccountant = user?.role === "accountant";
+  const shiftGateActive = settings.shift_gate_active;
   const activeKind = editing ? editing.transfer_kind : kind;
+  void isAdmin;
 
   const [date, setDate] = useState(todayISO());
   const [channel, setChannel] = useState<TransferChannel>("Cash");
   const [amount, setAmount] = useState("");
   const [fromAcctId, setFromAcctId] = useState("");
-  const [fromUserId, setFromUserId] = useState("");
-  const [toDest, setToDest] = useState(""); // "user:<id>" or "acct:<id>"
+  const [toDest, setToDest] = useState(""); // "acct:<id>"
   const [toUserId, setToUserId] = useState("");
   const [toAcctId, setToAcctId] = useState("");
   const [reference, setReference] = useState("");
@@ -80,10 +82,7 @@ function TransferDialog({
   const cashAccounts = useMemo(() => targetAccounts.filter((a) => a.account_type === "cash"), [targetAccounts]);
   const bankAccounts = useMemo(() => targetAccounts.filter((a) => a.account_type !== "cash"), [targetAccounts]);
   const ownAccounts = useMemo(() => (report.accounts ?? []).filter((a) => a.is_active !== false), [report]);
-  const accountants = useMemo(() => report.accountant_users ?? report.upper_users.filter((u) => u.role === "accountant"), [report]);
-  const admins = useMemo(() => report.admin_users ?? report.upper_users.filter((u) => u.role === "admin"), [report]);
   const cashiers = useMemo(() => report.cashier_users ?? [], [report]);
-  const collectors = useMemo(() => report.collector_users ?? [], [report]);
 
   useEffect(() => {
     if (!open) return;
@@ -94,11 +93,10 @@ function TransferDialog({
       setChannel(editing.channel);
       setAmount(String(editing.amount));
       setFromAcctId(editing.from_account_id ?? "");
-      setFromUserId(editing.from_user_id ?? "");
       setToAcctId(editing.to_account_id ?? "");
       setToUserId(editing.to_user_id ?? "");
       if (editing.transfer_kind === "cashier_handover" && editing.channel === "Cash") {
-        setToDest(editing.to_register_owner !== "office" ? `user:${editing.to_register_owner}` : `acct:${editing.to_account_id ?? ""}`);
+        setToDest(editing.to_account_id ? `acct:${editing.to_account_id}` : (cashAccounts[0] ? `acct:${cashAccounts[0].id}` : ""));
       } else {
         setToDest(editing.to_account_id ? `acct:${editing.to_account_id}` : "");
       }
@@ -107,60 +105,36 @@ function TransferDialog({
       return;
     }
     setDate(report.date || todayISO());
-    setChannel(activeKind === "contra" && isAccountant ? "Bank" : "Cash");
+    setChannel("Cash");
     setAmount("");
     setReference("");
     setNotes("");
     if (activeKind === "cashier_handover") {
-      if (accountants[0]) setToDest(`user:${accountants[0].id}`);
-      else if (cashAccounts[0]) setToDest(`acct:${cashAccounts[0].id}`);
+      setToDest(cashAccounts[0] ? `acct:${cashAccounts[0].id}` : "");
       setToAcctId(bankAccounts[0]?.id ?? "");
       setToUserId("");
-    } else if (activeKind === "accountant_handover") {
-      setToAcctId(cashAccounts[0]?.id ?? bankAccounts[0]?.id ?? "");
-      setToUserId(admins[0]?.id ?? "");
     } else if (activeKind === "float_funding") {
       setFromAcctId(cashAccounts[0]?.id ?? "");
-      const recipients = isAdmin ? [...accountants, ...cashiers] : cashiers;
-      setToUserId(recipients[0]?.id ?? "");
+      setToUserId(cashiers[0]?.id ?? "");
     } else if (activeKind === "contra") {
-      const pool = isAdmin ? ownAccounts : bankAccounts;
-      setFromAcctId(pool[0]?.id ?? "");
-      setToAcctId(pool[1]?.id ?? "");
-    } else if (activeKind === "collector_settlement") {
-      setFromUserId(collectors[0]?.id ?? "");
-      setToAcctId(cashAccounts[0]?.id ?? bankAccounts[0]?.id ?? "");
+      setFromAcctId(ownAccounts[0]?.id ?? "");
+      setToAcctId(ownAccounts[1]?.id ?? "");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, editing?.id, activeKind]);
 
   const availableHint = useMemo(() => {
-    if (activeKind === "contra") {
+    if (activeKind === "contra" || activeKind === "float_funding") {
       const a = report.accounts.find((x) => x.id === fromAcctId);
       return a?.balance != null ? `Available in ${a.code}: ${money(a.balance)}` : null;
     }
-    if (activeKind === "float_funding") {
-      if (isAdmin) {
-        const a = report.accounts.find((x) => x.id === fromAcctId);
-        return a?.balance != null ? `Available in ${a.code}: ${money(a.balance)}` : null;
-      }
-      const b = report.accountant_summary?.gl_cash_balance;
-      return b != null ? `Available in your Cash Register: ${money(b)}` : null;
-    }
-    if (activeKind === "collector_settlement") {
-      const c = (report.collector_registers ?? []).find((x) => (x.owner_id || x.cashier_id) === fromUserId);
-      if (!c) return null;
-      const b = channel === "Cash" ? num(c.gl_cash_balance) : num(c.gl_bank_balance);
-      return `Unsettled ${channel} clearing: ${money(b)}`;
-    }
     if (activeKind === "cashier_handover") {
-      return `Requires your shift on ${formatDate(date)} to be closed first. Server enforces amount ≤ retained balance.`;
-    }
-    if (activeKind === "accountant_handover") {
-      return `Requires your Accountant shift on ${formatDate(date)} to be closed first. Server enforces amount ≤ retained cash.`;
+      return shiftGateActive
+        ? `Requires your shift on ${formatDate(date)} to be closed first. Server enforces amount ≤ retained balance.`
+        : "Start/Close Day is paused — server enforces amount ≤ your available drawer balance.";
     }
     return null;
-  }, [activeKind, fromAcctId, fromUserId, channel, date, isAdmin, report]);
+  }, [activeKind, fromAcctId, date, shiftGateActive, report]);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -172,38 +146,27 @@ function TransferDialog({
     const body: Record<string, unknown> = {
       date,
       transfer_kind: activeKind,
-      channel: activeKind === "float_funding" || activeKind === "accountant_handover" ? "Cash" : channel,
+      channel: activeKind === "float_funding" ? "Cash" : channel,
       amount: amt,
       reference: reference.trim(),
       notes: notes.trim(),
     };
     if (activeKind === "cashier_handover") {
       if (channel === "Cash") {
-        if (toDest.startsWith("user:")) {
-          body.to_user_id = toDest.slice(5);
-          body.to_account_id = null;
-        } else if (toDest.startsWith("acct:")) {
-          body.to_account_id = toDest.slice(5);
-          body.to_user_id = null;
-        }
+        body.to_account_id = toDest.startsWith("acct:") ? toDest.slice(5) : null;
+        body.to_user_id = null;
       } else {
         body.to_account_id = toAcctId || null;
         body.to_user_id = toUserId || null;
       }
-    } else if (activeKind === "accountant_handover") {
-      body.to_account_id = toAcctId || null;
-      body.to_user_id = toUserId || null;
     } else if (activeKind === "float_funding") {
-      body.from_account_id = isAdmin ? (fromAcctId || null) : null;
+      body.from_account_id = fromAcctId || null;
       body.to_user_id = toUserId || null;
       body.to_account_id = null;
     } else if (activeKind === "contra") {
       body.from_account_id = fromAcctId || null;
       body.to_account_id = toAcctId || null;
       body.channel = ownAccounts.find((a) => a.id === fromAcctId)?.account_type === "cash" ? "Cash" : "Bank";
-    } else if (activeKind === "collector_settlement") {
-      body.from_user_id = fromUserId || null;
-      body.to_account_id = isAccountant && channel === "Cash" ? null : (toAcctId || null);
     }
 
     setPending(true);
@@ -215,7 +178,7 @@ function TransferDialog({
       } else {
         await api.create("register_transfers", body, keyRef.current);
         toast.success(
-          activeKind === "contra" || activeKind === "collector_settlement"
+          activeKind === "contra"
             ? `${KIND_LABELS[activeKind]} posted.`
             : `${KIND_LABELS[activeKind]} submitted (pending recipient acceptance).`,
         );
@@ -230,7 +193,7 @@ function TransferDialog({
     }
   }
 
-  const contraPool = isAdmin ? ownAccounts : bankAccounts;
+  const contraPool = ownAccounts;
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!pending) onOpenChange(next); }}>
@@ -240,9 +203,9 @@ function TransferDialog({
           <DialogDescription>
             {activeKind === "contra"
               ? "Internal movement between two company accounts. Zero P&L impact."
-              : activeKind === "collector_settlement"
-                ? "Settle collected funds from Collector Clearing (GL 1030/1035) into your register or account."
-                : "Moves funds into 1090 Funds in Transit until the designated receiver accepts into their open shift. Zero P&L impact."}
+              : shiftGateActive
+                ? "Moves funds into 1090 Funds in Transit until the recipient accepts into their open shift. Zero P&L impact."
+                : "Moves funds into 1090 Funds in Transit until the recipient accepts. Zero P&L impact."}
           </DialogDescription>
         </DialogHeader>
         {error ? (
@@ -254,7 +217,7 @@ function TransferDialog({
             <Input id="tx-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} disabled={Boolean(editing)} required />
           </div>
 
-          {(activeKind === "cashier_handover" || activeKind === "collector_settlement") ? (
+          {activeKind === "cashier_handover" ? (
             <div className="space-y-1">
               <Label htmlFor="tx-channel">Channel<span className="text-destructive">*</span></Label>
               <Select value={channel} onValueChange={(v) => setChannel(v as TransferChannel)}>
@@ -278,11 +241,6 @@ function TransferDialog({
               <Select value={toDest} onValueChange={setToDest}>
                 <SelectTrigger id="tx-to-dest" className="w-full"><SelectValue placeholder="Select destination…" /></SelectTrigger>
                 <SelectContent>
-                  {accountants.map((u) => (
-                    <SelectItem key={`user:${u.id}`} value={`user:${u.id}`}>
-                      {u.display_name || u.username} (Accountant Register)
-                    </SelectItem>
-                  ))}
                   {cashAccounts.map((a) => (
                     <SelectItem key={`acct:${a.id}`} value={`acct:${a.id}`}>
                       {a.code} — {a.name} (Admin)
@@ -305,51 +263,23 @@ function TransferDialog({
             </div>
           ) : null}
 
-          {activeKind === "accountant_handover" ? (
+          {activeKind === "float_funding" ? (
             <>
               <div className="space-y-1 sm:col-span-2">
-                <Label htmlFor="tx-acct-to">Deposit / Safe Account<span className="text-destructive">*</span></Label>
-                <Select value={toAcctId} onValueChange={setToAcctId}>
-                  <SelectTrigger id="tx-acct-to" className="w-full"><SelectValue placeholder="Select account…" /></SelectTrigger>
+                <Label htmlFor="tx-ff-from">From Cash Account<span className="text-destructive">*</span></Label>
+                <Select value={fromAcctId} onValueChange={setFromAcctId}>
+                  <SelectTrigger id="tx-ff-from" className="w-full"><SelectValue placeholder="Select cash account…" /></SelectTrigger>
                   <SelectContent>
-                    {targetAccounts.map((a) => <SelectItem key={a.id} value={a.id}>{a.code} — {a.name}</SelectItem>)}
+                    {cashAccounts.map((a) => <SelectItem key={a.id} value={a.id}>{a.code} — {a.name}</SelectItem>)}
                   </SelectContent>
                 </Select>
               </div>
-              {admins.length > 0 ? (
-                <div className="space-y-1 sm:col-span-2">
-                  <Label htmlFor="tx-acct-admin">Admin Approver</Label>
-                  <Select value={toUserId || "__any__"} onValueChange={(v) => setToUserId(v === "__any__" ? "" : v)}>
-                    <SelectTrigger id="tx-acct-admin" className="w-full"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="__any__">Any Admin</SelectItem>
-                      {admins.map((u) => <SelectItem key={u.id} value={u.id}>{u.display_name || u.username}</SelectItem>)}
-                    </SelectContent>
-                  </Select>
-                </div>
-              ) : null}
-            </>
-          ) : null}
-
-          {activeKind === "float_funding" ? (
-            <>
-              {isAdmin ? (
-                <div className="space-y-1 sm:col-span-2">
-                  <Label htmlFor="tx-ff-from">From Cash Account<span className="text-destructive">*</span></Label>
-                  <Select value={fromAcctId} onValueChange={setFromAcctId}>
-                    <SelectTrigger id="tx-ff-from" className="w-full"><SelectValue placeholder="Select cash account…" /></SelectTrigger>
-                    <SelectContent>
-                      {cashAccounts.map((a) => <SelectItem key={a.id} value={a.id}>{a.code} — {a.name}</SelectItem>)}
-                    </SelectContent>
-                  </Select>
-                </div>
-              ) : null}
               <div className="space-y-1 sm:col-span-2">
                 <Label htmlFor="tx-ff-to">Issue Float To<span className="text-destructive">*</span></Label>
                 <Select value={toUserId} onValueChange={setToUserId}>
-                  <SelectTrigger id="tx-ff-to" className="w-full"><SelectValue placeholder="Select staff…" /></SelectTrigger>
+                  <SelectTrigger id="tx-ff-to" className="w-full"><SelectValue placeholder="Select cashier…" /></SelectTrigger>
                   <SelectContent>
-                    {(isAdmin ? [...accountants, ...cashiers] : cashiers).map((u) => (
+                    {cashiers.map((u) => (
                       <SelectItem key={u.id} value={u.id}>{u.display_name || u.username} ({roleLabel(u.role)})</SelectItem>
                     ))}
                   </SelectContent>
@@ -378,35 +308,6 @@ function TransferDialog({
                   </SelectContent>
                 </Select>
               </div>
-            </>
-          ) : null}
-
-          {activeKind === "collector_settlement" ? (
-            <>
-              <div className="space-y-1 sm:col-span-2">
-                <Label htmlFor="tx-cs-from">Collector<span className="text-destructive">*</span></Label>
-                <Select value={fromUserId} onValueChange={setFromUserId}>
-                  <SelectTrigger id="tx-cs-from" className="w-full"><SelectValue placeholder="Select collector…" /></SelectTrigger>
-                  <SelectContent>
-                    {collectors.map((u) => <SelectItem key={u.id} value={u.id}>{u.display_name || u.username}</SelectItem>)}
-                  </SelectContent>
-                </Select>
-              </div>
-              {!(isAccountant && channel === "Cash") ? (
-                <div className="space-y-1 sm:col-span-2">
-                  <Label htmlFor="tx-cs-to">Receive Into Account<span className="text-destructive">*</span></Label>
-                  <Select value={toAcctId} onValueChange={setToAcctId}>
-                    <SelectTrigger id="tx-cs-to" className="w-full"><SelectValue placeholder="Select account…" /></SelectTrigger>
-                    <SelectContent>
-                      {(channel === "Cash" ? cashAccounts : bankAccounts).map((a) => (
-                        <SelectItem key={a.id} value={a.id}>{a.code} — {a.name}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              ) : (
-                <p className="text-xs text-muted-foreground sm:col-span-2">Cash will be deposited into your Accountant Cash Register.</p>
-              )}
             </>
           ) : null}
 
@@ -440,12 +341,13 @@ function TransferDialog({
 }
 
 export function Transfers() {
-  const { user, can } = useAuth();
+  const { user, can, settings } = useAuth();
   const allowed = can("reconciliation", "view") && !user?.assigned_customers_only;
   const canCreate = can("reconciliation", "create") && !user?.assigned_customers_only && !user?.limited_visibility;
   const isAdmin = user?.role === "admin";
-  const isAccountant = user?.role === "accountant";
-  const isCashier = user?.role === "cashier" || user?.role === "custom";
+  const isCashier = !isAdmin;
+  const canPermanentDelete = Boolean(isAdmin && settings.allow_permanent_delete);
+  const shiftGateActive = settings.shift_gate_active;
 
   const [from, setFrom] = useState(() => monthStart(currentMonth()));
   const [to, setTo] = useState(() => monthEnd(currentMonth()));
@@ -459,6 +361,7 @@ export function Transfers() {
 
   const [modal, setModal] = useState<{ kind: TransferKind; editing: RegisterTransfer | null } | null>(null);
   const [voidTarget, setVoidTarget] = useState<RegisterTransfer | null>(null);
+  const [purgeTarget, setPurgeTarget] = useState<RegisterTransfer | null>(null);
 
   const load = useCallback(async () => {
     if (!allowed) return;
@@ -499,27 +402,28 @@ export function Transfers() {
     amount: (t) => num(t.amount),
   });
 
+  const filterKinds = useMemo(() => {
+    const set = new Set<string>(ACTIVE_KINDS);
+    for (const t of report?.transfers ?? []) set.add(t.transfer_kind);
+    return [...set];
+  }, [report?.transfers]);
+
   if (!allowed) return <Forbidden section="Handovers & Transfers" />;
 
   return (
     <div className="min-w-0 space-y-6">
       <PageHeader
         title="Handovers & Transfers"
-        description="Custody-tracked transfers: Cashier → Accountant → Admin / Bank, Opening Float funding, internal Contra transfers, and Collector settlements. Every transfer is two-sided with zero P&L impact."
+        description="Custody-tracked transfers: Cashier → Admin / Bank, Opening Float funding, and internal Contra transfers. Every transfer is two-sided with zero P&L impact."
         actions={
           canCreate && report ? (
             <div className="flex flex-wrap items-center gap-2">
               {isCashier ? (
                 <Button size="sm" onClick={() => setModal({ kind: "cashier_handover", editing: null })}>
-                  <HandCoins /> Hand Over Closed Shift
+                  <HandCoins /> {shiftGateActive ? "Hand Over Closed Shift" : "Hand Over Funds"}
                 </Button>
               ) : null}
-              {isAccountant ? (
-                <Button size="sm" onClick={() => setModal({ kind: "accountant_handover", editing: null })}>
-                  <HandCoins /> Hand Over to Admin / Bank
-                </Button>
-              ) : null}
-              {(isAdmin || isAccountant) ? (
+              {isAdmin ? (
                 <>
                   <Button variant="outline" size="sm" onClick={() => setModal({ kind: "float_funding", editing: null })}>
                     <Coins /> Issue Opening Float
@@ -527,11 +431,6 @@ export function Transfers() {
                   <Button variant="outline" size="sm" onClick={() => setModal({ kind: "contra", editing: null })}>
                     <ArrowRightLeft /> Contra Transfer
                   </Button>
-                  {(report.collector_users?.length ?? 0) > 0 ? (
-                    <Button variant="outline" size="sm" onClick={() => setModal({ kind: "collector_settlement", editing: null })}>
-                      <UserCheck /> Settle Collector
-                    </Button>
-                  ) : null}
                 </>
               ) : null}
             </div>
@@ -580,7 +479,7 @@ export function Transfers() {
                 <SelectTrigger size="sm" className="h-8 w-44" aria-label="Filter by transfer type"><SelectValue placeholder="All types" /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value={ALL_FILTER}>All types</SelectItem>
-                  {Object.entries(KIND_LABELS).map(([k, v]) => <SelectItem key={k} value={k}>{v}</SelectItem>)}
+                  {filterKinds.map((k) => <SelectItem key={k} value={k}>{KIND_LABELS[k] ?? k}</SelectItem>)}
                 </SelectContent>
               </Select>
               <Select value={statusFilter} onValueChange={setStatusFilter}>
@@ -596,7 +495,7 @@ export function Transfers() {
           </CardHeader>
 
           {sorted.rows.length === 0 ? (
-            <EmptyState title="No transfers found" description="Handovers, opening floats, contra transfers, and collector settlements will appear here." icon={<Repeat />} />
+            <EmptyState title="No transfers found" description="Handovers, opening floats, and contra transfers will appear here." icon={<Repeat />} />
           ) : (
             <div role="region" tabIndex={0} aria-label="Transfer register table" className="overflow-x-auto">
               <Table className="min-w-[960px]">
@@ -616,7 +515,7 @@ export function Transfers() {
                 <TableBody>
                   {sorted.rows.map((t) => {
                     const isMine = t.created_by === user?.id;
-                    const canEditRow = isMine && t.status !== "accepted";
+                    const canEditRow = isMine && t.status !== "accepted" && ACTIVE_KINDS.includes(t.transfer_kind);
                     const canVoidRow = (isMine && t.status !== "accepted") || isAdmin;
                     const stLabel = t.status === "accepted" ? "Accepted" : t.status === "rejected" ? "Rejected" : "Pending";
                     return (
@@ -652,8 +551,13 @@ export function Transfers() {
                               </Button>
                             ) : null}
                             {canVoidRow ? (
-                              <Button size="sm" variant="ghost" className="h-7 px-2 text-xs text-destructive hover:text-destructive" onClick={() => setVoidTarget(t)}>
+                              <Button size="sm" variant="ghost" className="h-7 px-2 text-xs text-destructive hover:text-destructive" aria-label="Void transfer" title="Void" onClick={() => setVoidTarget(t)}>
                                 <Trash2 className="size-3" />
+                              </Button>
+                            ) : null}
+                            {canPermanentDelete ? (
+                              <Button size="sm" variant="ghost" className="h-7 px-2 text-xs text-destructive hover:text-destructive" aria-label="Delete transfer permanently" title="Delete permanently" onClick={() => setPurgeTarget(t)}>
+                                <XCircle className="size-3" />
                               </Button>
                             ) : null}
                           </div>
@@ -691,6 +595,22 @@ export function Transfers() {
           await api.voidRow("register_transfers", voidTarget.id);
           notifyRegisterChanged();
           toast.success("Transfer voided and journal reversed.");
+          void load();
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(purgeTarget)}
+        onOpenChange={(next) => { if (!next) setPurgeTarget(null); }}
+        title="Permanently delete this transfer?"
+        description={purgeTarget ? `This permanently removes ${money(purgeTarget.amount)} (${KIND_LABELS[purgeTarget.transfer_kind] ?? purgeTarget.transfer_kind}) and its journal entries. This cannot be undone; a snapshot is kept in the Audit Trail.` : undefined}
+        confirmLabel="Delete permanently"
+        destructive
+        onConfirm={async () => {
+          if (!purgeTarget) return;
+          await api.deleteRowPermanently("register_transfers", purgeTarget.id);
+          notifyRegisterChanged();
+          toast.success("Transfer permanently deleted.");
           void load();
         }}
       />

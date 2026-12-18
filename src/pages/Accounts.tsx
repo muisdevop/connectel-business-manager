@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   Banknote, Building2, Landmark, Loader2, Pencil, Plus, RefreshCw, Repeat,
-  Smartphone, Trash2, Wallet,
+  Smartphone, Trash2, Wallet, XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/auth/AuthContext";
@@ -25,7 +25,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
-import { api, messageFor, newIdempotencyKey } from "@/lib/api";
+import { api, messageFor, newIdempotencyKey, notifyRegisterChanged } from "@/lib/api";
 import { currentMonth, formatDate, money, monthEnd, monthStart, num, todayISO } from "@/lib/format";
 import { roleLabel } from "@/lib/roles";
 import { Link } from "@/lib/router";
@@ -202,13 +202,11 @@ function AccountFormDialog({
 }
 
 export function Accounts() {
-  const { user, can } = useAuth();
+  const { user, can, settings } = useAuth();
   const isAdmin = user?.role === "admin";
-  const isAccountant = user?.role === "accountant";
-  const allowed = Boolean(
-    user && can("reconciliation", "view") && !user.assigned_customers_only && ["admin", "accountant", "viewer"].includes(user.role),
-  );
-  const canManage = (isAdmin || isAccountant) && can("reconciliation", "create");
+  const allowed = Boolean(isAdmin && can("reconciliation", "view") && !user.assigned_customers_only);
+  const canManage = isAdmin && can("reconciliation", "create");
+  const canPermanentDelete = Boolean(isAdmin && settings.allow_permanent_delete);
 
   const [from, setFrom] = useState(() => monthStart(currentMonth()));
   const [to, setTo] = useState(() => monthEnd(currentMonth()));
@@ -220,6 +218,7 @@ export function Accounts() {
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<AccountRegisterSummary | null>(null);
   const [voidTarget, setVoidTarget] = useState<AccountRegisterSummary | null>(null);
+  const [purgeTarget, setPurgeTarget] = useState<AccountRegisterSummary | null>(null);
   const [ledgerSearch, setLedgerSearch] = useState("");
 
   const load = useCallback(async () => {
@@ -270,15 +269,17 @@ export function Accounts() {
   if (!allowed) return <Forbidden section="Cash & Bank Accounts" />;
 
   const ct = report?.consolidated_totals;
-  const collectors = report?.collector_registers ?? [];
+  const collectors = (report?.collector_registers ?? []).filter((c) => num(c.gl_cash_balance) !== 0 || num(c.gl_bank_balance) !== 0);
+  const legacyParts = ct ? [
+    ct.accountants_cash !== 0 ? `legacy accountant ${money(ct.accountants_cash)}` : "",
+    ct.collectors_clearing !== 0 ? `legacy clearing ${money(ct.collectors_clearing)}` : "",
+  ].filter(Boolean) : [];
 
   return (
     <div className="min-w-0 space-y-6">
       <PageHeader
         title="Cash & Bank Accounts"
-        description={isAdmin
-          ? "Company treasury accounts (safe, banks, mobile wallets) and consolidated custody position across all roles."
-          : "Company bank & wallet accounts plus your permitted custody registers. Office cash safe is restricted to Admin."}
+        description="Company treasury accounts (safe, banks, mobile wallets) and consolidated custody position across Office and Cashier drawers."
         actions={
           canManage ? (
             <div className="flex flex-wrap items-center gap-2">
@@ -308,25 +309,19 @@ export function Accounts() {
         <>
           {/* Consolidated Company Funds */}
           {ct ? (
-            <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
               <KpiCard
-                label={isAdmin ? "Total Company Funds" : "Visible Total Funds"}
+                label="Total Company Funds"
                 value={money(ct.grand_total_funds)}
                 icon={Landmark}
                 tone="positive"
-                hint={ct.collectors_clearing !== 0 ? `Includes Collector clearing ${money(ct.collectors_clearing)}` : "Strictly conserved across transfers"}
+                hint={legacyParts.length > 0 ? `Includes ${legacyParts.join(", ")}` : "Strictly conserved across transfers"}
               />
               <KpiCard
                 label="Office Treasury"
                 value={money(ct.office_total)}
                 icon={Wallet}
-                hint={isAdmin ? `Cash ${money(ct.office_cash)} · Bank ${money(ct.office_bank)} · Wallet ${money(ct.office_wallet)}` : `Bank ${money(ct.office_bank)} · Wallet ${money(ct.office_wallet)}`}
-              />
-              <KpiCard
-                label="Accountant Registers"
-                value={money(ct.accountants_cash)}
-                icon={Banknote}
-                hint={`${report?.accountant_registers?.length ?? 0} accountant(s)`}
+                hint={`Cash ${money(ct.office_cash)} · Bank ${money(ct.office_bank)} · Wallet ${money(ct.office_wallet)}`}
               />
               <KpiCard
                 label="Cashier Drawers"
@@ -387,6 +382,11 @@ export function Accounts() {
                       {isAdmin && !acct.is_system ? (
                         <Button size="sm" variant="ghost" className="h-7 text-xs text-destructive hover:text-destructive" onClick={() => setVoidTarget(acct)}>
                           <Trash2 className="size-3" /> Void
+                        </Button>
+                      ) : null}
+                      {canPermanentDelete && !acct.is_system ? (
+                        <Button size="sm" variant="ghost" className="h-7 text-xs text-destructive hover:text-destructive" onClick={() => setPurgeTarget(acct)}>
+                          <XCircle className="size-3" /> Delete permanently
                         </Button>
                       ) : null}
                     </div>
@@ -461,19 +461,14 @@ export function Accounts() {
             </Card>
           ) : null}
 
-          {/* Collector Clearing Balances */}
+          {/* Legacy Clearing Balances (shown only if non-zero) */}
           {collectors.length > 0 ? (
             <Card className="gap-0 overflow-hidden py-0">
               <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 border-b bg-muted/30 py-3.5">
                 <div>
-                  <CardTitle className="text-base">Collector Clearing (GL 1030 / 1035)</CardTitle>
-                  <CardDescription>Field collections stay in Collector Clearing until settled into your register or bank account.</CardDescription>
+                  <CardTitle className="text-base">Legacy Clearing (GL 1030 / 1035)</CardTitle>
+                  <CardDescription>Historical unsettled balances from retired collector accounts. Clear via manual journal entry if needed.</CardDescription>
                 </div>
-                {canManage ? (
-                  <Button size="sm" variant="outline" asChild>
-                    <Link to="/transfers"><Repeat /> Settle Collector</Link>
-                  </Button>
-                ) : null}
               </CardHeader>
               <div role="region" tabIndex={0} aria-label="Collector clearing balances" className="overflow-x-auto">
                 <Table className="min-w-[540px]">
@@ -515,6 +510,22 @@ export function Accounts() {
           if (!voidTarget) return;
           await api.voidRow("accounts", voidTarget.id);
           toast.success(`Voided account ${voidTarget.code}.`);
+          void load();
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(purgeTarget)}
+        onOpenChange={(next) => { if (!next) setPurgeTarget(null); }}
+        title={`Permanently delete account ${purgeTarget?.code}?`}
+        description="This permanently removes the account and its opening balance journal entry. Accounts with recorded transactions or transfers cannot be deleted. A snapshot is kept in the Audit Trail."
+        confirmLabel="Delete permanently"
+        destructive
+        onConfirm={async () => {
+          if (!purgeTarget) return;
+          await api.deleteRowPermanently("accounts", purgeTarget.id);
+          notifyRegisterChanged();
+          toast.success(`Permanently deleted account ${purgeTarget.code}.`);
           void load();
         }}
       />

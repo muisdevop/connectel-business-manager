@@ -42,7 +42,6 @@ export function StartDayDialog({
 }) {
   const { user } = useAuth();
   const isAdmin = user?.role === "admin";
-  const isAccountant = user?.role === "accountant";
   const [override, setOverride] = useState(false);
   const [openingCash, setOpeningCash] = useState("0");
   const [openingBank, setOpeningBank] = useState("0");
@@ -129,21 +128,15 @@ export function StartDayDialog({
               <span className="text-muted-foreground">Locked Opening Cash</span>
               <span className="font-semibold tabular-nums">{money(expectedOpening.cash)}</span>
             </div>
-            {!isAccountant ? (
-              <div className="flex items-center justify-between">
-                <span className="text-muted-foreground">Locked Opening Bank / Wallet</span>
-                <span className="font-semibold tabular-nums">{money(expectedOpening.bank)}</span>
-              </div>
-            ) : (
-              <p className="text-xs text-muted-foreground">
-                Your non-cash (Bank/Wallet) entries post directly to the selected company account.
-              </p>
-            )}
+            <div className="flex items-center justify-between">
+              <span className="text-muted-foreground">Locked Opening Bank / Wallet</span>
+              <span className="font-semibold tabular-nums">{money(expectedOpening.bank)}</span>
+            </div>
           </div>
 
           {!isAdmin ? (
             <p className="text-xs text-muted-foreground">
-              Need extra cash float for today? Open your shift first, then accept an <strong>Opening Float</strong> transfer issued by an {isAccountant ? "Admin" : "Accountant or Admin"}.
+              Need extra cash float for today? Open your shift first, then accept an <strong>Opening Float</strong> transfer issued by an Admin.
             </p>
           ) : (
             <div className="space-y-3 rounded-lg border p-3">
@@ -207,8 +200,7 @@ export function CloseDayWizardDialog({
 }) {
   const { user } = useAuth();
   const isAdmin = user?.role === "admin";
-  const isAccountant = user?.role === "accountant";
-  const isCashier = !isAdmin && !isAccountant;
+  const isCashier = !isAdmin;
   const totalSteps = isAdmin ? 3 : 4;
 
   const [step, setStep] = useState(1);
@@ -229,7 +221,7 @@ export function CloseDayWizardDialog({
 
   const cashAccounts = useMemo(() => targetAccounts.filter((a) => a.account_type === "cash" && a.is_active !== false), [targetAccounts]);
   const bankAccounts = useMemo(() => targetAccounts.filter((a) => a.account_type !== "cash" && a.is_active !== false), [targetAccounts]);
-  const accountants = useMemo(() => upperUsers.filter((u) => u.role === "accountant"), [upperUsers]);
+  void upperUsers;
 
   useEffect(() => {
     if (!open) return;
@@ -244,12 +236,8 @@ export function CloseDayWizardDialog({
     setHandoverRef("");
     setNotes(session.notes ?? "");
     setError(null);
-    if (isCashier) {
-      if (accountants[0]) setHandoverCashDest(`user:${accountants[0].id}`);
-      else if (cashAccounts[0]) setHandoverCashDest(`acct:${cashAccounts[0].id}`);
-    } else if (isAccountant) {
-      if (cashAccounts[0]) setHandoverCashDest(`acct:${cashAccounts[0].id}`);
-      else if (bankAccounts[0]) setHandoverCashDest(`acct:${bankAccounts[0].id}`);
+    if (isCashier && cashAccounts[0]) {
+      setHandoverCashDest(`acct:${cashAccounts[0].id}`);
     }
     if (bankAccounts[0]) setHandoverBankAcct(bankAccounts[0].id);
     setHandoverBankUser("__any__");
@@ -268,9 +256,9 @@ export function CloseDayWizardDialog({
   }, [useDenoms, denomTotal]);
 
   const parsedCash = actualCash === "" ? NaN : round2(Number(actualCash));
-  const parsedBank = isAccountant ? 0 : (actualBank === "" ? 0 : round2(Number(actualBank)));
+  const parsedBank = actualBank === "" ? 0 : round2(Number(actualBank));
   const cashDiff = Number.isFinite(parsedCash) ? round2(parsedCash - session.expected_cash) : 0;
-  const bankDiff = isAccountant || !Number.isFinite(parsedBank) ? 0 : round2(parsedBank - session.expected_bank);
+  const bankDiff = !Number.isFinite(parsedBank) ? 0 : round2(parsedBank - session.expected_bank);
   const hasVariance = cashDiff !== 0 || bankDiff !== 0;
 
   const existingHoCash = round2(num(session.handover_cash_accepted) + num(session.handover_cash_pending));
@@ -286,7 +274,7 @@ export function CloseDayWizardDialog({
     if (step === 1) return blockers.length === 0;
     if (step === 2) {
       if (!Number.isFinite(parsedCash) || parsedCash < 0) return false;
-      if (!isAccountant && (!Number.isFinite(parsedBank) || parsedBank < 0)) return false;
+      if (!Number.isFinite(parsedBank) || parsedBank < 0) return false;
       return true;
     }
     if (step === 3) {
@@ -351,7 +339,7 @@ export function CloseDayWizardDialog({
         date: session.date,
         version: session.version,
         actual_closing_cash: parsedCash,
-        actual_closing_bank: isAccountant ? null : parsedBank,
+        actual_closing_bank: parsedBank,
         variance_reason: hasVariance ? varianceReason.trim() : undefined,
         denominations: denomPayload,
         handover_cash: hoCashAmt > 0 ? hoCashAmt : 0,
@@ -451,19 +439,10 @@ export function CloseDayWizardDialog({
                 <p className="text-muted-foreground">Expected Cash</p>
                 <p className="text-base font-semibold tabular-nums">{money(session.expected_cash)}</p>
               </div>
-              {!isAccountant ? (
-                <div>
-                  <p className="text-muted-foreground">Expected Bank / Wallet</p>
-                  <p className="text-base font-semibold tabular-nums">{money(session.expected_bank)}</p>
-                </div>
-              ) : (
-                <div>
-                  <p className="text-muted-foreground">Bank/Wallet Posted Today</p>
-                  <p className="text-sm font-medium tabular-nums">
-                    In {money(session.bank_activity_received)} · Out {money(session.bank_activity_paid)}
-                  </p>
-                </div>
-              )}
+              <div>
+                <p className="text-muted-foreground">Expected Bank / Wallet</p>
+                <p className="text-base font-semibold tabular-nums">{money(session.expected_bank)}</p>
+              </div>
             </div>
           </div>
         ) : null}
@@ -534,23 +513,21 @@ export function CloseDayWizardDialog({
                 <p className="text-xs text-muted-foreground tabular-nums">Expected: {money(session.expected_cash)}</p>
               </div>
 
-              {!isAccountant ? (
-                <div className="space-y-1.5">
-                  <Label htmlFor="cd-bank">
-                    Actual Bank / Wallet Closing (Rs){session.expected_bank !== 0 ? <span className="text-destructive">*</span> : null}
-                  </Label>
-                  <Input
-                    id="cd-bank"
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={actualBank}
-                    onChange={(e) => setActualBank(e.target.value)}
-                    className="tabular-nums"
-                  />
-                  <p className="text-xs text-muted-foreground tabular-nums">Expected: {money(session.expected_bank)}</p>
-                </div>
-              ) : null}
+              <div className="space-y-1.5">
+                <Label htmlFor="cd-bank">
+                  Actual Bank / Wallet Closing (Rs){session.expected_bank !== 0 ? <span className="text-destructive">*</span> : null}
+                </Label>
+                <Input
+                  id="cd-bank"
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={actualBank}
+                  onChange={(e) => setActualBank(e.target.value)}
+                  className="tabular-nums"
+                />
+                <p className="text-xs text-muted-foreground tabular-nums">Expected: {money(session.expected_bank)}</p>
+              </div>
             </div>
           </div>
         ) : null}
@@ -575,19 +552,17 @@ export function CloseDayWizardDialog({
                   {cashDiff === 0 ? "Balanced" : `${cashDiff > 0 ? "+" : ""}${money(cashDiff)}`}
                 </span>
               </div>
-              {!isAccountant ? (
-                <div className="grid grid-cols-4 gap-2 tabular-nums">
-                  <span className="font-medium">Bank / Wallet</span>
-                  <span className="text-right">{money(session.expected_bank)}</span>
-                  <span className="text-right">{money(parsedBank)}</span>
-                  <span className={cn(
-                    "text-right font-semibold",
-                    bankDiff < 0 ? "text-destructive" : bankDiff > 0 ? "text-amber-600 dark:text-amber-400" : "text-emerald-600 dark:text-emerald-400",
-                  )}>
-                    {bankDiff === 0 ? "Balanced" : `${bankDiff > 0 ? "+" : ""}${money(bankDiff)}`}
-                  </span>
-                </div>
-              ) : null}
+              <div className="grid grid-cols-4 gap-2 tabular-nums">
+                <span className="font-medium">Bank / Wallet</span>
+                <span className="text-right">{money(session.expected_bank)}</span>
+                <span className="text-right">{money(parsedBank)}</span>
+                <span className={cn(
+                  "text-right font-semibold",
+                  bankDiff < 0 ? "text-destructive" : bankDiff > 0 ? "text-amber-600 dark:text-amber-400" : "text-emerald-600 dark:text-emerald-400",
+                )}>
+                  {bankDiff === 0 ? "Balanced" : `${bankDiff > 0 ? "+" : ""}${money(bankDiff)}`}
+                </span>
+              </div>
             </div>
 
             {hasVariance ? (
@@ -660,21 +635,11 @@ export function CloseDayWizardDialog({
                   <Select value={handoverCashDest} onValueChange={setHandoverCashDest}>
                     <SelectTrigger id="cd-ho-dest" className="w-full"><SelectValue placeholder="Select destination…" /></SelectTrigger>
                     <SelectContent>
-                      {isCashier ? accountants.map((u) => (
-                        <SelectItem key={`user:${u.id}`} value={`user:${u.id}`}>
-                          {u.display_name || u.username} (Accountant Register)
-                        </SelectItem>
-                      )) : null}
                       {cashAccounts.map((a) => (
                         <SelectItem key={`acct:${a.id}`} value={`acct:${a.id}`}>
                           {a.code} — {a.name} (Admin)
                         </SelectItem>
                       ))}
-                      {isAccountant ? bankAccounts.map((a) => (
-                        <SelectItem key={`acct:${a.id}`} value={`acct:${a.id}`}>
-                          {a.code} — {a.name} (Bank Deposit)
-                        </SelectItem>
-                      )) : null}
                     </SelectContent>
                   </Select>
                 </div>

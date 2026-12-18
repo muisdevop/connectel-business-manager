@@ -7,7 +7,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { createPool, createPostgresDb } from './db-postgres.mjs';
-import { FINANCIAL_TABLES, permissionsFor, ROLES } from '../functions/rbac.mjs';
+import { FINANCIAL_TABLES, LEGACY_ROLES, permissionsFor } from '../functions/rbac.mjs';
 import { seedAll, seedDefaultAccounts } from '../functions/seed.mjs';
 import { backfillJournal } from '../functions/journal.mjs';
 
@@ -23,9 +23,7 @@ function accountsFromEnv() {
   });
   return [
     pick('admin', 'admin', 'Owner / Admin'),
-    pick('accountant', 'accountant', 'Accountant'),
-    pick('cashier', 'cashier', 'Cashier / Entry'),
-    pick('viewer', 'viewer', 'Viewer'),
+    pick('cashier', 'cashier', 'Cashier'),
   ];
 }
 
@@ -251,7 +249,7 @@ async function main() {
             ELSE 'admin' END
           FROM app.users creator, app.users editor
           WHERE creator.id = r.created_by AND editor.id = r.updated_by
-        ), 'admin') WHERE r.financial_role IS NULL`, [ROLES]);
+        ), 'admin') WHERE r.financial_role IS NULL`, [['admin', 'accountant', 'cashier', 'collector', 'viewer']]);
     }
     await pool.query(`
       BEGIN;
@@ -303,10 +301,9 @@ async function main() {
     `);
     // Presets were copied into user rows. Only upgrade unchanged snapshots
     // once, so later permission changes (including dashboard opt-outs) stick.
-    for (const role of ['cashier', 'collector']) {
+    for (const role of ['cashier']) {
       const previous = permissionsFor(role);
       previous.dashboard = [];
-      if (role === 'collector') previous.expenses = [];
       await pool.query(`
         WITH first_run AS (
           INSERT INTO app.app_settings (key, value, updated_at, version)
@@ -316,6 +313,16 @@ async function main() {
         WHERE role = $3 AND permissions = $4::jsonb AND EXISTS (SELECT 1 FROM first_run)
       `, [`live_dashboard_${role}_v1`, permissionsFor(role), role, previous]);
     }
+    // Safely deactivate accounts with retired roles (accountant, collector, viewer)
+    // and revoke their active sessions while preserving rows for audit references.
+    await pool.query(`
+      UPDATE app.sessions SET revoked_at = NOW()
+      WHERE revoked_at IS NULL AND user_id IN (SELECT id FROM app.users WHERE role = ANY($1::text[]))
+    `, [LEGACY_ROLES]);
+    await pool.query(`
+      UPDATE app.users SET is_active = false, updated_at = NOW(), version = version + 1
+      WHERE role = ANY($1::text[]) AND is_active = true
+    `, [LEGACY_ROLES]);
     console.log('[migrate] column upgrades applied');
 
     const db = createPostgresDb(pool);

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import {
   ArrowUpRight, CalendarClock, CheckCircle2, Contact, Eye, Loader2, MoreHorizontal,
   Network, Pencil, Plus, RefreshCw, Router, Search, Settings2, Tag, Trash2,
-  TriangleAlert, UserCheck, Users as UsersIcon, UserX, Wallet,
+  TriangleAlert, UserCheck, Users as UsersIcon, UserX, Wallet, XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/auth/AuthContext";
@@ -49,11 +49,12 @@ const ALL = "__all__";
 const CUSTOM = "__custom__";
 
 export function Customers() {
-  const { user, can, meta } = useAuth();
+  const { user, can, meta, settings } = useAuth();
   const canView = can("customers", "view");
   const canCreate = can("customers", "create");
   const canEdit = can("customers", "edit");
   const canDelete = can("customers", "delete");
+  const canPermanentDelete = Boolean(user?.role === "admin" && settings.allow_permanent_delete);
   const canLedgerCreate = can("ledger", "create");
   const canEmployeesView = can("employees", "view");
   const limitedVisibility = Boolean(user?.limited_visibility);
@@ -103,6 +104,7 @@ export function Customers() {
   const [formMode, setFormMode] = useState<"create" | "edit">("create");
   const [editRow, setEditRow] = useState<Row | null>(null);
   const [voidTarget, setVoidTarget] = useState<Row | null>(null);
+  const [purgeTarget, setPurgeTarget] = useState<Row | null>(null);
   const [migrateTarget, setMigrateTarget] = useState<Row | null>(null);
   const [rechargeTarget, setRechargeTarget] = useState<Row | null>(null);
   const [customizeOpen, setCustomizeOpen] = useState(false);
@@ -824,6 +826,12 @@ export function Customers() {
                                     ) : null}
                                   </>
                                 ) : null}
+                                {canPermanentDelete ? (
+                                  <>
+                                    {r.voided || !canDelete ? <DropdownMenuSeparator /> : null}
+                                    <DropdownMenuItem variant="destructive" onClick={() => setPurgeTarget(r)}><XCircle /> Delete permanently</DropdownMenuItem>
+                                  </>
+                                ) : null}
                               </DropdownMenuContent>
                             </DropdownMenu>
                           </TableCell>
@@ -1094,6 +1102,22 @@ export function Customers() {
         confirmLabel="Void customer"
         destructive
         onConfirm={confirmVoid}
+      />
+
+      <ConfirmDialog
+        open={Boolean(purgeTarget)}
+        onOpenChange={(open) => { if (!open) setPurgeTarget(null); }}
+        title={`Permanently delete customer ${String(purgeTarget?.name ?? "")}?`}
+        description="This permanently removes this customer record. Customers who still have ledger or income entries cannot be deleted. A snapshot is kept in the Audit Trail."
+        confirmLabel="Delete permanently"
+        destructive
+        onConfirm={async () => {
+          if (!purgeTarget) return;
+          await api.deleteRowPermanently("customers", purgeTarget.id);
+          toast.success("Customer permanently deleted.");
+          setPurgeTarget(null);
+          void load();
+        }}
       />
     </div>
   );
@@ -1480,7 +1504,7 @@ export function CustomerDialog({
             </div>
             {canEmployeesView ? (
               <div className="space-y-1.5 sm:col-span-2">
-                <Label htmlFor="c-collector">Assigned Collector (Employee)</Label>
+                <Label htmlFor="c-collector">Assigned Staff (Employee)</Label>
                 <Select value={assignedEmployeeId} onValueChange={setAssignedEmployeeId}>
                   <SelectTrigger id="c-collector" className="w-full"><SelectValue placeholder="Unassigned" /></SelectTrigger>
                   <SelectContent>

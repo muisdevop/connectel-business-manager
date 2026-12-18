@@ -191,6 +191,9 @@ export async function updateUser(ctx, id) {
   if (body.is_active !== undefined) {
     if (typeof body.is_active !== 'boolean') throw new AppError('invalid_input', 400);
     if (id === user.id && body.is_active === false) throw new AppError('cannot_modify_self', 403);
+    if (body.is_active === true && !isValidUserRole(patch.role ?? target.role)) {
+      throw Object.assign(new AppError('invalid_role', 400), { field: 'role' });
+    }
     patch.is_active = body.is_active;
   }
   if (body.display_name !== undefined) patch.display_name = displayName(body.display_name, target.username);

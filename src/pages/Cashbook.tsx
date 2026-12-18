@@ -292,7 +292,7 @@ export function Cashbook() {
   const { user, can } = useAuth();
   const allowed = (can("cashbook", "view") || can("reconciliation", "view")) && !user?.assigned_customers_only;
   const isCashier = user?.role === "cashier" || user?.role === "custom";
-  const canPostManual = (user?.role === "admin" || user?.role === "accountant") && can("cashbook", "create");
+  const canPostManual = user?.role === "admin" && can("cashbook", "create");
 
   const [tab, setTab] = useState("cashbook");
   const [from, setFrom] = useState(() => monthStart(currentMonth()));

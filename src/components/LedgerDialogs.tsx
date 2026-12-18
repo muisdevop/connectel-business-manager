@@ -162,7 +162,7 @@ export function QuickPaymentDialog({
           <DialogTitle>Record Customer Payment</DialogTitle>
           <DialogDescription>
             {user?.role === "cashier"
-              ? "An Admin, Owner or Accountant must approve this payment before it appears in Income and reduces the subscriber balance."
+              ? "An Admin / Owner must approve this payment before it appears in Income and reduces the subscriber balance."
               : "Saves to Customer Ledger and automatically updates Income and pending balances."}
           </DialogDescription>
         </DialogHeader>

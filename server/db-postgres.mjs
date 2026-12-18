@@ -44,6 +44,7 @@ export function createPostgresDb(pool, { schema = 'app' } = {}) {
     const run = async () => {
       try {
         if (op === 'update' && filters.length === 0) throw new Error('update_requires_filter');
+        if (op === 'delete' && filters.length === 0 && !payload?.allowAll) throw new Error('delete_requires_filter');
         const whereText = filters.length
           ? ' WHERE ' + filters.map(([col], i) => `${ident(col)} = $${i + 1}`).join(' AND ')
           : '';
@@ -143,7 +144,8 @@ export function createPostgresDb(pool, { schema = 'app' } = {}) {
         select: (columns) => builder(name, 'read', null).select(columns),
         insertIfAbsent: (row, options) => builder(name, 'insert', { row, onConflict: options?.onConflict }),
         update: (row) => builder(name, 'update', { row }),
-        deleteAll: () => builder(name, 'delete', null),
+        delete: () => builder(name, 'delete', { allowAll: false }),
+        deleteAll: () => builder(name, 'delete', { allowAll: true }),
       };
     },
   };

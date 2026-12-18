@@ -8,15 +8,16 @@ import type { RegisterStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 export function RegisterStatusBar() {
-  const { user, can } = useAuth();
+  const { user, can, settings } = useAuth();
   const path = useRoute();
   const [status, setStatus] = useState<RegisterStatus | null>(null);
 
   const visible = Boolean(
-    user && (
-      (can("reconciliation", "create") && !user.assigned_customers_only && !user.limited_visibility)
-      || user.role === "collector"
-    ),
+    user &&
+    settings.shift_gate_active &&
+    can("reconciliation", "create") &&
+    !user.assigned_customers_only &&
+    !user.limited_visibility,
   );
 
   const refresh = useCallback(async () => {
@@ -39,7 +40,7 @@ export function RegisterStatusBar() {
     return () => window.removeEventListener("app:register-changed", onChanged);
   }, [visible, refresh]);
 
-  if (!visible || !status) return null;
+  if (!visible || !status || status.shift_gate_active === false) return null;
 
   if (!status.requires_own_register) {
     // Collector / non-register user: show office day status

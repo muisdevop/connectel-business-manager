@@ -17,6 +17,7 @@ import {
 } from './journal.mjs';
 import { recordEvent } from './audit.mjs';
 import { sha256Hex } from './sessions.mjs';
+import { isShiftGatePaused, loadSystemSettings } from './settings.mjs';
 
 const isUuid = (v) => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
 const PKR_NOTES = ['5000', '1000', '500', '100', '50', '20', '10'];
@@ -67,6 +68,8 @@ export async function findOpenSessionForOwner(db, owner) {
 }
 
 export async function assertOwnerRegisterOpen(db, owner, date, { codeIfNotOpen = 'register_not_open', codeIfClosed = 'register_closed', scope = null } = {}) {
+  const settings = await loadSystemSettings(db);
+  if (isShiftGatePaused(settings)) return null;
   const rec = await findOwnerSession(db, owner, date);
   const resolvedScope = scope ?? (owner === 'office' ? 'office' : 'personal');
   if (!rec) {
@@ -87,6 +90,8 @@ export async function assertRegisterOpen(db, user, date) {
 }
 
 export async function assertRegisterNotClosedForOwner(db, owner, date) {
+  const settings = await loadSystemSettings(db);
+  if (isShiftGatePaused(settings)) return;
   const rec = await findOwnerSession(db, owner, date);
   if (rec && isSessionClosed(rec)) {
     throw Object.assign(new AppError('register_closed', 409), { details: { date, scope: owner === 'office' ? 'office' : 'personal' } });
@@ -126,23 +131,12 @@ export function canUserReviewTransfer(user, transfer) {
     return transfer.to_user_id === user.id;
   }
   if (resolveAssignedOnly(user) || resolveLimitedVisibility(user)) return false;
-  if (!['admin', 'accountant'].includes(user.role)) return false;
+  if (user.role !== 'admin') return false;
   if (!can(user, 'reconciliation', 'edit')) return false;
-
-  if (transfer.to_user_id) {
-    return transfer.to_user_id === user.id;
+  if (transfer.to_user_id && transfer.to_user_id !== user.id) {
+    return false;
   }
-  if (transfer.transfer_kind === 'accountant_handover') {
-    return user.role === 'admin';
-  }
-  if (transfer.transfer_kind === 'cashier_handover') {
-    if ((transfer.to_register_owner || 'office') !== 'office') {
-      return transfer.to_register_owner === user.id;
-    }
-    if ((transfer.channel || 'Cash') === 'Bank') return user.role === 'admin' || user.role === 'accountant';
-    return user.role === 'admin';
-  }
-  return user.role === 'admin';
+  return true;
 }
 
 export async function getBlockersForClose(db, user, owner, date, fullData = null) {
@@ -162,7 +156,7 @@ export async function getBlockersForClose(db, user, owner, date, fullData = null
       blockers.push({
         code: 'pending_entries_exist',
         count: pendingEntries.length,
-        message: `${pendingEntries.length} entry/entries on ${date} are still awaiting Accountant/Admin approval.`,
+        message: `${pendingEntries.length} entry/entries on ${date} are still awaiting Admin approval.`,
       });
     }
   }
@@ -181,9 +175,9 @@ export async function getBlockersForClose(db, user, owner, date, fullData = null
     });
   }
 
-  // Open subordinate registers on the same date
-  if (user.role === 'accountant' || user.role === 'admin') {
-    const subRoles = user.role === 'admin' ? ['cashier', 'accountant', 'custom'] : ['cashier'];
+  // Open subordinate registers on the same date (Admin monitors Cashier & Custom shifts)
+  if (user.role === 'admin') {
+    const subRoles = ['cashier', 'custom'];
     const openSubs = data.reconciliation.filter((r) => {
       if (r.date !== date || isSessionClosed(r)) return false;
       if ((r.register_owner ?? 'office') === owner) return false;
@@ -214,7 +208,7 @@ export async function getRegisterStatus({ db, user, url }) {
   const owner = hasOwnRegister ? registerOwner(user) : 'office';
   const ownerRole = hasOwnRegister ? (owner === 'office' ? 'admin' : user.role) : 'admin';
 
-  const data = await loadFullAccountingData(db);
+  const [data, settings] = await Promise.all([loadFullAccountingData(db), loadSystemSettings(db)]);
   const openRec = data.reconciliation.find((r) => (r.register_owner ?? 'office') === owner && !isSessionClosed(r)) ?? null;
   const officeRec = data.reconciliation.find((r) => (r.register_owner ?? 'office') === 'office' && r.date === dateParam) ?? null;
   const officeOpenRec = data.reconciliation.find((r) => (r.register_owner ?? 'office') === 'office' && !isSessionClosed(r)) ?? null;
@@ -245,6 +239,9 @@ export async function getRegisterStatus({ db, user, url }) {
     pending_handovers_in,
     pending_handovers_out,
     gl_balance: owner === 'office' ? null : (gl.byOwner.get(owner) ?? { cash: 0, bank: 0 }),
+    shift_gate_active: settings.shift_gate_active,
+    shift_gate_paused: settings.shift_gate_paused,
+    shift_gate_paused_until: settings.shift_gate_paused_until,
   });
 }
 
@@ -273,7 +270,7 @@ export async function openRegister({ db, user, request }) {
     throw Object.assign(new AppError('date_exists', 409), { details: { date } });
   }
 
-  const data = await loadFullAccountingData(db);
+  const [data, settings] = await Promise.all([loadFullAccountingData(db), loadSystemSettings(db)]);
   const expected = computeExpectedOpening(data, owner, ownerRole, date);
 
   let openingCash = expected.cash;
@@ -381,32 +378,22 @@ async function createAtomicHandover(db, user, data, {
   let resolvedUserId = toUserId || null;
 
   if (kind === 'cashier_handover') {
-    if (channel === 'Cash') {
-      if (resolvedUserId) {
-        const target = data.userMap.get(resolvedUserId);
-        if (!target || target.is_active === false || !['accountant', 'admin'].includes(target.role)) {
-          throw Object.assign(new AppError('invalid_input', 400), { field: 'handover_cash_to_user_id' });
-        }
-        if (target.role === 'accountant') {
-          toRegisterOwner = target.id;
-          resolvedAccountId = null;
-        } else {
-          toRegisterOwner = 'office';
-          const acct = resolvedAccountId ? acctMap.get(resolvedAccountId)
-            : active(data.accounts).find((a) => a.code === 'CASH-OFFICE' && a.is_active !== false);
-          if (!acct || acct.is_active === false || acct.account_type !== 'cash') {
-            throw Object.assign(new AppError('invalid_input', 400), { field: 'handover_cash_to_account_id' });
-          }
-          resolvedAccountId = acct.id;
-        }
-      } else {
-        const acct = resolvedAccountId ? acctMap.get(resolvedAccountId)
-          : active(data.accounts).find((a) => a.code === 'CASH-OFFICE' && a.is_active !== false);
-        if (!acct || acct.is_active === false || acct.account_type !== 'cash') {
-          throw Object.assign(new AppError('invalid_input', 400), { field: 'handover_cash_to_account_id' });
-        }
-        resolvedAccountId = acct.id;
+    if (resolvedUserId) {
+      const target = data.userMap.get(resolvedUserId);
+      if (!target || target.is_active === false || target.role !== 'admin') {
+        throw Object.assign(new AppError('invalid_input', 400), {
+          field: channel === 'Cash' ? 'handover_cash_to_user_id' : 'handover_bank_to_user_id',
+        });
       }
+    }
+    toRegisterOwner = 'office';
+    if (channel === 'Cash') {
+      const acct = resolvedAccountId ? acctMap.get(resolvedAccountId)
+        : active(data.accounts).find((a) => a.code === 'CASH-OFFICE' && a.is_active !== false);
+      if (!acct || acct.is_active === false || acct.account_type !== 'cash') {
+        throw Object.assign(new AppError('invalid_input', 400), { field: 'handover_cash_to_account_id' });
+      }
+      resolvedAccountId = acct.id;
     } else {
       const acct = resolvedAccountId ? acctMap.get(resolvedAccountId)
         : active(data.accounts).find((a) => a.code === 'BANK-MAIN' && a.is_active !== false);
@@ -414,27 +401,9 @@ async function createAtomicHandover(db, user, data, {
         throw Object.assign(new AppError('invalid_input', 400), { field: 'handover_bank_to_account_id' });
       }
       resolvedAccountId = acct.id;
-      if (resolvedUserId) {
-        const target = data.userMap.get(resolvedUserId);
-        if (!target || target.is_active === false || !['accountant', 'admin'].includes(target.role)) {
-          throw Object.assign(new AppError('invalid_input', 400), { field: 'handover_bank_to_user_id' });
-        }
-      }
     }
-  } else if (kind === 'accountant_handover') {
-    toRegisterOwner = 'office';
-    const acct = resolvedAccountId ? acctMap.get(resolvedAccountId)
-      : active(data.accounts).find((a) => a.code === 'CASH-OFFICE' && a.is_active !== false);
-    if (!acct || acct.is_active === false) {
-      throw Object.assign(new AppError('invalid_input', 400), { field: 'handover_cash_to_account_id' });
-    }
-    resolvedAccountId = acct.id;
-    if (resolvedUserId) {
-      const target = data.userMap.get(resolvedUserId);
-      if (!target || target.is_active === false || target.role !== 'admin') {
-        throw Object.assign(new AppError('invalid_input', 400), { field: 'handover_cash_to_user_id' });
-      }
-    }
+  } else {
+    throw new AppError('forbidden', 403);
   }
 
   const id = crypto.randomUUID();
@@ -492,7 +461,7 @@ export async function closeRegister({ db, user, request }) {
   if (!current) throw Object.assign(new AppError('register_not_open', 409), { details: { date } });
   if (isSessionClosed(current) || current.version !== version) throw new AppError('write_conflict', 409);
 
-  const data = await loadFullAccountingData(db);
+  const [data, settings] = await Promise.all([loadFullAccountingData(db), loadSystemSettings(db)]);
   const blockers = await getBlockersForClose(db, user, owner, date, data);
   if (blockers.length > 0) {
     throw Object.assign(new AppError(blockers[0].code, 409), { details: { blockers, ...blockers[0] } });
@@ -588,9 +557,8 @@ export async function closeRegister({ db, user, request }) {
 
   const createdTransfers = [];
   if (handoverCash > 0) {
-    const kind = ownerRole === 'accountant' ? 'accountant_handover' : 'cashier_handover';
     const ho = await createAtomicHandover(db, user, data, {
-      date, kind, channel: 'Cash', amount: handoverCash,
+      date, kind: 'cashier_handover', channel: 'Cash', amount: handoverCash,
       toUserId: isUuid(body?.handover_cash_to_user_id) ? body.handover_cash_to_user_id : null,
       toAccountId: isUuid(body?.handover_cash_to_account_id) ? body.handover_cash_to_account_id : null,
       reference: body?.handover_reference,
@@ -629,7 +597,7 @@ export async function closeRegister({ db, user, request }) {
 }
 
 export async function reopenRegister({ db, user, request }) {
-  if (!['admin', 'accountant'].includes(user.role) || !can(user, 'reconciliation', 'edit') || resolveAssignedOnly(user) || resolveLimitedVisibility(user)) {
+  if (user.role !== 'admin' || !can(user, 'reconciliation', 'edit') || resolveAssignedOnly(user) || resolveLimitedVisibility(user)) {
     throw new AppError('forbidden', 403);
   }
   const body = await readJson(request);

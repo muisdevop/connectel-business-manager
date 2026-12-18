@@ -48,7 +48,7 @@ export function CashierReviews({ revision, resource, onEdit, onChange }: {
   revision: unknown; resource?: Submission["resource"]; onEdit?: (r: Row) => void; onChange?: () => void;
 }) {
   const { user, can } = useAuth();
-  const reviewer = (user?.role === "admin" || user?.role === "accountant") &&
+  const reviewer = user?.role === "admin" &&
     !user.assigned_customers_only && !user.limited_visibility;
   const enabled = resource ? user?.role === "cashier" : reviewer || user?.role === "cashier";
   const [items, setItems] = useState<Submission[]>([]);

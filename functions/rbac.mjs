@@ -2,7 +2,8 @@
 // Effective user permissions live on app.users (permissions JSON + edit_own_only flag)
 // with role preset templates as fallback defaults. /api/me returns the resolved matrix.
 
-export const ROLES = ['admin', 'accountant', 'cashier', 'collector', 'viewer'];
+export const ROLES = ['admin', 'cashier'];
+export const LEGACY_ROLES = ['accountant', 'collector', 'viewer'];
 export const USER_ROLE_LABELS = [...ROLES, 'custom'];
 export const ACTIONS = ['view', 'create', 'edit', 'delete'];
 
@@ -22,25 +23,10 @@ function fullAccess() {
 
 const MATRIX = {
   admin: fullAccess(),
-  accountant: {
-    dashboard: VIEW, income: EDIT, expenses: EDIT, cashbook: EDIT, ledger: EDIT,
-    customers: EDIT, salaries: EDIT, stock: EDIT, items: EDIT, employees: EDIT,
-    salary_liabilities: EDIT, pnl: VIEW, reconciliation: EDIT, users: [], audit: VIEW,
-  },
   cashier: {
     dashboard: VIEW, income: EDIT, expenses: EDIT, cashbook: EDIT, ledger: EDIT,
     customers: VIEW, salaries: [], stock: [], items: [], employees: [],
     salary_liabilities: [], pnl: [], reconciliation: EDIT, users: [], audit: [],
-  },
-  collector: {
-    dashboard: VIEW, income: VIEW, expenses: VIEW, cashbook: [], ledger: EDIT,
-    customers: VIEW, salaries: [], stock: [], items: [], employees: [],
-    salary_liabilities: [], pnl: [], reconciliation: [], users: [], audit: [],
-  },
-  viewer: {
-    dashboard: VIEW, income: VIEW, expenses: VIEW, cashbook: VIEW, ledger: VIEW,
-    customers: VIEW, salaries: VIEW, stock: VIEW, items: VIEW, employees: VIEW,
-    salary_liabilities: VIEW, pnl: VIEW, reconciliation: VIEW, users: [], audit: VIEW,
   },
 };
 
@@ -88,35 +74,32 @@ export function resolvePermissions(subject) {
 
 export function roleDefaults(role) {
   return {
-    edit_own_only: role === 'cashier' || role === 'collector',
-    assigned_customers_only: role === 'collector',
-    limited_visibility: role === 'collector',
-    mask_phone: role === 'collector',
+    edit_own_only: role === 'cashier',
+    assigned_customers_only: false,
+    limited_visibility: false,
+    mask_phone: false,
   };
 }
 
 export function resolveEditOwnOnly(subject) {
-  if (!subject || typeof subject === 'string') return subject === 'cashier' || subject === 'collector';
+  if (!subject || typeof subject === 'string') return subject === 'cashier';
   if (typeof subject.edit_own_only === 'boolean') return subject.edit_own_only;
-  return subject.role === 'cashier' || subject.role === 'collector';
+  return subject.role === 'cashier';
 }
 
 export function resolveAssignedOnly(subject) {
-  if (!subject || typeof subject === 'string') return subject === 'collector';
-  if (typeof subject.assigned_customers_only === 'boolean') return subject.assigned_customers_only;
-  return subject.role === 'collector';
+  if (!subject || typeof subject === 'string') return false;
+  return subject.assigned_customers_only === true;
 }
 
 export function resolveLimitedVisibility(subject) {
-  if (!subject || typeof subject === 'string') return subject === 'collector';
-  if (typeof subject.limited_visibility === 'boolean') return subject.limited_visibility;
-  return subject.role === 'collector';
+  if (!subject || typeof subject === 'string') return false;
+  return subject.limited_visibility === true;
 }
 
 export function resolveMaskPhone(subject) {
-  if (!subject || typeof subject === 'string') return subject === 'collector';
-  if (typeof subject.mask_phone === 'boolean') return subject.mask_phone;
-  return subject.role === 'collector';
+  if (!subject || typeof subject === 'string') return false;
+  return subject.mask_phone === true;
 }
 
 export function maskPhoneNumber(phone) {
@@ -192,30 +175,34 @@ export const FINANCIAL_TABLES = [
   'register_transfers', 'journal_entries',
 ];
 
+// Rank includes retired roles solely so historical financial rows stay properly isolated
+// (e.g. a cashier cannot read past accountant rows). Only admin, cashier, and custom are active.
+const FINANCIAL_RANK = { admin: 0, accountant: 1, cashier: 2, collector: 3, viewer: 4 };
+
 export function canSeeFinance(user, row) {
   if (user.role === 'admin') return true;
   if (user.role === 'custom') return row.financial_role === 'custom' && row.created_by === user.id;
-  const rank = ROLES.indexOf(user.role);
-  return rank >= 0 && ROLES.indexOf(row.financial_role) >= rank;
+  const rank = FINANCIAL_RANK[user.role];
+  const rowRank = FINANCIAL_RANK[row.financial_role];
+  return rank !== undefined && rowRank !== undefined && rowRank >= rank;
 }
 
 export function posted(row) {
   return row.approval_status == null || row.approval_status === 'approved';
 }
 
-// Admin operates the shared 'office' treasury register; every other active staff role
-// (accountant, cashier, custom, collector) maintains strict personal custody by user.id.
+// Admin operates the shared 'office' treasury register; cashier and custom accounts
+// maintain strict personal custody by user.id.
 export function registerOwner(user) {
   if (!user) return 'office';
-  if (user.role === 'admin' || user.role === 'viewer') return 'office';
+  if (user.role === 'admin') return 'office';
   return user.id;
 }
 
-// Billing staff share read visibility of posted customer_ledger rows (bills & payments)
-// for their accessible customers so cashiers/collectors see true pending balances.
-// Assigned-only scoping still restricts collectors/scoped cashiers to assigned clients,
-// and higher-role entries remain strictly read-only. Income/expenses/P&L/audit stay private.
-export const BILLING_STAFF_ROLES = ['admin', 'accountant', 'cashier', 'collector'];
+// Billing staff (admin and cashier) share read visibility of posted customer_ledger rows
+// for their accessible customers so cashiers see true pending balances. Assigned-only scoping
+// still restricts scoped users to assigned clients, and higher-role entries remain read-only.
+export const BILLING_STAFF_ROLES = ['admin', 'cashier'];
 
 export function visibleRow(user, table, row) {
   if (!posted(row)) return false;

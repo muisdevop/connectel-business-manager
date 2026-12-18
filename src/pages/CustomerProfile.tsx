@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft, CalendarClock, CheckCircle2, Coins, CreditCard, Network, Pencil, Plus,
-  Receipt, RefreshCw, Router, Search, Tag, Trash2, UserCheck, Users, UserX, Wallet,
+  Receipt, RefreshCw, Router, Search, Tag, Trash2, UserCheck, Users, UserX, Wallet, XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/auth/AuthContext";
@@ -19,7 +19,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { api, messageFor } from "@/lib/api";
+import { api, messageFor, notifyRegisterChanged } from "@/lib/api";
 import { saveCustomerCnicImages } from "@/lib/cnic";
 import { formatDate, money, num } from "@/lib/format";
 import { canEditRecord, roleLabel } from "@/lib/roles";
@@ -32,7 +32,7 @@ import { CustomerDialog } from "@/pages/Customers";
 const ALL = "__all__";
 
 export function CustomerProfile({ customerId }: { customerId: string }) {
-  const { user, can } = useAuth();
+  const { user, can, settings } = useAuth();
   const canView = can("customers", "view");
   const canEdit = can("customers", "edit");
   const canDelete = can("customers", "delete");
@@ -40,6 +40,7 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
   const canLedgerCreate = can("ledger", "create");
   const canLedgerEdit = can("ledger", "edit");
   const canLedgerDelete = can("ledger", "delete");
+  const canPermanentDelete = Boolean(user?.role === "admin" && settings.allow_permanent_delete);
   const showCollectorAdmin = can("employees", "view") && !user?.assigned_customers_only;
   const limited = Boolean(user?.limited_visibility);
 
@@ -64,7 +65,9 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
   const [chargeMode, setChargeMode] = useState<"create" | "edit">("create");
   const [editLedgerRow, setEditLedgerRow] = useState<Row | null>(null);
   const [voidLedgerTarget, setVoidLedgerTarget] = useState<Row | null>(null);
+  const [purgeLedgerTarget, setPurgeLedgerTarget] = useState<Row | null>(null);
   const [voidCustomerOpen, setVoidCustomerOpen] = useState(false);
+  const [purgeCustomerOpen, setPurgeCustomerOpen] = useState(false);
 
   const load = useCallback(async () => {
     if (!canView) return;
@@ -243,40 +246,49 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
           </p>
         </div>
 
-        {!customer.voided ? (
+        {(!customer.voided || canPermanentDelete) ? (
           <div className="flex flex-wrap items-center gap-2">
-            <Button variant="outline" size="icon-sm" onClick={() => void load()} aria-label="Refresh">
-              <RefreshCw />
-            </Button>
-            {canEdit ? (
-              <Button variant="outline" size="sm" onClick={() => setRechargeOpen(true)}>
-                <CalendarClock /> Recharge
-              </Button>
+            {!customer.voided ? (
+              <>
+                <Button variant="outline" size="icon-sm" onClick={() => void load()} aria-label="Refresh">
+                  <RefreshCw />
+                </Button>
+                {canEdit ? (
+                  <Button variant="outline" size="sm" onClick={() => setRechargeOpen(true)}>
+                    <CalendarClock /> Recharge
+                  </Button>
+                ) : null}
+                {canLedgerCreate ? (
+                  <Button size="sm" onClick={() => setPayOpen(true)}>
+                    <Wallet /> Receive Payment
+                  </Button>
+                ) : null}
+                {canLedgerCreate && !limited ? (
+                  <Button variant="outline" size="sm" onClick={() => { setEditLedgerRow(null); setChargeMode("create"); setChargeOpen(true); }}>
+                    <Plus /> Add Charge
+                  </Button>
+                ) : null}
+                {canEdit ? (
+                  <Button variant="outline" size="sm" onClick={() => { setEditOpenCnic(false); setEditOpen(true); }}>
+                    <Pencil /> Edit
+                  </Button>
+                ) : null}
+                {canEdit ? (
+                  <Button variant="outline" size="sm" onClick={() => void toggleActive()}>
+                    {isActive ? <UserX /> : <UserCheck />}
+                    {isActive ? "Deactivate" : "Activate"}
+                  </Button>
+                ) : null}
+                {canDelete ? (
+                  <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={() => setVoidCustomerOpen(true)}>
+                    <Trash2 /> Void
+                  </Button>
+                ) : null}
+              </>
             ) : null}
-            {canLedgerCreate ? (
-              <Button size="sm" onClick={() => setPayOpen(true)}>
-                <Wallet /> Receive Payment
-              </Button>
-            ) : null}
-            {canLedgerCreate && !limited ? (
-              <Button variant="outline" size="sm" onClick={() => { setEditLedgerRow(null); setChargeMode("create"); setChargeOpen(true); }}>
-                <Plus /> Add Charge
-              </Button>
-            ) : null}
-            {canEdit ? (
-              <Button variant="outline" size="sm" onClick={() => { setEditOpenCnic(false); setEditOpen(true); }}>
-                <Pencil /> Edit
-              </Button>
-            ) : null}
-            {canEdit ? (
-              <Button variant="outline" size="sm" onClick={() => void toggleActive()}>
-                {isActive ? <UserX /> : <UserCheck />}
-                {isActive ? "Deactivate" : "Activate"}
-              </Button>
-            ) : null}
-            {canDelete ? (
-              <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={() => setVoidCustomerOpen(true)}>
-                <Trash2 /> Void
+            {canPermanentDelete ? (
+              <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={() => setPurgeCustomerOpen(true)}>
+                <XCircle /> Delete permanently
               </Button>
             ) : null}
           </div>
@@ -575,6 +587,11 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
                                   <Trash2 />
                                 </Button>
                               ) : null}
+                              {canPermanentDelete ? (
+                                <Button variant="ghost" size="icon-xs" aria-label="Delete ledger entry permanently" title="Delete permanently" className="text-destructive hover:text-destructive" onClick={() => setPurgeLedgerTarget(r)}>
+                                  <XCircle />
+                                </Button>
+                              ) : null}
                             </div>
                           </TableCell>
                         ) : null}
@@ -667,6 +684,36 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
         onConfirm={async () => {
           await api.voidRow("customers", customer.id);
           toast.success("Customer voided.");
+          navigate("/customers");
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(purgeLedgerTarget)}
+        onOpenChange={(next) => { if (!next) setPurgeLedgerTarget(null); }}
+        title="Permanently delete ledger entry?"
+        description="This permanently removes this ledger entry, any linked Income mirror receipt, and its journal entries. This cannot be undone; a snapshot is kept in the Audit Trail."
+        confirmLabel="Delete permanently"
+        destructive
+        onConfirm={async () => {
+          if (!purgeLedgerTarget) return;
+          await api.deleteRowPermanently("ledger", purgeLedgerTarget.id);
+          notifyRegisterChanged();
+          toast.success("Ledger entry permanently deleted.");
+          void load();
+        }}
+      />
+
+      <ConfirmDialog
+        open={purgeCustomerOpen}
+        onOpenChange={setPurgeCustomerOpen}
+        title={`Permanently delete customer ${String(customer.name)}?`}
+        description="This permanently removes this customer record. Customers who still have ledger or income entries cannot be deleted. A snapshot is kept in the Audit Trail."
+        confirmLabel="Delete permanently"
+        destructive
+        onConfirm={async () => {
+          await api.deleteRowPermanently("customers", customer.id);
+          toast.success("Customer permanently deleted.");
           navigate("/customers");
         }}
       />

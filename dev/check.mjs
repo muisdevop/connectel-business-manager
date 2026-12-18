@@ -12,16 +12,16 @@ import { createFakeDb } from './fake-db.mjs';
 import { LIMITS } from '../functions/limiter.mjs';
 import { SESSION_COOKIE } from '../functions/sessions.mjs';
 import { dashboard, reconciliationForDate, salaryLiabilityComputed } from '../functions/calc.mjs';
-import { permissionsFor } from '../functions/rbac.mjs';
+import { MODULES, permissionsFor } from '../functions/rbac.mjs';
 
 const ORIGIN = 'https://connectel.test';
 const ACCOUNTS = [
   { username: 'admin', role: 'admin', display_name: 'Owner / Admin', password: 'admin-test-password-1' },
-  { username: 'accountant', role: 'accountant', display_name: 'Accountant', password: 'acct-test-password-1' },
   { username: 'cashier', role: 'cashier', display_name: 'Cashier / Entry', password: 'cash-test-password-1' },
-  { username: 'viewer', role: 'viewer', display_name: 'Viewer', password: 'view-test-password-1' },
 ];
 const PW = Object.fromEntries(ACCOUNTS.map((a) => [a.username, a.password]));
+const readOnlyPerms = () => Object.fromEntries(MODULES.map((m) => [m, m === 'users' ? [] : ['view']]));
+const scopedPerms = () => ({ ...permissionsFor(null), dashboard: ['view'], customers: ['view'], ledger: ['view', 'create'], income: ['view'], expenses: ['view'] });
 
 async function fixture({ enforceOrigin = true } = {}) {
   const control = { mode: 'ok', dropTable: null, rejectTable: null, writes: [] };
@@ -57,16 +57,15 @@ async function openDay(handle, cookie, date, extra = {}) {
   if (st.status === 200 && st.body.current_session?.status === 'open') return st.body.current_session;
   if (st.status === 200 && st.body.open_session && st.body.open_session.date !== date) {
     const prev = st.body.open_session;
-    const isAcct = st.body.owner_role === 'accountant';
     const actCash = Math.max(0, prev.expected_cash);
-    const actBank = isAcct ? null : Math.max(0, prev.expected_bank);
-    const needsReason = actCash !== prev.expected_cash || (!isAcct && actBank !== prev.expected_bank);
+    const actBank = Math.max(0, prev.expected_bank);
+    const needsReason = actCash !== prev.expected_cash || actBank !== prev.expected_bank;
     const cl = await call(handle, ctx('/api/registers/close', {
       method: 'POST', cookie,
       body: {
         date: prev.date, version: prev.version,
         actual_closing_cash: actCash,
-        ...(isAcct ? {} : { actual_closing_bank: actBank }),
+        actual_closing_bank: actBank,
         ...(needsReason ? { variance_reason: 'Test close' } : {}),
       },
     }));
@@ -90,7 +89,7 @@ async function openDay(handle, cookie, date, extra = {}) {
 test('seed: business row counts match the workbook', async () => {
   const { db, seeded } = await fixture();
   assert.equal(seeded.bootstrapped, true);
-  assert.equal(seeded.credentials.length, 4);
+  assert.equal(seeded.credentials.length, 2);
   const expected = { customers: 9, items: 1, employees: 1, income: 9, expenses: 5, salaries: 1, stock: 1, cashbook: 1, salary_liabilities: 1, daily_salary_accrual: 3, daily_reconciliation: 1 };
   for (const [k, v] of Object.entries(expected)) assert.equal(seeded.counts[k], v, `count ${k}`);
   assert.equal(db.dump('income').length, SHEET_DATA.income.length);
@@ -108,7 +107,7 @@ test('seed: re-running is idempotent (no duplicates)', async () => {
   assert.equal(again.body.credentials, null);
   for (const v of Object.values(again.body.counts)) assert.equal(v, 0, 'no rows recreated');
   assert.equal(db.dump('income').length, 9);
-  assert.equal(db.dump('users').length, 4);
+  assert.equal(db.dump('users').length, 2);
 });
 
 test('reports: dashboard KPIs reproduce the workbook (Nov 2026)', async () => {
@@ -291,12 +290,12 @@ test('auth: deactivated account cannot log in or use existing session', async ()
   const { handle } = await fixture();
   const admin = await authed(handle, 'admin');
   const users = await call(handle, ctx('/api/users', { cookie: admin }));
-  const viewer = users.body.users.find((u) => u.username === 'viewer');
-  const viewerCookie = await authed(handle, 'viewer');
-  const deact = await call(handle, ctx(`/api/users/${viewer.id}`, { method: 'DELETE', cookie: admin }));
+  const target = users.body.users.find((u) => u.username === 'cashier');
+  const targetCookie = await authed(handle, 'cashier');
+  const deact = await call(handle, ctx(`/api/users/${target.id}`, { method: 'DELETE', cookie: admin }));
   assert.equal(deact.status, 200); assert.equal(deact.body.user.is_active, false);
-  assert.equal((await call(handle, ctx('/api/me', { cookie: viewerCookie }))).status, 401, 'existing session fails closed');
-  assert.equal((await login(handle, 'viewer')).status, 401, 're-login blocked');
+  assert.equal((await call(handle, ctx('/api/me', { cookie: targetCookie }))).status, 401, 'existing session fails closed');
+  assert.equal((await login(handle, 'cashier')).status, 401, 're-login blocked');
 });
 
 test('auth: login rate limit caps attempts (incl. unknown accounts)', async () => {
@@ -310,9 +309,14 @@ test('auth: login rate limit caps attempts (incl. unknown accounts)', async () =
 });
 
 // ---------- RBAC (server-enforced) ----------
-test('rbac: viewer reads but cannot write or manage users', async () => {
+test('rbac: read-only custom user reads permitted modules but cannot write or manage users', async () => {
   const { handle } = await fixture();
-  const cookie = await authed(handle, 'viewer');
+  const admin = await authed(handle, 'admin');
+  assert.equal((await call(handle, ctx('/api/users', {
+    method: 'POST', cookie: admin,
+    body: { username: 'readonly', password: 'readonly-test-123', role: 'custom', permissions: readOnlyPerms() },
+  }))).status, 201);
+  const cookie = await authed(handle, 'readonly', 'readonly-test-123');
   assert.equal((await call(handle, ctx('/api/income', { cookie }))).status, 200);
   assert.equal((await call(handle, ctx('/api/dashboard?month=2026-11', { cookie }))).status, 200);
   const post = await call(handle, ctx('/api/income', { method: 'POST', cookie, headers: { 'idempotency-key': uuid() }, body: { date: '2026-11-08', income_type: 'Monthly Bill', payment_method: 'Cash', service_amount: 100 } }));
@@ -339,9 +343,17 @@ test('rbac: cashier enters registers and sees scoped dashboard but no pnl/stock/
   assert.equal(post.status, 201);
 });
 
-test('rbac: accountant edits registers but cannot delete or manage users', async () => {
+test('rbac: custom editor writes own registers but cannot delete or manage users', async () => {
   const { handle } = await fixture();
-  const cookie = await authed(handle, 'accountant');
+  const admin = await authed(handle, 'admin');
+  assert.equal((await call(handle, ctx('/api/users', {
+    method: 'POST', cookie: admin,
+    body: {
+      username: 'editor', password: 'editor-test-pass1', role: 'custom',
+      permissions: { ...readOnlyPerms(), income: ['view', 'create', 'edit'], expenses: ['view', 'create', 'edit'], reconciliation: ['view', 'create', 'edit'] },
+    },
+  }))).status, 201);
+  const cookie = await authed(handle, 'editor', 'editor-test-pass1');
   assert.equal((await call(handle, ctx('/api/dashboard?month=2026-11', { cookie }))).status, 200);
   assert.equal((await call(handle, ctx('/api/audit', { cookie }))).status, 200);
   assert.equal((await call(handle, ctx('/api/users', { cookie }))).status, 403);
@@ -358,10 +370,12 @@ test('rbac: accountant edits registers but cannot delete or manage users', async
 
 test('rbac: /api/me permissions equal the server matrix for every role', async () => {
   const { handle } = await fixture();
-  for (const role of ['admin', 'accountant', 'cashier', 'viewer']) {
+  for (const role of ['admin', 'cashier']) {
     const cookie = await authed(handle, role);
     const me = await call(handle, ctx('/api/me', { cookie }));
     assert.deepEqual(me.body.permissions, permissionsFor(role), `permissions ${role}`);
+    assert.equal(me.body.settings.allow_permanent_delete, false);
+    assert.equal(me.body.settings.shift_gate_active, true);
   }
 });
 
@@ -385,7 +399,7 @@ test('crud: idempotent create, replay, and conflict', async () => {
 
 test('crud: versioned edit and stale-version conflict', async () => {
   const { handle } = await fixture();
-  const cookie = await authed(handle, 'accountant');
+  const cookie = await authed(handle, 'admin');
   const key = uuid();
   await openDay(handle, cookie, '2026-11-08');
   const created = await call(handle, ctx('/api/expenses', { method: 'POST', cookie, headers: { 'idempotency-key': key }, body: { date: '2026-11-08', description: 'Fuel', amount: 500, payment_method: 'Cash' } }));
@@ -396,20 +410,19 @@ test('crud: versioned edit and stale-version conflict', async () => {
   assert.equal(stale.status, 409); assert.equal(stale.body.error, 'write_conflict');
 });
 
-test('crud: cashier edits only own rows; accountant edits lower levels', async () => {
+test('crud: cashier edits only own rows; admin edits approved cashier rows', async () => {
   const { handle } = await fixture();
   const admin = await authed(handle, 'admin');
   const cashier = await authed(handle, 'cashier');
-  const accountant = await authed(handle, 'accountant');
   await openDay(handle, admin, '2026-11-08');
   await openDay(handle, cashier, '2026-11-08');
-  await openDay(handle, accountant, '2026-11-08');
   const adminRow = await call(handle, ctx('/api/income', { method: 'POST', cookie: admin, headers: { 'idempotency-key': uuid() }, body: { date: '2026-11-08', income_type: 'Monthly Bill', payment_method: 'Cash', service_amount: 100 } }));
   const ownRow = await call(handle, ctx('/api/income', { method: 'POST', cookie: cashier, headers: { 'idempotency-key': uuid() }, body: { date: '2026-11-08', income_type: 'Monthly Bill', payment_method: 'Cash', service_amount: 200 } }));
   assert.equal((await call(handle, ctx(`/api/income/${adminRow.body.id}`, { method: 'PATCH', cookie: cashier, body: { version: 1, service_amount: 1 } }))).status, 403);
   assert.equal((await call(handle, ctx(`/api/income/${ownRow.body.id}`, { method: 'PATCH', cookie: cashier, body: { version: 1, service_amount: 250 } }))).status, 200);
   assert.equal((await review(handle, admin, 'income', ownRow.body.id, 2)).status, 200);
-  assert.equal((await call(handle, ctx('/api/income/' + ownRow.body.id, { method: 'PATCH', cookie: accountant, body: { version: 3, service_amount: 300 } }))).status, 200);
+  assert.equal((await call(handle, ctx('/api/income/' + ownRow.body.id, { method: 'PATCH', cookie: cashier, body: { version: 3, service_amount: 275 } }))).status, 403);
+  assert.equal((await call(handle, ctx('/api/income/' + ownRow.body.id, { method: 'PATCH', cookie: admin, body: { version: 3, service_amount: 300 } }))).status, 200);
 });
 
 test('crud: admin soft-void hides rows; idempotent; include_voided reveals', async () => {
@@ -503,15 +516,15 @@ test('users: admin creates/updates/deactivates; self-guards hold', async () => {
   assert.equal(dup.status, 409); assert.equal(dup.body.error, 'username_taken');
   const badRole = await call(handle, ctx('/api/users', { method: 'POST', cookie: admin, body: { username: 'xuser', password: 'xuser-password-123', role: 'superuser' } }));
   assert.equal(badRole.status, 400);
-  const shortPw = await call(handle, ctx('/api/users', { method: 'POST', cookie: admin, body: { username: 'yuser', password: 'short', role: 'viewer' } }));
+  const shortPw = await call(handle, ctx('/api/users', { method: 'POST', cookie: admin, body: { username: 'yuser', password: 'short', role: 'custom' } }));
   assert.equal(shortPw.status, 400);
 
   const id = created.body.user.id;
-  const upd = await call(handle, ctx(`/api/users/${id}`, { method: 'PATCH', cookie: admin, body: { version: 1, role: 'accountant' } }));
-  assert.equal(upd.status, 200); assert.equal(upd.body.user.role, 'accountant');
+  const upd = await call(handle, ctx(`/api/users/${id}`, { method: 'PATCH', cookie: admin, body: { version: 1, role: 'custom' } }));
+  assert.equal(upd.status, 200); assert.equal(upd.body.user.role, 'custom');
 
   const me = await call(handle, ctx('/api/me', { cookie: admin }));
-  const selfRole = await call(handle, ctx(`/api/users/${me.body.user.id}`, { method: 'PATCH', cookie: admin, body: { version: 1, role: 'viewer' } }));
+  const selfRole = await call(handle, ctx(`/api/users/${me.body.user.id}`, { method: 'PATCH', cookie: admin, body: { version: 1, role: 'cashier' } }));
   assert.equal(selfRole.status, 403); assert.equal(selfRole.body.error, 'cannot_modify_self');
   const selfDeact = await call(handle, ctx(`/api/users/${me.body.user.id}`, { method: 'DELETE', cookie: admin }));
   assert.equal(selfDeact.status, 403);
@@ -539,10 +552,14 @@ test('routing: logical path, unknown path, wrong method', async () => {
 test('admin: temporary clear endpoint wipes business tables and keeps users/session', async () => {
   const { handle, db } = await fixture();
   const admin = await authed(handle, 'admin');
-  const acct = await authed(handle, 'accountant');
+  assert.equal((await call(handle, ctx('/api/users', {
+    method: 'POST', cookie: admin,
+    body: { username: 'staff', password: 'staff-test-pass-1', role: 'custom', permissions: { ...permissionsFor('admin'), users: ['view', 'create', 'edit'] } },
+  }))).status, 201);
+  const staff = await authed(handle, 'staff', 'staff-test-pass-1');
   const cashier = await authed(handle, 'cashier');
 
-  assert.equal((await call(handle, ctx('/api/admin/clear', { method: 'POST', cookie: acct, body: { confirm: 'CLEAR_ALL_DATA' } }))).status, 403);
+  assert.equal((await call(handle, ctx('/api/admin/clear', { method: 'POST', cookie: staff, body: { confirm: 'CLEAR_ALL_DATA' } }))).status, 403);
   assert.equal((await call(handle, ctx('/api/admin/clear', { method: 'POST', cookie: cashier, body: { confirm: 'CLEAR_ALL_DATA' } }))).status, 403);
   assert.equal((await call(handle, ctx('/api/admin/clear', { method: 'POST', cookie: admin, body: { confirm: 'WRONG' } }))).status, 400);
 
@@ -552,7 +569,7 @@ test('admin: temporary clear endpoint wipes business tables and keeps users/sess
   assert.equal(db.dump('customers').length, 0);
   assert.equal(db.dump('customer_ledger').length, 0);
   assert.equal(db.dump('income').length, 0);
-  assert.equal(db.dump('users').length, 4, 'user accounts preserved');
+  assert.equal(db.dump('users').length, 3, 'user accounts preserved');
 
   const me = await call(handle, ctx('/api/me', { cookie: admin }));
   assert.equal(me.status, 200, 'active admin session preserved');
@@ -572,7 +589,6 @@ test('workflow: expenses, salaries, and strict Day Start / Close Day / custody i
   const { handle, db } = await fixture();
   const admin = await authed(handle, 'admin');
   const cashier = await authed(handle, 'cashier');
-  const accountant = await authed(handle, 'accountant');
   const day = '2026-12-02';
 
   // Raw POST /api/daily_reconciliation is blocked (must use /api/registers/open)
@@ -586,11 +602,13 @@ test('workflow: expenses, salaries, and strict Day Start / Close Day / custody i
     body: { date: day, category: 'Maintenance', description: 'Fiber patch cords', amount: 1500, payment_method: 'Cash' },
   }))).status, 409);
 
-  // 1. Open Cashier and Accountant registers (locked to 0 opening on first shift)
+  // 1. Open Cashier and Admin (Office) registers
   await openDay(handle, cashier, day);
-  await openDay(handle, accountant, day);
+  await openDay(handle, admin, day);
+  const admOpen = (await call(handle, ctx(`/api/reconciliation?from=${day}&to=${day}`, { cookie: admin }))).body.rows[0];
+  const admOpeningCash = admOpen.opening_cash;
 
-  // 2. Cashier records Cash Expense + Cash Ledger Payment + Card receipt; Accountant records Bank Salary
+  // 2. Cashier records Cash Expense + Cash Ledger Payment + Card receipt; Admin records Bank Salary
   const exp = await call(handle, ctx('/api/expenses', {
     method: 'POST', cookie: cashier, headers: { 'idempotency-key': uuid() },
     body: { date: day, category: 'Maintenance', description: 'Fiber patch cords', amount: 1500, payment_method: 'Cash' },
@@ -598,13 +616,13 @@ test('workflow: expenses, salaries, and strict Day Start / Close Day / custody i
   assert.equal(exp.status, 201);
 
   const sal = await call(handle, ctx('/api/salaries', {
-    method: 'POST', cookie: accountant, headers: { 'idempotency-key': uuid() },
+    method: 'POST', cookie: admin, headers: { 'idempotency-key': uuid() },
     body: { payment_date: day, employee_name: 'Usman Lineman', kind: 'Monthly Salary', amount_paid: 5000, payment_method: 'Bank Transfer', period: '2026-12-01' },
   }));
   assert.equal(sal.status, 201);
 
   const cust = await call(handle, ctx('/api/customers', {
-    method: 'POST', cookie: accountant,
+    method: 'POST', cookie: admin,
     body: { code: 'C-5001', name: 'Bilal Fiber', phone: '0300-1234567', customer_kind: 'New' },
   }));
   assert.equal(cust.status, 201);
@@ -642,7 +660,7 @@ test('workflow: expenses, salaries, and strict Day Start / Close Day / custody i
     assert.equal((await review(handle, admin, resource, result.body.id, 1)).status, 200);
   }
 
-  // 3. Custody isolation: Cashier sees ONLY own entries; Accountant cash register is 0 (no double-counting!)
+  // 3. Custody isolation: Cashier sees ONLY own entries; Office cash register is 0 received (no double-counting!)
   const midCashier = (await call(handle, ctx(`/api/reconciliation?from=${day}&to=${day}`, { cookie: cashier }))).body.rows[0];
   assert.equal(midCashier.register_cash_received, 4000);
   assert.equal(midCashier.register_cash_paid, 1500);
@@ -650,26 +668,26 @@ test('workflow: expenses, salaries, and strict Day Start / Close Day / custody i
   assert.equal(midCashier.expected_cash, 2500);
   assert.equal(midCashier.expected_bank, 3000);
 
-  const midAcct = (await call(handle, ctx(`/api/reconciliation?from=${day}&to=${day}`, { cookie: accountant }))).body.rows[0];
-  assert.equal(midAcct.register_cash_received, 0, 'cashier cash must NOT be counted in accountant register before handover');
-  assert.equal(midAcct.bank_activity_paid, 5000, 'accountant bank salary tracked as bank activity');
-  assert.equal(midAcct.expected_cash, 0);
+  const midAdmin = (await call(handle, ctx(`/api/reconciliation?from=${day}&to=${day}`, { cookie: admin }))).body.rows[0];
+  assert.equal(midAdmin.register_cash_received, 0, 'cashier cash must NOT be counted in office register before handover');
+  assert.equal(midAdmin.register_bank_paid, 5000);
+  assert.equal(midAdmin.expected_cash, admOpeningCash);
 
-  // Accountant cannot close while Cashier is still open
-  const blockedAcct = await call(handle, ctx('/api/registers/close', {
-    method: 'POST', cookie: accountant, body: { date: day, version: midAcct.version, actual_closing_cash: 0 },
+  // Admin cannot close while Cashier is still open
+  const blockedAdm = await call(handle, ctx('/api/registers/close', {
+    method: 'POST', cookie: admin, body: { date: day, version: midAdmin.version, actual_closing_cash: Math.max(0, midAdmin.expected_cash), actual_closing_bank: Math.max(0, midAdmin.expected_bank) },
   }));
-  assert.equal(blockedAcct.status, 409);
-  assert.equal(blockedAcct.body.error, 'subordinate_registers_open');
+  assert.equal(blockedAdm.status, 409);
+  assert.equal(blockedAdm.body.error, 'subordinate_registers_open');
 
-  // Close Cashier with atomic 2500 cash handover to Accountant, then Accountant accepts & closes
-  const acctUser = db.dump('users').find((u) => u.role === 'accountant');
+  // Close Cashier with atomic 2500 cash handover directly to Office safe, then Admin accepts & closes
+  const cashSafe = db.dump('accounts').find((a) => a.code === 'CASH-OFFICE');
   const closedC = await call(handle, ctx('/api/registers/close', {
     method: 'POST', cookie: cashier,
     body: {
       date: day, version: midCashier.version,
       actual_closing_cash: 2500, actual_closing_bank: 3000,
-      handover_cash: 2500, handover_cash_to_user_id: acctUser.id,
+      handover_cash: 2500, handover_cash_to_account_id: cashSafe.id,
       notes: 'Cashier balanced',
     },
   }));
@@ -679,14 +697,14 @@ test('workflow: expenses, salaries, and strict Day Start / Close Day / custody i
 
   const ho = closedC.body.transfers[0];
   assert.equal((await call(handle, ctx('/api/register-transfers/review', {
-    method: 'POST', cookie: accountant, body: { id: ho.id, version: 1, decision: 'accepted' },
+    method: 'POST', cookie: admin, body: { id: ho.id, version: 1, decision: 'accepted' },
   }))).status, 200);
 
-  const acctAfter = (await call(handle, ctx(`/api/reconciliation?from=${day}&to=${day}`, { cookie: accountant }))).body.rows[0];
-  assert.equal(acctAfter.expected_cash, 2500, 'accepted handover increases accountant expected cash');
+  const admAfter = (await call(handle, ctx(`/api/reconciliation?from=${day}&to=${day}`, { cookie: admin }))).body.rows[0];
+  assert.equal(admAfter.expected_cash, admOpeningCash + 2500, 'accepted handover increases office expected cash');
   const closedA = await call(handle, ctx('/api/registers/close', {
-    method: 'POST', cookie: accountant,
-    body: { date: day, version: acctAfter.version, actual_closing_cash: 2500, notes: 'Day closed & verified' },
+    method: 'POST', cookie: admin,
+    body: { date: day, version: admAfter.version, actual_closing_cash: admAfter.expected_cash, actual_closing_bank: admAfter.expected_bank, notes: 'Day closed & verified' },
   }));
   assert.equal(closedA.status, 200);
   assert.equal(closedA.body.computed.cash_difference, 0);
@@ -755,10 +773,10 @@ test('customers: active/inactive, distributor tag, recharge system, custom ports
 
 test('employees: extended fields create, update, active/inactive toggle', async () => {
   const { handle } = await fixture();
-  const accountant = await authed(handle, 'accountant');
+  const admin = await authed(handle, 'admin');
 
   const emp = await call(handle, ctx('/api/employees', {
-    method: 'POST', cookie: accountant,
+    method: 'POST', cookie: admin,
     body: {
       code: 'EMP-10', name: 'Tariq Mahmood', phone: '0301-9988776',
       role_title: 'Fiber Splicer', monthly_salary: 35000, joining_date: '2026-10-01', is_active: true,
@@ -770,7 +788,7 @@ test('employees: extended fields create, update, active/inactive toggle', async 
   assert.equal(emp.body.is_active, true);
 
   const upd = await call(handle, ctx(`/api/employees/${emp.body.id}`, {
-    method: 'PATCH', cookie: accountant,
+    method: 'PATCH', cookie: admin,
     body: { version: emp.body.version, is_active: false, monthly_salary: 38000 },
   }));
   assert.equal(upd.status, 200);
@@ -782,9 +800,9 @@ test('rbac: custom permissions grant actions without access to higher financial 
   const { handle } = await fixture();
   const admin = await authed(handle, 'admin');
 
-  // Create a 'viewer' labeled user with explicit custom permissions (create/edit customers & ledger, edit anyone's ledger)
+  // Create a custom user with explicit permissions (create/edit customers & ledger, edit anyone's ledger)
   const customPerms = {
-    ...permissionsFor('viewer'),
+    ...readOnlyPerms(),
     customers: ['view', 'create', 'edit'],
     ledger: ['view', 'create', 'edit'],
     expenses: [],
@@ -886,14 +904,18 @@ test('collection scope: employee customer assignment + collector visibility, mas
   }));
   assert.equal(bulkB.status, 200);
 
-  // Create unlinked scoped collector first -> must fail closed (0 visible records!)
+  // Create unlinked scoped cashier first -> must fail closed (0 visible records!)
   const unlinkedRes = await call(handle, ctx('/api/users', {
     method: 'POST', cookie: admin,
     body: {
       username: 'unlinkedcol',
       password: 'collector-secret-1',
-      role: 'collector',
+      role: 'cashier',
       display_name: 'Unlinked Collector',
+      permissions: scopedPerms(),
+      assigned_customers_only: true,
+      limited_visibility: true,
+      mask_phone: true,
     },
   }));
   assert.equal(unlinkedRes.status, 201);
@@ -905,15 +927,19 @@ test('collection scope: employee customer assignment + collector visibility, mas
   assert.equal((await call(handle, ctx('/api/customers', { cookie: unlinkedCookie }))).body.length, 0);
   assert.equal((await call(handle, ctx('/api/outstanding', { cookie: unlinkedCookie }))).body.rows.length, 0);
 
-  // Create Collector A linked to empA using collector preset
+  // Create scoped cashier A linked to empA
   const userARes = await call(handle, ctx('/api/users', {
     method: 'POST', cookie: admin,
     body: {
       username: 'ali_collector',
       password: 'collector-secret-1',
-      role: 'collector',
+      role: 'cashier',
       display_name: 'Ali Collector',
       employee_id: empA.body.id,
+      permissions: scopedPerms(),
+      assigned_customers_only: true,
+      limited_visibility: true,
+      mask_phone: true,
     },
   }));
   assert.equal(userARes.status, 201);
@@ -981,6 +1007,8 @@ test('collection scope: employee customer assignment + collector visibility, mas
     body: { date: '2026-12-06', customer_id: custA1.id, entry_type: 'Payment', charge_kind: 'Monthly Billing', payment_amount: 1000, payment_method: 'Cash', received_by: 'Ali Collector' },
   }));
   assert.equal(allowedPay.status, 201);
+  assert.equal(allowedPay.body.approval_status, 'pending');
+  assert.equal((await review(handle, admin, 'ledger', allowedPay.body.id, 1)).status, 200);
 
   const aliLedger = await call(handle, ctx('/api/ledger', { cookie: aliCookie }));
   assert.equal(aliLedger.status, 200);
@@ -1061,14 +1089,14 @@ test('dashboard & options: separate GPON and EPON OLT ports track independent st
 });
 test('finance: every rank sees peers and lower entries only, across registers, reports and direct reads', async () => {
   const { handle, db } = await fixture();
-  const roles = ['admin', 'accountant', 'cashier', 'collector', 'viewer'];
+  const allRanks = ['admin', 'accountant', 'cashier', 'collector', 'viewer'];
   const admin = await authed(handle, 'admin');
-  const create = await call(handle, ctx('/api/users', { cookie: admin, method: 'POST',
-    body: { username: 'collector', role: 'collector', password: 'collector-test-123' } }));
-  assert.equal(create.status, 201);
+  const createRo = await call(handle, ctx('/api/users', { cookie: admin, method: 'POST',
+    body: { username: 'readonly', role: 'custom', password: 'readonly-test-123', permissions: readOnlyPerms() } }));
+  assert.equal(createRo.status, 201);
   const date = '2028-02-29';
-  // Synthetic peers also exercise rows from read-only accounts with prior write permission.
-  for (const role of roles) {
+  // Synthetic rows include retired financial_role values to ensure historical isolation persists.
+  for (const role of allRanks) {
     for (const table of ['income', 'expenses']) {
       const data = table === 'income' ? { service_amount: '10.12', other_amount: '0.18' } : { amount: '11.05' };
       await db.from(table).insertIfAbsent({
@@ -1077,66 +1105,57 @@ test('finance: every rank sees peers and lower entries only, across registers, r
     }
   }
   const ids = db.dump('expenses').filter((r) => r.date === date).map((r) => r.id);
-  let adminNov = null;
-  let adminOut = null;
-  let adminLedgerCount = 0;
-  let adminFirstLedgerId = null;
-  for (const [rank, role] of roles.entries()) {
-    const cookie = role === 'admin' ? admin : await authed(handle, role, role === 'collector' ? 'collector-test-123' : PW[role]);
+  const adminGet = (path) => call(handle, ctx('/api/' + path, { cookie: admin }));
+  const adminNov = (await adminGet('dashboard?month=2026-11')).body;
+  const adminOut = (await adminGet('outstanding')).body;
+  const adminLed = (await adminGet('ledger')).body;
+
+  for (const [label, cookie, minRank] of [
+    ['admin', admin, 0],
+    ['cashier', await authed(handle, 'cashier'), 2],
+  ]) {
     const get = (path) => call(handle, ctx('/api/' + path, { cookie }));
     const dash = await get('dashboard?month=2028-02');
-    assert.equal(dash.status, 200, role);
+    assert.equal(dash.status, 200, label);
     assert.equal(dash.body.daily.length, 29);
-    const count = roles.length - rank;
-    const income = role === 'collector' ? 0 : count * 1030 / 100; // no assigned customers
+    const count = allRanks.length - minRank;
+    const income = count * 1030 / 100;
     const expenses = count * 1105 / 100;
     assert.deepEqual(dash.body.daily[28], { date, income, expenses, net: Math.round((income - expenses) * 100) / 100 });
     assert.equal(dash.body.operating_expenses, expenses);
     assert.equal(dash.body.received_mtd, income);
     const list = await get('expenses?from=' + date + '&to=' + date);
-    assert.deepEqual(list.body.map((r) => r.id).sort(), ids.slice(rank).sort());
-    for (const [i, id] of ids.entries()) assert.equal((await get('expenses/' + id)).status, i < rank ? 403 : 200);
-    if (role === 'admin') {
-      adminNov = (await get('dashboard?month=2026-11')).body;
-      adminOut = (await get('outstanding')).body;
-      const adminLed = (await get('ledger')).body;
-      adminLedgerCount = adminLed.length;
-      adminFirstLedgerId = adminLed[0]?.id ?? null;
-    } else {
+    assert.deepEqual(list.body.map((r) => r.id).sort(), ids.slice(minRank).sort());
+    for (const [i, id] of ids.entries()) assert.equal((await get('expenses/' + id)).status, i < minRank ? 403 : 200);
+    if (label === 'cashier') {
       const november = await get('dashboard?month=2026-11');
-      const sharesLedger = ['accountant', 'cashier'].includes(role);
-      assert.equal(november.body.pending_total, sharesLedger ? adminNov.pending_total : 0, role + ' pending_total');
-      assert.equal(november.body.billed_mtd, sharesLedger ? adminNov.billed_mtd : 0, role + ' billed_mtd');
-      assert.equal(november.body.received_mtd, 0, role + ' received_mtd');
-      assert.equal(november.body.operating_expenses, 0, role + ' operating_expenses');
-      assert.equal((await get('outstanding')).body.summary.total_billed, sharesLedger ? adminOut.summary.total_billed : 0, role + ' total_billed');
-      assert.equal((await get('customers')).body.length, role === 'collector' ? 0 : 9);
-    }
-    if (['accountant', 'viewer'].includes(role)) {
-      assert.equal((await get('employees')).body[0].monthly_salary, null);
-      assert.equal((await get('salary-liabilities')).body.total, 0);
-      assert.deepEqual((await get('reconciliation?from=2026-11-01&to=2026-11-30')).body.rows, []);
-      assert.equal((await get('pnl?from=2026-11-01&to=2026-11-30&basis=cash')).body.totals.profit, 0, role + ' cash pnl');
-      assert.equal((await get('pnl?from=2026-11-01&to=2026-11-30&basis=billed')).body.totals.profit, 0, role + ' billed pnl');
-      const audit = await get('audit');
-      assert.ok(!audit.body.rows.some((r) => ids.slice(0, rank).includes(r.record_id)));
-      for (const key of ['salaries', 'daily_salary_accrual', 'stock', 'daily_reconciliation']) {
-        assert.deepEqual((await get(key)).body, [], role + ' ' + key);
-      }
-      if (role === 'viewer') {
-        assert.deepEqual((await get('ledger')).body, [], 'viewer ledger');
-      } else {
-        // Accountant reads shared ledger rows (read-only for admin-created rows)
-        assert.equal((await get('ledger')).body.length, adminLedgerCount, 'accountant sees shared ledger');
-        if (adminFirstLedgerId) {
-          assert.equal((await call(handle, ctx('/api/ledger/' + adminFirstLedgerId, {
-            cookie, method: 'PATCH', body: { version: 1, notes: 'tamper' },
-          }))).status, 403, 'accountant cannot edit admin ledger row');
-        }
-      }
-      assert.deepEqual((await get('cashbook')).body.rows, [], role + ' cashbook');
+      assert.equal(november.body.pending_total, adminNov.pending_total, 'cashier pending_total');
+      assert.equal(november.body.billed_mtd, adminNov.billed_mtd, 'cashier billed_mtd');
+      assert.equal(november.body.received_mtd, 0, 'cashier received_mtd');
+      assert.equal(november.body.operating_expenses, 0, 'cashier operating_expenses');
+      assert.equal((await get('outstanding')).body.summary.total_billed, adminOut.summary.total_billed);
+      assert.equal((await get('customers')).body.length, 9);
+      assert.equal((await get('ledger')).body.length, adminLed.length, 'cashier sees shared ledger');
+      assert.equal((await call(handle, ctx('/api/ledger/' + adminLed[0].id, {
+        cookie, method: 'PATCH', body: { version: 1, notes: 'tamper' },
+      }))).status, 403, 'cashier cannot edit admin ledger row');
     }
   }
+
+  // Custom read-only user sees no financial rows from any standard/legacy role and no shared ledger.
+  const roCookie = await authed(handle, 'readonly', 'readonly-test-123');
+  const roGet = (path) => call(handle, ctx('/api/' + path, { cookie: roCookie }));
+  assert.deepEqual((await roGet('expenses?from=' + date + '&to=' + date)).body, []);
+  for (const id of ids) assert.equal((await roGet('expenses/' + id)).status, 403);
+  assert.equal((await roGet('employees')).body[0].monthly_salary, null);
+  assert.equal((await roGet('salary-liabilities')).body.total, 0);
+  assert.deepEqual((await roGet('reconciliation?from=2026-11-01&to=2026-11-30')).body.rows, []);
+  assert.equal((await roGet('pnl?from=2026-11-01&to=2026-11-30&basis=cash')).body.totals.profit, 0);
+  assert.equal((await roGet('pnl?from=2026-11-01&to=2026-11-30&basis=billed')).body.totals.profit, 0);
+  for (const key of ['ledger', 'salaries', 'daily_salary_accrual', 'stock', 'daily_reconciliation']) {
+    assert.deepEqual((await roGet(key)).body, [], 'readonly ' + key);
+  }
+  assert.deepEqual((await roGet('cashbook')).body.rows, []);
 });
 
 test('dashboard: a pending refresh wakes on writes, edits and voids update daily net and exclude other months', { timeout: 9000 }, async () => {
@@ -1170,19 +1189,24 @@ test('dashboard: a pending refresh wakes on writes, edits and voids update daily
 test('finance: role changes cannot expose prior work, and a waiting dashboard rechecks permission', async () => {
   const { handle, db } = await fixture();
   const admin = await authed(handle, 'admin');
-  const accountant = await authed(handle, 'accountant');
+  const mgrRes = await call(handle, ctx('/api/users', {
+    cookie: admin, method: 'POST',
+    body: { username: 'mgr', role: 'admin', password: 'mgr-test-password1', display_name: 'Co-Admin' },
+  }));
+  assert.equal(mgrRes.status, 201);
+  const mgr = await authed(handle, 'mgr', 'mgr-test-password1');
   const cashier = await authed(handle, 'cashier');
-  const target = db.dump('users').find((u) => u.role === 'accountant');
-  await openDay(handle, accountant, '2027-01-02');
+  const target = db.dump('users').find((u) => u.username === 'mgr');
+  await openDay(handle, mgr, '2027-01-02');
   await openDay(handle, cashier, '2027-01-02');
   const key = uuid();
   const body = { date: '2027-01-02', amount: 800, description: 'Private expense', payment_method: 'Cash' };
   const create = (cookie) => call(handle, ctx('/api/expenses', {
     method: 'POST', cookie, headers: { 'idempotency-key': key }, body,
   }));
-  assert.equal((await create(accountant)).status, 201);
-  const dash = await call(handle, ctx('/api/dashboard', { cookie: accountant }));
-  const pending = call(handle, ctx('/api/dashboard?since=' + dash.body.revision, { cookie: accountant }));
+  assert.equal((await create(mgr)).status, 201);
+  const dash = await call(handle, ctx('/api/dashboard', { cookie: mgr }));
+  const pending = call(handle, ctx('/api/dashboard?since=' + dash.body.revision, { cookie: mgr }));
   await new Promise((resolve) => setImmediate(resolve));
   const changed = await call(handle, ctx('/api/users/' + target.id, {
     cookie: admin, method: 'PATCH',
@@ -1191,7 +1215,7 @@ test('finance: role changes cannot expose prior work, and a waiting dashboard re
   assert.equal(changed.status, 200);
   assert.equal((await pending).status, 403);
   assert.equal((await create(cashier)).status, 409);
-  for (const cookie of [cashier, accountant]) {
+  for (const cookie of [cashier, mgr]) {
     assert.equal((await call(handle, ctx('/api/expenses/' + key, { cookie }))).status, 403);
   }
   assert.equal((await call(handle, ctx('/api/expenses/' + key, { cookie: admin }))).status, 200);
@@ -1231,7 +1255,11 @@ test('finance: a cashier can read a peer receipt, but only the creator edits it'
 test('audit: preserve each revision, reject stale writes and replays, keep history after clearing', async () => {
   const { handle, db } = await fixture();
   const admin = await authed(handle, 'admin');
-  const accountant = await authed(handle, 'accountant');
+  await call(handle, ctx('/api/users', {
+    cookie: admin, method: 'POST',
+    body: { username: 'aud_cashier', role: 'cashier', password: 'aud-cashier-1234', permissions: { ...permissionsFor('cashier'), audit: ['view'] } },
+  }));
+  const audCashier = await authed(handle, 'aud_cashier', 'aud-cashier-1234');
   const cashier = await authed(handle, 'cashier');
   const id = uuid();
   await openDay(handle, cashier, '2027-02-01');
@@ -1258,7 +1286,7 @@ test('audit: preserve each revision, reject stale writes and replays, keep histo
   assert.equal(history.rows[3].actor, 'cashier');
   assert.equal(history.rows[3].version, 2);
   assert.equal((await audit(cashier)).status, 403);
-  const scoped = (await audit(accountant)).body;
+  const scoped = (await audit(audCashier)).body;
   assert.equal(scoped.total, 2);
   assert.ok(!JSON.stringify(scoped).includes('160'));
   const page = await audit(admin, '&action=updated&limit=1&offset=1');
@@ -1277,7 +1305,7 @@ test('audit: credential-free user changes, session activities, and rollback when
   const { handle, db, control } = await fixture();
   const cookie = await authed(handle, 'admin');
   const newUser = await call(handle, ctx('/api/users', {
-    cookie, method: 'POST', body: { username: 'audited', role: 'viewer', password: 'no-log-credential-01' },
+    cookie, method: 'POST', body: { username: 'audited', role: 'custom', password: 'no-log-credential-01' },
   }));
   const path = '/api/users/' + newUser.body.user.id;
   assert.equal((await call(handle, ctx(path, { cookie, method: 'PATCH',
@@ -1285,7 +1313,7 @@ test('audit: credential-free user changes, session activities, and rollback when
   assert.equal((await call(handle, ctx(path, { cookie, method: 'DELETE' }))).status, 200);
   const audit = (await call(handle, ctx('/api/audit?q=audited', { cookie }))).body;
   assert.deepEqual(audit.rows.map((e) => e.action), ['deactivated', 'updated', 'created']);
-  assert.deepEqual(audit.rows[1].changes.role, { before: 'viewer', after: 'cashier' });
+  assert.deepEqual(audit.rows[1].changes.role, { before: 'custom', after: 'cashier' });
   assert.equal(audit.rows[1].changes.password_reset.after, true);
   const id = uuid();
   await openDay(handle, cookie, '2027-02-01');
@@ -1342,7 +1370,11 @@ test('P&L: separate cash and billed results, linked charges, salary basis, parti
 test('approval: status is server-owned, ledger posting is atomic and counted once for the cashier', async () => {
   const { db, handle, control } = await fixture();
   const admin = await authed(handle, 'admin');
-  const accountant = await authed(handle, 'accountant');
+  await call(handle, ctx('/api/users', {
+    cookie: admin, method: 'POST',
+    body: { username: 'admin2', role: 'admin', password: 'admin2-test-pass1', display_name: 'Co-Admin' },
+  }));
+  const admin2 = await authed(handle, 'admin2', 'admin2-test-pass1');
   const cashier = await authed(handle, 'cashier');
   const customer_id = db.dump('customers')[0].id;
   await openDay(handle, cashier, '2030-01-10');
@@ -1358,11 +1390,15 @@ test('approval: status is server-owned, ledger posting is atomic and counted onc
   assert.equal(linked().length, 0);
   assert.equal((await report()).received_mtd, 0);
   assert.deepEqual((await call(handle, ctx('/api/ledger?from=2030-01-01', { cookie: admin }))).body, []);
-  const viewer = await authed(handle, 'viewer');
-  for (const cookie of [cashier, viewer]) assert.equal((await review(handle, cookie, 'ledger', id, 1)).status, 403);
-  assert.equal((await call(handle, ctx('/api/cashier-reviews', { cookie: viewer }))).status, 403);
+  await call(handle, ctx('/api/users', {
+    cookie: admin, method: 'POST',
+    body: { username: 'ro_app', role: 'custom', password: 'ro-app-password-1', permissions: readOnlyPerms() },
+  }));
+  const readonly = await authed(handle, 'ro_app', 'ro-app-password-1');
+  for (const cookie of [cashier, readonly]) assert.equal((await review(handle, cookie, 'ledger', id, 1)).status, 403);
+  assert.equal((await call(handle, ctx('/api/cashier-reviews', { cookie: readonly }))).status, 403);
   const queue = (cookie) => call(handle, ctx('/api/cashier-reviews', { cookie }));
-  for (const cookie of [admin, accountant]) assert.deepEqual((await queue(cookie)).body.map((s) => s.row.id), [id]);
+  for (const cookie of [admin, admin2]) assert.deepEqual((await queue(cookie)).body.map((s) => s.row.id), [id]);
   assert.equal((await review(handle, admin, 'ledger', id, 1, 'rejected')).status, 400);
   assert.equal((await review(handle, admin, 'ledger', id, 1, 'rejected', 'Check amount')).status, 200);
   assert.equal((await report()).received_mtd, 0);
@@ -1373,11 +1409,11 @@ test('approval: status is server-owned, ledger posting is atomic and counted onc
   assert.equal((await review(handle, admin, 'ledger', id, 3)).status, 503);
   control.rejectTable = null;
   assert.equal(db.dump('customer_ledger').find((r) => r.id === id).approval_status, 'pending');
-  const approval = await review(handle, accountant, 'ledger', id, 3);
+  const approval = await review(handle, admin2, 'ledger', id, 3);
   assert.equal(approval.status, 200);
-  assert.equal(approval.body.reviewed_by, db.dump('users').find((u) => u.role === 'accountant').id);
-  assert.equal(db.dump('audit_events').find((e) => e.record_id === id && e.action === 'approved').actor_role, 'accountant');
-  for (const cookie of [admin, accountant]) assert.deepEqual((await queue(cookie)).body, []);
+  assert.equal(approval.body.reviewed_by, db.dump('users').find((u) => u.username === 'admin2').id);
+  assert.equal(db.dump('audit_events').find((e) => e.record_id === id && e.action === 'approved').actor_role, 'admin');
+  for (const cookie of [admin, admin2]) assert.deepEqual((await queue(cookie)).body, []);
   assert.equal((await review(handle, admin, 'ledger', id, 3)).status, 409);
   assert.equal(linked().length, 1);
   assert.equal(linked()[0].created_by, create.body.created_by);
@@ -1391,7 +1427,9 @@ test('approval: status is server-owned, ledger posting is atomic and counted onc
 test('cashier registers: date key is per cashier, posted totals stay isolated and only admins can configure types', async () => {
   const { handle } = await fixture();
   const admin = await authed(handle, 'admin');
-  const accountant = await authed(handle, 'accountant');
+  await call(handle, ctx('/api/users', { cookie: admin, method: 'POST', body: {
+    username: 'cust_reg', role: 'custom', password: 'cust-reg-pass-12', permissions: { ...permissionsFor('cashier') } } }));
+  const customReg = await authed(handle, 'cust_reg', 'cust-reg-pass-12');
   const cashier = await authed(handle, 'cashier');
   await call(handle, ctx('/api/users', { cookie: admin, method: 'POST', body: {
     username: 'peer', role: 'cashier', password: 'cashier-test-123' } }));
@@ -1406,11 +1444,11 @@ test('cashier registers: date key is per cashier, posted totals stay isolated an
   assert.equal((await call(handle, ctx('/api/registers/open', { cookie: cashier, method: 'POST', body: { date } }))).status, 409);
   assert.equal((await call(handle, ctx('/api/registers/open', { cookie: peer, method: 'POST', body: { date } }))).status, 201);
   assert.equal((await call(handle, ctx('/api/registers/open', { cookie: admin, method: 'POST', body: { date } }))).status, 201);
-  assert.equal((await call(handle, ctx('/api/registers/open', { cookie: accountant, method: 'POST', body: { date } }))).status, 201);
+  assert.equal((await call(handle, ctx('/api/registers/open', { cookie: customReg, method: 'POST', body: { date } }))).status, 201);
   assert.equal((await call(handle, ctx('/api/daily_reconciliation/' + first.body.session.id, { cookie: peer }))).status, 403);
   const options = (cookie) => call(handle, ctx('/api/settings/customer-options', { method: 'PUT', cookie,
     body: { income_types: ['Distributor', 'Static IP'], distributors: ['North Fiber'] } }));
-  assert.equal((await options(accountant)).status, 403);
+  assert.equal((await options(customReg)).status, 403);
   assert.equal((await options(admin)).status, 200);
   const add = (income_type, distributor = '') => call(handle, ctx('/api/income', { method: 'POST', cookie: cashier,
     headers: { 'idempotency-key': uuid() }, body: { date, payment_method: 'Cash', income_type, distributor, service_amount: 100 } }));
@@ -1424,13 +1462,17 @@ test('cashier registers: date key is per cashier, posted totals stay isolated an
   assert.equal((await register(cashier)).register_cash_received, 100);
   assert.equal((await register(peer)).register_cash_received, 0);
   assert.equal((await register(admin)).register_cash_received, 0, 'cashier cash stays out of office register until handed over');
-  assert.equal((await register(accountant)).register_cash_received, 0, 'cashier cash stays out of accountant register until handed over');
+  assert.equal((await register(customReg)).register_cash_received, 0, 'cashier cash stays out of custom register until handed over');
 });
 
 test('approval: reviewer access follows register permissions, with no self-review after promotion', async () => {
   const { db, handle } = await fixture();
   const admin = await authed(handle, 'admin');
-  const accountant = await authed(handle, 'accountant');
+  await call(handle, ctx('/api/users', {
+    cookie: admin, method: 'POST',
+    body: { username: 'admin2', role: 'admin', password: 'admin2-test-pass1' },
+  }));
+  const admin2 = await authed(handle, 'admin2', 'admin2-test-pass1');
   const cashier = await authed(handle, 'cashier');
   const id = uuid();
   await openDay(handle, cashier, '2031-01-01');
@@ -1439,15 +1481,15 @@ test('approval: reviewer access follows register permissions, with no self-revie
     body: { date: '2031-01-01', description: 'Fiber splice', amount: 200, payment_method: 'Cash' },
   }));
   assert.equal(sub.status, 201);
-  const change = (role, permissions) => {
-    const u = db.dump('users').find((r) => r.username === role);
+  const change = (username, permissions) => {
+    const u = db.dump('users').find((r) => r.username === username);
     return call(handle, ctx('/api/users/' + u.id, { cookie: admin, method: 'PATCH',
-      body: { version: u.version, role: 'accountant', permissions, edit_own_only: false } }));
+      body: { version: u.version, role: 'admin', permissions, edit_own_only: false } }));
   };
-  const permissions = permissionsFor('accountant');
-  assert.equal((await change('accountant', { ...permissions, expenses: ['view'] })).status, 200);
+  const permissions = permissionsFor('admin');
+  assert.equal((await change('admin2', { ...permissions, expenses: ['view'] })).status, 200);
   assert.equal((await change('cashier', permissions)).status, 200);
-  for (const cookie of [cashier, accountant]) {
+  for (const cookie of [cashier, admin2]) {
     const queue = await call(handle, ctx('/api/cashier-reviews', { cookie }));
     assert.equal(queue.status, 200);
     assert.deepEqual(queue.body, []);
@@ -1487,6 +1529,20 @@ test('dashboard: cash/bank expense split, today metrics, operating_net, cash_pnl
   assert.equal(nov2.body.operating_net, 21100);
   assert.equal(nov2.body.cash_pnl, 16100);
 
+  // Breakdowns by income type & expense category match totals and sort descending
+  assert.ok(Array.isArray(nov2.body.income_by_type) && nov2.body.income_by_type.length > 0);
+  assert.ok(Array.isArray(nov2.body.expenses_by_category) && nov2.body.expenses_by_category.length > 0);
+  assert.equal(Math.round(nov2.body.income_by_type.reduce((a, r) => a + r.total, 0) * 100) / 100, 23100);
+  assert.equal(Math.round(nov2.body.expenses_by_category.reduce((a, r) => a + r.total, 0) * 100) / 100, 2000);
+  for (let i = 1; i < nov2.body.income_by_type.length; i += 1) {
+    assert.ok(nov2.body.income_by_type[i - 1].total >= nov2.body.income_by_type[i].total);
+  }
+  for (let i = 1; i < nov2.body.expenses_by_category.length; i += 1) {
+    assert.ok(nov2.body.expenses_by_category[i - 1].total >= nov2.body.expenses_by_category[i].total);
+  }
+  const uncat = nov2.body.expenses_by_category.find((r) => r.name === 'Uncategorized');
+  assert.ok(uncat && uncat.bank >= 550);
+
   // Today metrics in current Asia/Karachi month
   const todayDate = nov2.body.today_date;
   const todayMonth = todayDate.slice(0, 7);
@@ -1511,12 +1567,16 @@ test('dashboard: cash/bank expense split, today metrics, operating_net, cash_pnl
   assert.equal(cashierDash.body.monthly_pnl, undefined);
   assert.equal(typeof cashierDash.body.operating_net, 'number');
 
-  // Custom user without expenses:view -> expense KPIs & operating_net omitted
+  // Cashier sees empty breakdown for admin-only Nov 2026 rows
+  assert.deepEqual(cashierDash.body.income_by_type, []);
+  assert.deepEqual(cashierDash.body.expenses_by_category, []);
+
+  // Custom user without expenses:view -> expense KPIs, expenses_by_category & operating_net omitted
   const noExpUser = await call(handle, ctx('/api/users', {
     method: 'POST', cookie: admin,
     body: {
       username: 'incomeonly', password: 'incomeonly-pass-1', role: 'custom',
-      permissions: { ...permissionsFor('viewer'), expenses: [], pnl: [] },
+      permissions: { ...readOnlyPerms(), expenses: [], pnl: [] },
     },
   }));
   assert.equal(noExpUser.status, 201);
@@ -1529,15 +1589,35 @@ test('dashboard: cash/bank expense split, today metrics, operating_net, cash_pnl
   assert.equal(gated.body.today_expenses, undefined);
   assert.equal(gated.body.operating_net, undefined);
   assert.equal(gated.body.cash_pnl, undefined);
+  assert.equal(gated.body.expenses_by_category, undefined);
+  assert.ok(Array.isArray(gated.body.income_by_type));
   assert.equal(typeof gated.body.today_income, 'number');
+
+  // Custom user without income:view -> income_by_type omitted
+  assert.equal((await call(handle, ctx('/api/users', {
+    method: 'POST', cookie: admin,
+    body: {
+      username: 'expenseonly', password: 'expenseonly-pass1', role: 'custom',
+      permissions: { ...readOnlyPerms(), income: [], pnl: [] },
+    },
+  }))).status, 201);
+  const noIncCookie = await authed(handle, 'expenseonly', 'expenseonly-pass1');
+  const gatedInc = await call(handle, ctx('/api/dashboard?month=2026-11', { cookie: noIncCookie }));
+  assert.equal(gatedInc.status, 200);
+  assert.equal(gatedInc.body.income_by_type, undefined);
+  assert.ok(Array.isArray(gatedInc.body.expenses_by_category));
 });
 
 // ---------- Req 2: Row Creator Attribution & Audit Role Filter ----------
 test('attribution & audit: rows include creator/reviewer metadata without leaking secrets; audit filters by actor_role', async () => {
   const { handle } = await fixture();
   const admin = await authed(handle, 'admin');
-  const accountant = await authed(handle, 'accountant');
   const cashier = await authed(handle, 'cashier');
+  await call(handle, ctx('/api/users', {
+    method: 'POST', cookie: admin,
+    body: { username: 'aud_cashier', role: 'cashier', password: 'aud-cashier-1234', permissions: { ...permissionsFor('cashier'), audit: ['view'] } },
+  }));
+  const audCashier = await authed(handle, 'aud_cashier', 'aud-cashier-1234');
 
   const key = uuid();
   await openDay(handle, cashier, '2026-11-18');
@@ -1553,24 +1633,24 @@ test('attribution & audit: rows include creator/reviewer metadata without leakin
   assert.equal('password_hash' in created.body, false);
 
   // Review queue includes enriched row
-  const queue = await call(handle, ctx('/api/cashier-reviews', { cookie: accountant }));
+  const queue = await call(handle, ctx('/api/cashier-reviews', { cookie: admin }));
   assert.equal(queue.status, 200);
   assert.equal(queue.body[0].row.created_by_name, 'Cashier / Entry');
   assert.equal(queue.body[0].row.created_by_role, 'cashier');
 
-  // Approve by accountant -> reviewed_by_name populated on review response, getOne, and list
-  const approved = await review(handle, accountant, 'expenses', key, 1, 'approved');
+  // Approve by admin -> reviewed_by_name populated on review response, getOne, and list
+  const approved = await review(handle, admin, 'expenses', key, 1, 'approved');
   assert.equal(approved.status, 200);
-  assert.equal(approved.body.reviewed_by_name, 'Accountant');
+  assert.equal(approved.body.reviewed_by_name, 'Owner / Admin');
   assert.equal(approved.body.created_by_role, 'cashier');
 
   const one = await call(handle, ctx(`/api/expenses/${key}`, { cookie: admin }));
   assert.equal(one.body.created_by_name, 'Cashier / Entry');
-  assert.equal(one.body.reviewed_by_name, 'Accountant');
+  assert.equal(one.body.reviewed_by_name, 'Owner / Admin');
 
   const list = await call(handle, ctx('/api/expenses?from=2026-11-18&to=2026-11-18', { cookie: admin }));
   assert.equal(list.body[0].created_by_username, 'cashier');
-  assert.equal(list.body[0].reviewed_by_name, 'Accountant');
+  assert.equal(list.body[0].reviewed_by_name, 'Owner / Admin');
 
   // Audit actor_role filter + validation + RBAC rank bounds
   const cashierEvents = await call(handle, ctx('/api/audit?actor_role=cashier', { cookie: admin }));
@@ -1578,15 +1658,15 @@ test('attribution & audit: rows include creator/reviewer metadata without leakin
   assert.ok(cashierEvents.body.total >= 1);
   assert.ok(cashierEvents.body.rows.every((e) => e.actor_role === 'cashier'));
 
-  const acctEvents = await call(handle, ctx('/api/audit?actor_role=accountant', { cookie: accountant }));
-  assert.equal(acctEvents.status, 200);
-  assert.ok(acctEvents.body.rows.every((e) => e.actor_role === 'accountant'));
+  const ownEvents = await call(handle, ctx('/api/audit?actor_role=cashier', { cookie: audCashier }));
+  assert.equal(ownEvents.status, 200);
+  assert.ok(ownEvents.body.rows.every((e) => e.actor_role === 'cashier'));
 
-  // Accountant asking for admin events must be bounded by RBAC rank (0 results)
-  const adminByAcct = await call(handle, ctx('/api/audit?actor_role=admin', { cookie: accountant }));
-  assert.equal(adminByAcct.status, 200);
-  assert.equal(adminByAcct.body.total, 0);
-  assert.deepEqual(adminByAcct.body.rows, []);
+  // Cashier with audit:view asking for admin events must be bounded by RBAC rank (0 results)
+  const adminByCashier = await call(handle, ctx('/api/audit?actor_role=admin', { cookie: audCashier }));
+  assert.equal(adminByCashier.status, 200);
+  assert.equal(adminByCashier.body.total, 0);
+  assert.deepEqual(adminByCashier.body.rows, []);
 
   // Invalid actor_role rejected 400
   const badRole = await call(handle, ctx('/api/audit?actor_role=superadmin', { cookie: admin }));
@@ -1670,7 +1750,8 @@ test('customers: CNIC validation/formatting, masking/redaction, and CNIC image u
   const maskedUser = await call(handle, ctx('/api/users', {
     method: 'POST', cookie: admin,
     body: {
-      username: 'maskedviewer', password: 'masked-viewer-12', role: 'viewer',
+      username: 'maskedviewer', password: 'masked-viewer-12', role: 'custom',
+      permissions: readOnlyPerms(),
       mask_phone: true, limited_visibility: false, assigned_customers_only: false,
     },
   }));
@@ -1679,7 +1760,7 @@ test('customers: CNIC validation/formatting, masking/redaction, and CNIC image u
   const maskedOne = await call(handle, ctx(`/api/customers/${created.body.id}`, { cookie: maskedCookie }));
   assert.equal(maskedOne.body.cnic, '*****-*****67-8');
 
-  // Collector (limited_visibility=true, assigned_customers_only=true) gets stripped CNIC/images and 403 on image PUT
+  // Scoped custom user (limited_visibility=true, assigned_customers_only=true) gets stripped CNIC/images and 403 on image PUT
   const emp = await call(handle, ctx('/api/employees', {
     method: 'POST', cookie: admin,
     body: { code: 'EMP-CNIC', name: 'Collector CNIC' },
@@ -1691,9 +1772,10 @@ test('customers: CNIC validation/formatting, masking/redaction, and CNIC image u
   await call(handle, ctx('/api/users', {
     method: 'POST', cookie: admin,
     body: {
-      username: 'col_cnic', password: 'collector-cnic-1', role: 'collector',
+      username: 'col_cnic', password: 'collector-cnic-1', role: 'custom',
       employee_id: emp.body.id,
-      permissions: { ...permissionsFor('collector'), customers: ['view', 'edit'] },
+      assigned_customers_only: true, limited_visibility: true, mask_phone: true,
+      permissions: { ...scopedPerms(), customers: ['view', 'edit'] },
     },
   }));
   const colCookie = await authed(handle, 'col_cnic', 'collector-cnic-1');
@@ -1712,14 +1794,22 @@ test('customers: CNIC validation/formatting, masking/redaction, and CNIC image u
 });
 
 // ---------- Req 4: Strict 3-Tier Custody, Double-Entry Journal, Variance, Float, Account Routing & Trial Balance ----------
-test('account registers: CRUD, contra conservation (zero P&L impact), 3-tier handover & double-entry invariants', async () => {
+test('account registers: CRUD, contra conservation (zero P&L impact), 2-tier handover & double-entry invariants', async () => {
   const { handle, db } = await fixture();
   const admin = await authed(handle, 'admin');
-  const accountant = await authed(handle, 'accountant');
   const cashier = await authed(handle, 'cashier');
-  const viewer = await authed(handle, 'viewer');
+  await call(handle, ctx('/api/users', {
+    method: 'POST', cookie: admin,
+    body: { username: 'admin2', role: 'admin', password: 'admin2-test-pass1', display_name: 'Co-Admin' },
+  }));
+  const admin2 = await authed(handle, 'admin2', 'admin2-test-pass1');
+  await call(handle, ctx('/api/users', {
+    method: 'POST', cookie: admin,
+    body: { username: 'custom_acct', role: 'custom', password: 'custom-acct-1234', permissions: permissionsFor('cashier') },
+  }));
+  const customUser = await authed(handle, 'custom_acct', 'custom-acct-1234');
 
-  // 1. Default 2 system accounts exist; cashier cannot see opening balances; system account cannot be voided
+  // 1. Default 2 system accounts exist; cashier/custom cannot see opening balances or create accounts; system account cannot be voided
   const acctsAdmin = await call(handle, ctx('/api/accounts', { cookie: admin }));
   assert.equal(acctsAdmin.status, 200);
   const cashSafe = acctsAdmin.body.find((a) => a.code === 'CASH-OFFICE');
@@ -1729,24 +1819,22 @@ test('account registers: CRUD, contra conservation (zero P&L impact), 3-tier han
 
   const acctsCashier = await call(handle, ctx('/api/accounts', { cookie: cashier }));
   assert.equal(acctsCashier.body[0].opening_balance, null);
-  assert.equal((await call(handle, ctx('/api/accounts', { cookie: viewer }))).status, 200);
   assert.equal((await call(handle, ctx('/api/accounts', {
     method: 'POST', cookie: cashier, body: { code: 'WALLET-X', name: 'Unauthorized', account_type: 'wallet', opening_balance: 0 },
   }))).status, 403);
-
-  // Accountant cannot create cash accounts (admin treasury) but can create wallet; cannot edit opening_balance afterward
   assert.equal((await call(handle, ctx('/api/accounts', {
-    method: 'POST', cookie: accountant, body: { code: 'CASH-ROGUE', name: 'Rogue', account_type: 'cash', opening_balance: 100 },
+    method: 'POST', cookie: customUser, body: { code: 'WALLET-Y', name: 'Unauthorized', account_type: 'wallet', opening_balance: 0 },
   }))).status, 403);
+
   const wallet = await call(handle, ctx('/api/accounts', {
-    method: 'POST', cookie: accountant,
+    method: 'POST', cookie: admin,
     body: { code: 'JAZZCASH-1', name: 'JazzCash Merchant', account_type: 'wallet', opening_balance: 5000, opening_date: '2026-11-01' },
   }));
   assert.equal(wallet.status, 201);
   assert.equal((await call(handle, ctx(`/api/accounts/${wallet.body.id}`, {
-    method: 'PATCH', cookie: accountant, body: { version: 1, opening_balance: 9999 },
+    method: 'PATCH', cookie: customUser, body: { version: 1, opening_balance: 9999 },
   }))).status, 403);
-  assert.equal((await call(handle, ctx(`/api/accounts/${wallet.body.id}`, { method: 'DELETE', cookie: accountant }))).status, 403);
+  assert.equal((await call(handle, ctx(`/api/accounts/${wallet.body.id}`, { method: 'DELETE', cookie: customUser }))).status, 403);
 
   // 2. Contra transfer conservation, strict open-register gate, and zero P&L impact
   const contraDay = '2026-11-10';
@@ -1802,14 +1890,12 @@ test('account registers: CRUD, contra conservation (zero P&L impact), 3-tier han
   assert.equal(regAfterContra.consolidated_totals.grand_total_funds, totalBefore, 'total funds strictly conserved across contra');
   assert.deepEqual((await call(handle, ctx('/api/pnl?from=2026-11-01&to=2026-11-30&basis=cash', { cookie: admin }))).body.totals, pnlBefore);
 
-  // 3. Full 3-tier chain: Admin -> Accountant (float) -> Cashier (float) -> Cashier ops -> Variance -> Handover -> Accountant -> Admin
+  // 3. Full 2-tier chain: Admin -> Cashier (float) -> Cashier ops -> Variance -> Handover -> Admin
   const day = '2031-03-20';
-  const adminUser = db.dump('users').find((u) => u.role === 'admin');
-  const acctUser = db.dump('users').find((u) => u.role === 'accountant');
+  const admin2User = db.dump('users').find((u) => u.username === 'admin2');
   const cashUser = db.dump('users').find((u) => u.role === 'cashier');
 
   await openDay(handle, admin, day);
-  await openDay(handle, accountant, day);
   await openDay(handle, cashier, day);
 
   // Opening a second day while first is open is blocked 409 previous_register_open
@@ -1817,32 +1903,22 @@ test('account registers: CRUD, contra conservation (zero P&L impact), 3-tier han
     method: 'POST', cookie: cashier, body: { date: '2031-03-21' },
   }))).status, 409);
 
-  // Admin sends 2000 opening float to Accountant
-  const ffAcct = await call(handle, ctx('/api/register_transfers', {
-    method: 'POST', cookie: admin, headers: { 'idempotency-key': uuid() },
-    body: { date: day, transfer_kind: 'float_funding', channel: 'Cash', amount: 2000, from_account_id: cashSafe.id, to_user_id: acctUser.id },
-  }));
-  assert.equal(ffAcct.status, 201);
-  assert.equal(ffAcct.body.status, 'pending');
-  // While pending: GL 1090 Funds in Transit = 2000, grand total strictly invariant!
-  const midTransit = (await call(handle, ctx('/api/account-registers', { cookie: admin }))).body;
-  assert.equal(midTransit.consolidated_totals.in_transit, 2000);
-  assert.equal(midTransit.consolidated_totals.grand_total_funds, totalBefore);
-  // Cashier cannot accept Accountant's float
-  assert.equal((await call(handle, ctx('/api/register-transfers/review', {
-    method: 'POST', cookie: cashier, body: { id: ffAcct.body.id, version: 1, decision: 'accepted' },
-  }))).status, 403);
-  // Accountant accepts 2000 float
-  assert.equal((await call(handle, ctx('/api/register-transfers/review', {
-    method: 'POST', cookie: accountant, body: { id: ffAcct.body.id, version: 1, decision: 'accepted' },
-  }))).status, 200);
-
-  // Accountant sends 1000 opening float to Cashier; Cashier accepts
+  // Admin sends 1000 opening float directly to Cashier
   const ffCash = await call(handle, ctx('/api/register_transfers', {
-    method: 'POST', cookie: accountant, headers: { 'idempotency-key': uuid() },
-    body: { date: day, transfer_kind: 'float_funding', channel: 'Cash', amount: 1000, to_user_id: cashUser.id },
+    method: 'POST', cookie: admin, headers: { 'idempotency-key': uuid() },
+    body: { date: day, transfer_kind: 'float_funding', channel: 'Cash', amount: 1000, from_account_id: cashSafe.id, to_user_id: cashUser.id },
   }));
   assert.equal(ffCash.status, 201);
+  assert.equal(ffCash.body.status, 'pending');
+  // While pending: GL 1090 Funds in Transit = 1000, grand total strictly invariant!
+  const midTransit = (await call(handle, ctx('/api/account-registers', { cookie: admin }))).body;
+  assert.equal(midTransit.consolidated_totals.in_transit, 1000);
+  assert.equal(midTransit.consolidated_totals.grand_total_funds, totalBefore);
+  // Another custom user cannot accept Cashier's float
+  assert.equal((await call(handle, ctx('/api/register-transfers/review', {
+    method: 'POST', cookie: customUser, body: { id: ffCash.body.id, version: 1, decision: 'accepted' },
+  }))).status, 403);
+  // Cashier accepts 1000 float
   assert.equal((await call(handle, ctx('/api/register-transfers/review', {
     method: 'POST', cookie: cashier, body: { id: ffCash.body.id, version: 1, decision: 'accepted' },
   }))).status, 200);
@@ -1857,12 +1933,12 @@ test('account registers: CRUD, contra conservation (zero P&L impact), 3-tier han
     body: { date: day, description: 'Stationery', amount: 500, payment_method: 'Cash' },
   }));
   assert.equal((await review(handle, admin, 'income', inc.body.id, 1)).status, 200);
-  assert.equal((await review(handle, accountant, 'expenses', exp.body.id, 1)).status, 200);
+  assert.equal((await review(handle, admin2, 'expenses', exp.body.id, 1)).status, 200);
 
   // Cannot submit cashier_handover before closing shift
   assert.equal((await call(handle, ctx('/api/register_transfers', {
     method: 'POST', cookie: cashier, headers: { 'idempotency-key': uuid() },
-    body: { date: day, transfer_kind: 'cashier_handover', channel: 'Cash', amount: 1000, to_user_id: acctUser.id },
+    body: { date: day, transfer_kind: 'cashier_handover', channel: 'Cash', amount: 1000, to_account_id: cashSafe.id },
   }))).status, 409);
 
   // Cashier closes with Rs 50 shortage (5450 counted vs 5500 expected) using PKR denominations
@@ -1873,7 +1949,7 @@ test('account registers: CRUD, contra conservation (zero P&L impact), 3-tier han
     method: 'POST', cookie: cashier,
     body: { date: day, version: cStatus.current_session.version, actual_closing_cash: 5450, actual_closing_bank: 0 },
   }))).status, 400);
-  // Valid close with atomic 4450 handover to Accountant -> retained float = 1000
+  // Valid close with atomic 4450 handover directly to Office safe (addressed to admin2) -> retained float = 1000
   const cClose = await call(handle, ctx('/api/registers/close', {
     method: 'POST', cookie: cashier,
     body: {
@@ -1881,7 +1957,7 @@ test('account registers: CRUD, contra conservation (zero P&L impact), 3-tier han
       actual_closing_cash: 5450, actual_closing_bank: 0,
       variance_reason: 'Missing Rs 50 note',
       denominations: { '5000': 1, '100': 4, '50': 1 },
-      handover_cash: 4450, handover_cash_to_user_id: acctUser.id, handover_reference: 'BAG-1',
+      handover_cash: 4450, handover_cash_to_account_id: cashSafe.id, handover_cash_to_user_id: admin2User.id, handover_reference: 'BAG-1',
     },
   }));
   assert.equal(cClose.status, 200);
@@ -1905,69 +1981,45 @@ test('account registers: CRUD, contra conservation (zero P&L impact), 3-tier han
     body: { date: day, transfer_kind: 'cashier_handover', channel: 'Cash', amount: 1001, to_account_id: cashSafe.id },
   }))).status, 400, 'server rejects handover exceeding retained balance');
 
-  // Reject -> edit -> resubmit -> wrong recipient blocked -> right recipient accepts
+  // Reject -> edit -> resubmit -> wrong recipient blocked -> right recipient (admin2) accepts
   const hoId = cClose.body.transfers[0].id;
-  // Admin cannot accept handover addressed to Accountant!
   assert.equal((await call(handle, ctx('/api/register-transfers/review', {
     method: 'POST', cookie: admin, body: { id: hoId, version: 1, decision: 'accepted' },
   }))).status, 403, 'wrong recipient cannot accept handover');
   assert.equal((await call(handle, ctx('/api/register-transfers/review', {
-    method: 'POST', cookie: accountant, body: { id: hoId, version: 1, decision: 'rejected', note: 'Recount' },
+    method: 'POST', cookie: admin2, body: { id: hoId, version: 1, decision: 'rejected', note: 'Recount' },
   }))).status, 200);
   // Resubmit 4450
   assert.equal((await call(handle, ctx(`/api/register_transfers/${hoId}`, {
     method: 'PATCH', cookie: cashier, body: { version: 2, amount: 4450 },
   }))).status, 200);
-  // Accountant accepts 4450
+  // admin2 accepts 4450
   const acc = await call(handle, ctx('/api/register-transfers/review', {
-    method: 'POST', cookie: accountant, body: { id: hoId, version: 3, decision: 'accepted', note: 'Verified' },
+    method: 'POST', cookie: admin2, body: { id: hoId, version: 3, decision: 'accepted', note: 'Verified' },
   }));
   assert.equal(acc.status, 200);
   // Duplicate accept 409; locked edit/void 403
   assert.equal((await call(handle, ctx('/api/register-transfers/review', {
-    method: 'POST', cookie: accountant, body: { id: hoId, version: 4, decision: 'accepted' },
+    method: 'POST', cookie: admin2, body: { id: hoId, version: 4, decision: 'accepted' },
   }))).status, 409);
   assert.equal((await call(handle, ctx(`/api/register_transfers/${hoId}`, {
     method: 'PATCH', cookie: cashier, body: { version: 4, amount: 100 },
   }))).status, 403);
 
-  // Accountant pays 450 cash expense -> expected = 2000 - 1000 + 4450 - 450 = 5000 (NO double-counting!)
+  // Admin pays 450 cash expense -> strict conservation: totalBefore + 5000 - 500 - 50 (short) - 450 = totalBefore + 4000
   assert.equal((await call(handle, ctx('/api/expenses', {
-    method: 'POST', cookie: accountant, headers: { 'idempotency-key': uuid() },
+    method: 'POST', cookie: admin, headers: { 'idempotency-key': uuid() },
     body: { date: day, description: 'Office tea', amount: 450, payment_method: 'Cash' },
   }))).status, 201);
-  const aSt = (await call(handle, ctx(`/api/registers/status?date=${day}`, { cookie: accountant }))).body;
-  assert.equal(aSt.current_session.expected_cash, 5000);
-  const aClose = await call(handle, ctx('/api/registers/close', {
-    method: 'POST', cookie: accountant,
-    body: {
-      date: day, version: aSt.current_session.version, actual_closing_cash: 5000,
-      handover_cash: 4000, handover_cash_to_account_id: cashSafe.id, handover_cash_to_user_id: adminUser.id,
-    },
-  }));
-  assert.equal(aClose.status, 200);
-  assert.equal(aClose.body.computed.retained_cash, 1000);
-  const aHoId = aClose.body.transfers[0].id;
-  assert.equal((await call(handle, ctx('/api/register-transfers/review', {
-    method: 'POST', cookie: accountant, body: { id: aHoId, version: 1, decision: 'accepted' },
-  }))).status, 403);
-  assert.equal((await call(handle, ctx('/api/register-transfers/review', {
-    method: 'POST', cookie: admin, body: { id: aHoId, version: 1, decision: 'accepted' },
-  }))).status, 200);
-
-  // Strict conservation of total company funds: totalBefore + 5000 - 500 - 50 (short) - 450 = totalBefore + 4000
   const regFinal = (await call(handle, ctx('/api/account-registers', { cookie: admin }))).body;
   assert.equal(regFinal.consolidated_totals.grand_total_funds, totalBefore + 4000);
   assert.equal(regFinal.consolidated_totals.in_transit, 0);
   assert.equal(regFinal.consolidated_totals.cashiers_cash, 1000);
-  assert.equal(regFinal.consolidated_totals.accountants_cash, 1000);
-  assert.equal(regFinal.accounts.find((a) => a.id === cashSafe.id).balance, cashBefore - 4000 - 2000 + 4000);
+  assert.equal(regFinal.accounts.find((a) => a.id === cashSafe.id).balance, cashBefore - 4000 - 1000 + 4450 - 450);
 
   // Cross-month carry-forward (2031-03-20 -> 2031-04-01)
   const cNext = await openDay(handle, cashier, '2031-04-01');
   assert.equal(cNext.opening_cash, 1000, 'cashier retained float carried across month boundary');
-  const aNext = await openDay(handle, accountant, '2031-04-01');
-  assert.equal(aNext.opening_cash, 1000, 'accountant retained float carried across month boundary');
 
   // Close admin 2031-03-20, then test overnight handover (cashier sends 200 dated 2031-03-20, admin accepts on 2031-03-21)
   const admSt = (await call(handle, ctx(`/api/registers/status?date=${day}`, { cookie: admin }))).body;
@@ -2007,9 +2059,7 @@ test('account registers: CRUD, contra conservation (zero P&L impact), 3-tier han
   assert.equal(tbAdmin.totals.is_balanced, true, 'admin trial balance balanced');
   assert.equal(tbAdmin.totals.net_debit, tbAdmin.totals.net_credit);
   assert.equal(tbAdmin.rows.find((r) => r.gl_code === '5200').net_debit, 50, 'Cash Short & Over (Loss) = 50');
-
-  const tbAcct = (await call(handle, ctx('/api/trial-balance?as_of=2031-04-30', { cookie: accountant }))).body;
-  assert.equal(tbAcct.totals.is_balanced, true, 'accountant trial balance balanced');
+  assert.equal((await call(handle, ctx('/api/trial-balance?as_of=2031-04-30', { cookie: cashier }))).status, 403);
 
   // Cashier cashbook: can read own drawer ledger, forbidden from CASH-OFFICE
   const cbCashier = await call(handle, ctx('/api/cashbook?from=2031-03-01&to=2031-03-31', { cookie: cashier }));
@@ -2032,24 +2082,31 @@ test('account registers: CRUD, contra conservation (zero P&L impact), 3-tier han
 test('recharge: atomic 4-mode billing (bill_pending, bill_and_paid, payment_only, date_only) & shared pending visibility', async () => {
   const { handle, db } = await fixture();
   const admin = await authed(handle, 'admin');
-  const accountant = await authed(handle, 'accountant');
   const cashier = await authed(handle, 'cashier');
-  const viewer = await authed(handle, 'viewer');
+  await call(handle, ctx('/api/users', {
+    method: 'POST', cookie: admin,
+    body: { username: 'rch_ro', role: 'custom', password: 'rch-ro-pass-1234', permissions: readOnlyPerms() },
+  }));
+  const readonly = await authed(handle, 'rch_ro', 'rch-ro-pass-1234');
 
   const emp = (await call(handle, ctx('/api/employees', {
     method: 'POST', cookie: admin, body: { code: 'R-EMP', name: 'Field Rep', monthly_salary: 20000 },
   }))).body;
-  const collUser = await call(handle, ctx('/api/users', {
+  const scopedUser = await call(handle, ctx('/api/users', {
     method: 'POST', cookie: admin,
-    body: { username: 'rch_coll', role: 'collector', password: 'collector-test-123', employee_id: emp.id },
+    body: {
+      username: 'rch_scoped', role: 'cashier', password: 'collector-test-123', employee_id: emp.id,
+      assigned_customers_only: true, limited_visibility: true, mask_phone: true,
+    },
   }));
-  assert.equal(collUser.status, 201);
-  const collector = await authed(handle, 'rch_coll', 'collector-test-123');
-  const otherColl = await call(handle, ctx('/api/users', {
-    method: 'POST', cookie: admin, body: { username: 'rch_other', role: 'collector', password: 'collector-test-123' },
+  assert.equal(scopedUser.status, 201);
+  const scopedCashier = await authed(handle, 'rch_scoped', 'collector-test-123');
+  const otherScoped = await call(handle, ctx('/api/users', {
+    method: 'POST', cookie: admin,
+    body: { username: 'rch_other', role: 'cashier', password: 'collector-test-123', assigned_customers_only: true },
   }));
-  assert.equal(otherColl.status, 201);
-  const unassignedCollector = await authed(handle, 'rch_other', 'collector-test-123');
+  assert.equal(otherScoped.status, 201);
+  const unassignedCashier = await authed(handle, 'rch_other', 'collector-test-123');
 
   const cust = (await call(handle, ctx('/api/customers', {
     method: 'POST', cookie: admin,
@@ -2091,19 +2148,18 @@ test('recharge: atomic 4-mode billing (bill_pending, bill_and_paid, payment_only
   assert.equal(db.dump('income').length, incomeBefore, 'bill_pending must not post income');
   ver = r1.body.customer.version;
 
-  // Shared pending visibility: cashier & assigned collector see Rs 3000 pending; unassigned collector & viewer see 0
+  // Shared pending visibility: cashier & assigned scoped cashier see Rs 3000 pending; unassigned & custom readonly see 0
   const outOf = async (c) => (await call(handle, ctx('/api/outstanding', { cookie: c }))).body.rows.find((r) => r.customer_id === cust.id);
   assert.equal((await outOf(admin)).outstanding, 3000);
-  assert.equal((await outOf(accountant)).outstanding, 3000);
   assert.equal((await outOf(cashier)).outstanding, 3000);
-  assert.equal((await outOf(collector)).outstanding, 3000);
-  assert.equal(await outOf(unassignedCollector), undefined);
-  assert.equal((await outOf(viewer)).outstanding, 0);
-  // Accountant cannot edit admin's invoice and accountant billed P&L stays 0
+  assert.equal((await outOf(scopedCashier)).outstanding, 3000);
+  assert.equal(await outOf(unassignedCashier), undefined);
+  assert.equal((await outOf(readonly)).outstanding, 0);
+  // Cashier cannot edit admin's invoice
   assert.equal((await call(handle, ctx(`/api/ledger/${r1.body.ledger_entries[0].id}`, {
-    method: 'PATCH', cookie: accountant, body: { version: 1, bill_amount: 10 },
+    method: 'PATCH', cookie: cashier, body: { version: 1, bill_amount: 10 },
   }))).status, 403);
-  assert.equal((await call(handle, ctx('/api/pnl?from=2032-05-01&to=2032-05-31&basis=billed', { cookie: accountant }))).body.totals.profit, 0);
+  assert.equal((await call(handle, ctx('/api/pnl?from=2032-05-01&to=2032-05-31&basis=billed', { cookie: readonly }))).body.totals.profit, 0);
 
   // 4) bill_and_paid (partial: bill 2000, paid 800 -> +1200 pending = 4200; income stays hidden from cashier)
   const r2 = await call(handle, ctx(`/api/customers/${cust.id}/recharge`, {
@@ -2114,7 +2170,7 @@ test('recharge: atomic 4-mode billing (bill_pending, bill_and_paid, payment_only
   assert.equal(r2.body.ledger_entries.length, 2);
   assert.equal((await outOf(admin)).outstanding, 4200);
   assert.equal((await outOf(cashier)).outstanding, 4200);
-  assert.equal((await outOf(collector)).outstanding, 4200);
+  assert.equal((await outOf(scopedCashier)).outstanding, 4200);
   assert.equal((await call(handle, ctx('/api/income?from=2032-05-01&to=2032-05-31', { cookie: cashier }))).body.length, 0, 'admin payment income stays hidden from cashier');
   ver = r2.body.customer.version;
 
@@ -2126,7 +2182,7 @@ test('recharge: atomic 4-mode billing (bill_pending, bill_and_paid, payment_only
   assert.equal(r3.status, 200);
   assert.equal(r3.body.ledger_entries.length, 1);
   assert.equal((await outOf(cashier)).outstanding, 3700);
-  assert.equal((await outOf(collector)).outstanding, 3700);
+  assert.equal((await outOf(scopedCashier)).outstanding, 3700);
 
   // Stale version conflict rejected
   const stale = await call(handle, ctx(`/api/customers/${cust.id}/recharge`, {
@@ -2143,7 +2199,6 @@ test('recharge: atomic 4-mode billing (bill_pending, bill_and_paid, payment_only
 test('income: selecting a customer syncs a Payment to customer_ledger, approval, idempotency, RBAC and void', async () => {
   const { handle, db, control } = await fixture();
   const admin = await authed(handle, 'admin');
-  const accountant = await authed(handle, 'accountant');
   const cashier = await authed(handle, 'cashier');
   const cashierUser = db.dump('users').find((u) => u.username === 'cashier');
   const d = '2032-06-10';
@@ -2190,7 +2245,7 @@ test('income: selecting a customer syncs a Payment to customer_ledger, approval,
     method: 'POST', cookie: admin,
     body: {
       username: 'inc_noled', password: 'income-noled-123', role: 'custom',
-      permissions: { ...permissionsFor('viewer'), income: ['view', 'create'], ledger: ['view'], reconciliation: ['view', 'create', 'edit'] },
+      permissions: { ...readOnlyPerms(), income: ['view', 'create'], ledger: ['view'], reconciliation: ['view', 'create', 'edit'] },
     },
   }));
   assert.equal(noLedRes.status, 201);
@@ -2261,7 +2316,7 @@ test('income: selecting a customer syncs a Payment to customer_ledger, approval,
   assert.equal(cInc.body.approval_status, 'pending');
   assert.equal(cInc.body.ledger_entry_id, null);
   assert.equal((await outOf(admin)).outstanding, 1800);
-  const q = (await call(handle, ctx('/api/cashier-reviews', { cookie: accountant }))).body;
+  const q = (await call(handle, ctx('/api/cashier-reviews', { cookie: admin }))).body;
   assert.equal(q.filter((item) => item.subscriber === 'Income Sync Client').length, 1);
 
   // Cashier edits pending amount to 500 before approval
@@ -2273,13 +2328,13 @@ test('income: selecting a customer syncs a Payment to customer_ledger, approval,
 
   // Atomic rollback if customer_ledger insert fails during approval
   control.rejectTable = 'customer_ledger';
-  assert.equal((await review(handle, accountant, 'income', cKey, 2)).status, 503);
+  assert.equal((await review(handle, admin, 'income', cKey, 2)).status, 503);
   control.rejectTable = null;
   assert.equal(db.dump('income').find((r) => r.id === cKey).approval_status, 'pending');
   assert.equal(db.dump('income').find((r) => r.id === cKey).ledger_entry_id, null);
 
-  // Accountant approves -> linked ledger Payment (500) created for cashier, outstanding drops to 1300
-  const approved = await review(handle, accountant, 'income', cKey, 2);
+  // Admin approves -> linked ledger Payment (500) created for cashier, outstanding drops to 1300
+  const approved = await review(handle, admin, 'income', cKey, 2);
   assert.equal(approved.status, 200);
   assert.ok(approved.body.ledger_entry_id);
   const cLed = db.dump('customer_ledger').find((r) => r.id === approved.body.ledger_entry_id);
@@ -2315,4 +2370,333 @@ test('income: selecting a customer syncs a Payment to customer_ledger, approval,
   // Trial balance remains strictly balanced (Dr = Cr)
   const tb = (await call(handle, ctx(`/api/trial-balance?as_of=${d}`, { cookie: admin }))).body;
   assert.equal(tb.totals.is_balanced, true);
+});
+
+test('roles: retired roles rejected on create/update/login/session/reactivation; legacy rows stay isolated; retired transfers blocked', async () => {
+  const { handle, db } = await fixture();
+  const admin = await authed(handle, 'admin');
+  const cashier = await authed(handle, 'cashier');
+
+  const usersList = (await call(handle, ctx('/api/users', { cookie: admin }))).body;
+  assert.deepEqual(usersList.roles, ['admin', 'cashier', 'custom']);
+
+  // Creating users with retired roles fails 400 invalid_role
+  for (const retired of ['accountant', 'collector', 'viewer']) {
+    const res = await call(handle, ctx('/api/users', {
+      method: 'POST', cookie: admin,
+      body: { username: `bad_${retired}`, password: 'password-123456', role: retired },
+    }));
+    assert.equal(res.status, 400, retired);
+    assert.equal(res.body.error, 'invalid_role');
+  }
+
+  // Create a cashier, log in, then simulate pre-migration legacy role & deactivation in DB
+  const tmp = await call(handle, ctx('/api/users', {
+    method: 'POST', cookie: admin,
+    body: { username: 'legacy_acct', password: 'legacy-pass-1234', role: 'cashier' },
+  }));
+  assert.equal(tmp.status, 201);
+  const legacyId = tmp.body.user.id;
+  const legacyCookie = await authed(handle, 'legacy_acct', 'legacy-pass-1234');
+  // Updating to a retired role via API is rejected
+  assert.equal((await call(handle, ctx(`/api/users/${legacyId}`, {
+    method: 'PATCH', cookie: admin, body: { version: 1, role: 'accountant' },
+  }))).status, 400);
+
+  await db.from('users').update({ role: 'accountant' }).eq('id', legacyId);
+  // Existing session fails closed & fresh login rejected
+  assert.equal((await call(handle, ctx('/api/me', { cookie: legacyCookie }))).status, 401);
+  assert.equal((await login(handle, 'legacy_acct', 'legacy-pass-1234')).status, 401);
+
+  // Deactivated legacy account cannot be reactivated without reassigning role
+  await db.from('users').update({ is_active: false }).eq('id', legacyId);
+  const badReact = await call(handle, ctx(`/api/users/${legacyId}`, {
+    method: 'PATCH', cookie: admin, body: { version: 1, is_active: true },
+  }));
+  assert.equal(badReact.status, 400);
+  assert.equal(badReact.body.error, 'invalid_role');
+  const goodReact = await call(handle, ctx(`/api/users/${legacyId}`, {
+    method: 'PATCH', cookie: admin, body: { version: 1, role: 'cashier', is_active: true },
+  }));
+  assert.equal(goodReact.status, 200);
+  assert.equal((await login(handle, 'legacy_acct', 'legacy-pass-1234')).status, 200);
+
+  // Legacy accountant expense stays invisible to cashier
+  const legExpId = uuid();
+  await db.from('expenses').insertIfAbsent({
+    id: legExpId, created_by: legacyId, financial_role: 'accountant', date: '2033-01-05',
+    description: 'Legacy acct expense', amount: '900', payment_method: 'Cash', voided: false,
+  }, { onConflict: 'id' }).select('id');
+  assert.equal((await call(handle, ctx(`/api/expenses/${legExpId}`, { cookie: cashier }))).status, 403);
+  assert.equal((await call(handle, ctx(`/api/expenses/${legExpId}`, { cookie: admin }))).status, 200);
+
+  // Retired transfer kinds rejected 403
+  const cashSafe = db.dump('accounts').find((a) => a.code === 'CASH-OFFICE');
+  await openDay(handle, admin, '2033-01-05');
+  for (const kind of ['accountant_handover', 'collector_settlement']) {
+    const r = await call(handle, ctx('/api/register_transfers', {
+      method: 'POST', cookie: admin, headers: { 'idempotency-key': uuid() },
+      body: { date: '2033-01-05', transfer_kind: kind, channel: 'Cash', amount: 10, to_account_id: cashSafe.id },
+    }));
+    assert.equal(r.status, 403, kind);
+  }
+});
+
+test('settings: admin-only system settings, /api/me exposure, validation & audit log', async () => {
+  const { handle, db } = await fixture();
+  const admin = await authed(handle, 'admin');
+  const cashier = await authed(handle, 'cashier');
+
+  assert.equal((await call(handle, ctx('/api/settings/system', { cookie: cashier }))).status, 403);
+  assert.equal((await call(handle, ctx('/api/settings/system', { method: 'PUT', cookie: cashier, body: { allow_permanent_delete: true } }))).status, 403);
+
+  const initial = await call(handle, ctx('/api/settings/system', { cookie: admin }));
+  assert.equal(initial.status, 200);
+  assert.deepEqual(initial.body, {
+    allow_permanent_delete: false,
+    shift_gate_paused: false,
+    shift_gate_paused_until: null,
+    shift_gate_active: true,
+  });
+
+  // Invalid inputs rejected
+  assert.equal((await call(handle, ctx('/api/settings/system', { method: 'PUT', cookie: admin, body: { allow_permanent_delete: 'yes' } }))).status, 400);
+  assert.equal((await call(handle, ctx('/api/settings/system', { method: 'PUT', cookie: admin, body: { shift_gate_paused_until: 'not-a-date' } }))).status, 400);
+
+  // Enable permanent delete & pause shifts with end date -> /api/me reflects for cashier too
+  const updated = await call(handle, ctx('/api/settings/system', {
+    method: 'PUT', cookie: admin,
+    body: { allow_permanent_delete: true, shift_gate_paused: true, shift_gate_paused_until: '2099-12-31' },
+  }));
+  assert.equal(updated.status, 200);
+  assert.equal(updated.body.allow_permanent_delete, true);
+  assert.equal(updated.body.shift_gate_paused, true);
+  assert.equal(updated.body.shift_gate_paused_until, '2099-12-31');
+  assert.equal(updated.body.shift_gate_active, false);
+
+  const meCashier = (await call(handle, ctx('/api/me', { cookie: cashier }))).body;
+  assert.equal(meCashier.settings.shift_gate_active, false);
+
+  // Turning pause OFF clears shift_gate_paused_until
+  const resumed = await call(handle, ctx('/api/settings/system', {
+    method: 'PUT', cookie: admin,
+    body: { shift_gate_paused: false },
+  }));
+  assert.equal(resumed.status, 200);
+  assert.equal(resumed.body.shift_gate_paused_until, null);
+  assert.equal(resumed.body.shift_gate_active, true);
+  assert.equal(resumed.body.allow_permanent_delete, true);
+
+  // Audit event written
+  assert.ok(db.dump('audit_events').some((e) => e.resource === 'settings' && e.label === 'System settings'));
+});
+
+test('permanent delete: off by default, admin-only, purges active/voided rows, mirrors & journals, protects masters & invoices', async () => {
+  const { handle, db } = await fixture();
+  const admin = await authed(handle, 'admin');
+  const cashier = await authed(handle, 'cashier');
+  const d = '2033-02-10';
+  await openDay(handle, admin, d);
+
+  // Create active and voided expenses
+  const expActiveId = uuid();
+  assert.equal((await call(handle, ctx('/api/expenses', {
+    method: 'POST', cookie: admin, headers: { 'idempotency-key': expActiveId },
+    body: { date: d, description: 'Temp expense active', amount: 250, payment_method: 'Cash' },
+  }))).status, 201);
+  const expVoidedId = uuid();
+  assert.equal((await call(handle, ctx('/api/expenses', {
+    method: 'POST', cookie: admin, headers: { 'idempotency-key': expVoidedId },
+    body: { date: d, description: 'Temp expense voided', amount: 150, payment_method: 'Cash' },
+  }))).status, 201);
+  assert.equal((await call(handle, ctx(`/api/expenses/${expVoidedId}`, { method: 'DELETE', cookie: admin }))).status, 200);
+
+  // Off by default -> 403 permanent_delete_disabled; cashier -> 403 forbidden
+  const disabled = await call(handle, ctx(`/api/expenses/${expActiveId}?permanent=true`, { method: 'DELETE', cookie: admin }));
+  assert.equal(disabled.status, 403);
+  assert.equal(disabled.body.error, 'permanent_delete_disabled');
+  assert.equal((await call(handle, ctx(`/api/expenses/${expActiveId}?permanent=true`, { method: 'DELETE', cookie: cashier }))).status, 403);
+
+  // Enable permanent delete
+  assert.equal((await call(handle, ctx('/api/settings/system', {
+    method: 'PUT', cookie: admin, body: { allow_permanent_delete: true },
+  }))).status, 200);
+  // Cashier still blocked 403
+  assert.equal((await call(handle, ctx(`/api/expenses/${expActiveId}?permanent=true`, { method: 'DELETE', cookie: cashier }))).status, 403);
+
+  // Delete active & voided expenses -> rows and journals purged, audit 'deleted' recorded with snapshot
+  assert.equal((await call(handle, ctx(`/api/expenses/${expActiveId}?permanent=true`, { method: 'DELETE', cookie: admin }))).status, 200);
+  assert.equal((await call(handle, ctx(`/api/expenses/${expVoidedId}?permanent=true`, { method: 'DELETE', cookie: admin }))).status, 200);
+  assert.equal(db.dump('expenses').some((r) => r.id === expActiveId || r.id === expVoidedId), false);
+  assert.equal(db.dump('journal_entries').some((e) => e.source_id === expActiveId || e.source_id === expVoidedId), false);
+  const delAudit = db.dump('audit_events').find((e) => e.record_id === expActiveId && e.action === 'deleted');
+  assert.ok(delAudit && delAudit.changes.description.before === 'Temp expense active' && delAudit.changes.description.after === null);
+
+  // Delete income linked to pure Payment ledger row -> deletes BOTH rows and their journals
+  const cust = (await call(handle, ctx('/api/customers', {
+    method: 'POST', cookie: admin, body: { code: 'PD-C1', name: 'Purge Client' },
+  }))).body;
+  const incKey = uuid();
+  const incRes = await call(handle, ctx('/api/income', {
+    method: 'POST', cookie: admin, headers: { 'idempotency-key': incKey },
+    body: { date: d, income_type: 'Monthly Bill', customer_id: cust.id, service_amount: 600, payment_method: 'Cash' },
+  }));
+  assert.equal(incRes.status, 201);
+  const ledPayId = incRes.body.ledger_entry_id;
+  assert.ok(ledPayId);
+
+  // Customer cannot be permanently deleted while ledger/income exist (409 kind: customer)
+  const blockedCust = await call(handle, ctx(`/api/customers/${cust.id}?permanent=true`, { method: 'DELETE', cookie: admin }));
+  assert.equal(blockedCust.status, 409);
+  assert.equal(blockedCust.body.error, 'linked_records_exist');
+  assert.equal(blockedCust.body.details.kind, 'customer');
+
+  assert.equal((await call(handle, ctx(`/api/income/${incKey}?permanent=true`, { method: 'DELETE', cookie: admin }))).status, 200);
+  assert.equal(db.dump('income').some((r) => r.id === incKey), false);
+  assert.equal(db.dump('customer_ledger').some((r) => r.id === ledPayId), false);
+
+  // Combined Invoice + Payment: deleting from income side is blocked 409 kind: invoice; deleting from ledger purges both
+  const invId = uuid();
+  const invRes = await call(handle, ctx('/api/ledger', {
+    method: 'POST', cookie: admin, headers: { 'idempotency-key': invId },
+    body: { date: d, customer_id: cust.id, entry_type: 'Invoice', charge_kind: 'Installation', bill_amount: 1000, payment_amount: 400, payment_method: 'Cash' },
+  }));
+  assert.equal(invRes.status, 201);
+  const mirrorInc = db.dump('income').find((r) => r.ledger_entry_id === invId);
+  assert.ok(mirrorInc);
+  const blockedInvInc = await call(handle, ctx(`/api/income/${mirrorInc.id}?permanent=true`, { method: 'DELETE', cookie: admin }));
+  assert.equal(blockedInvInc.status, 409);
+  assert.equal(blockedInvInc.body.details.kind, 'invoice');
+  assert.equal((await call(handle, ctx(`/api/ledger/${invId}?permanent=true`, { method: 'DELETE', cookie: admin }))).status, 200);
+  assert.equal(db.dump('customer_ledger').some((r) => r.id === invId), false);
+  assert.equal(db.dump('income').some((r) => r.id === mirrorInc.id), false);
+
+  // Now customer has 0 linked rows -> permanent delete succeeds
+  assert.equal((await call(handle, ctx(`/api/customers/${cust.id}?permanent=true`, { method: 'DELETE', cookie: admin }))).status, 200);
+
+  // System account & daily_reconciliation remain blocked
+  const cashSafe = db.dump('accounts').find((a) => a.code === 'CASH-OFFICE');
+  assert.equal((await call(handle, ctx(`/api/accounts/${cashSafe.id}?permanent=true`, { method: 'DELETE', cookie: admin }))).status, 403);
+  const rec = db.dump('daily_reconciliation')[0];
+  assert.equal((await call(handle, ctx(`/api/daily_reconciliation/${rec.id}?permanent=true`, { method: 'DELETE', cookie: admin }))).status, 403);
+
+  // Custom wallet with a transaction cannot be deleted (409 kind: account); unused wallet can
+  const unusedWallet = (await call(handle, ctx('/api/accounts', {
+    method: 'POST', cookie: admin, body: { code: 'TMP-WAL', name: 'Temp Wallet', account_type: 'wallet', opening_balance: 100 },
+  }))).body;
+  assert.equal((await call(handle, ctx(`/api/accounts/${unusedWallet.id}?permanent=true`, { method: 'DELETE', cookie: admin }))).status, 200);
+
+  // Unlinked employee can be deleted; linked employee is blocked
+  const emp = (await call(handle, ctx('/api/employees', {
+    method: 'POST', cookie: admin, body: { code: 'TMP-EMP', name: 'Temp Emp' },
+  }))).body;
+  const salKey = uuid();
+  assert.equal((await call(handle, ctx('/api/salaries', {
+    method: 'POST', cookie: admin, headers: { 'idempotency-key': salKey },
+    body: { payment_date: d, employee_id: emp.id, employee_name: 'Temp Emp', kind: 'Advance', amount_paid: 100, payment_method: 'Cash' },
+  }))).status, 201);
+  const blockedEmp = await call(handle, ctx(`/api/employees/${emp.id}?permanent=true`, { method: 'DELETE', cookie: admin }));
+  assert.equal(blockedEmp.status, 409);
+  assert.equal(blockedEmp.body.details.kind, 'employee');
+  assert.equal((await call(handle, ctx(`/api/salaries/${salKey}?permanent=true`, { method: 'DELETE', cookie: admin }))).status, 200);
+  assert.equal((await call(handle, ctx(`/api/employees/${emp.id}?permanent=true`, { method: 'DELETE', cookie: admin }))).status, 200);
+
+  // Admin cannot permanently delete a non-voided cashier row from a closed cashier shift while gate is active
+  await openDay(handle, cashier, d);
+  const cExpId = uuid();
+  assert.equal((await call(handle, ctx('/api/expenses', {
+    method: 'POST', cookie: cashier, headers: { 'idempotency-key': cExpId },
+    body: { date: d, description: 'Cashier closed exp', amount: 50, payment_method: 'Cash' },
+  }))).status, 201);
+  assert.equal((await review(handle, admin, 'expenses', cExpId, 1)).status, 200);
+  const cSt = (await call(handle, ctx(`/api/registers/status?date=${d}`, { cookie: cashier }))).body.current_session;
+  assert.equal((await call(handle, ctx('/api/registers/close', {
+    method: 'POST', cookie: cashier,
+    body: { date: d, version: cSt.version, actual_closing_cash: 0, actual_closing_bank: 0, variance_reason: 'Float offset' },
+  }))).status, 200);
+  assert.equal((await call(handle, ctx(`/api/expenses/${cExpId}?permanent=true`, { method: 'DELETE', cookie: admin }))).status, 409);
+
+  // No orphan journal lines & Trial Balance strictly balanced (Dr = Cr)
+  const jeIds = new Set(db.dump('journal_entries').map((e) => e.id));
+  assert.equal(db.dump('journal_lines').every((l) => jeIds.has(l.entry_id)), true, 'no orphan journal lines');
+  const tb = (await call(handle, ctx('/api/trial-balance?as_of=2033-12-31', { cookie: admin }))).body;
+  assert.equal(tb.totals.is_balanced, true, 'trial balance remains balanced after permanent deletes');
+});
+
+test('shift gate pause: allows posting/editing/voiding/deleting & handovers without open/closed shift; expires after paused_until', async () => {
+  const { handle, db } = await fixture();
+  const admin = await authed(handle, 'admin');
+  const cashier = await authed(handle, 'cashier');
+  const d = '2033-03-15';
+  const cashSafe = db.dump('accounts').find((a) => a.code === 'CASH-OFFICE');
+
+  // Blocked before pause (neither admin nor cashier opened shift)
+  assert.equal((await call(handle, ctx('/api/expenses', {
+    method: 'POST', cookie: admin, headers: { 'idempotency-key': uuid() },
+    body: { date: d, description: 'Blocked before pause', amount: 100, payment_method: 'Cash' },
+  }))).status, 409);
+
+  // Pause indefinitely + enable permanent delete
+  assert.equal((await call(handle, ctx('/api/settings/system', {
+    method: 'PUT', cookie: admin, body: { shift_gate_paused: true, allow_permanent_delete: true },
+  }))).status, 200);
+  const st = (await call(handle, ctx(`/api/registers/status?date=${d}`, { cookie: admin }))).body;
+  assert.equal(st.shift_gate_active, false);
+
+  // Admin can post, edit, void, and permanently delete without opening a shift
+  const expId = uuid();
+  assert.equal((await call(handle, ctx('/api/expenses', {
+    method: 'POST', cookie: admin, headers: { 'idempotency-key': expId },
+    body: { date: d, description: 'Paused exp', amount: 100, payment_method: 'Cash' },
+  }))).status, 201);
+  assert.equal((await call(handle, ctx(`/api/expenses/${expId}`, {
+    method: 'PATCH', cookie: admin, body: { version: 1, amount: 120 },
+  }))).status, 200);
+  assert.equal((await call(handle, ctx(`/api/expenses/${expId}`, { method: 'DELETE', cookie: admin }))).status, 200);
+  assert.equal((await call(handle, ctx(`/api/expenses/${expId}?permanent=true`, { method: 'DELETE', cookie: admin }))).status, 200);
+
+  // Cashier posts income without open shift, Admin approves, Cashier submits handover WITHOUT closing using GL drawer balance
+  const cIncId = uuid();
+  assert.equal((await call(handle, ctx('/api/income', {
+    method: 'POST', cookie: cashier, headers: { 'idempotency-key': cIncId },
+    body: { date: d, income_type: 'Monthly Bill', payment_method: 'Cash', service_amount: 500 },
+  }))).status, 201);
+  assert.equal((await review(handle, admin, 'income', cIncId, 1)).status, 200);
+  // Over-balance still blocked even when paused
+  assert.equal((await call(handle, ctx('/api/register_transfers', {
+    method: 'POST', cookie: cashier, headers: { 'idempotency-key': uuid() },
+    body: { date: d, transfer_kind: 'cashier_handover', channel: 'Cash', amount: 501, to_account_id: cashSafe.id },
+  }))).status, 400);
+  const ho = await call(handle, ctx('/api/register_transfers', {
+    method: 'POST', cookie: cashier, headers: { 'idempotency-key': uuid() },
+    body: { date: d, transfer_kind: 'cashier_handover', channel: 'Cash', amount: 300, to_account_id: cashSafe.id },
+  }));
+  assert.equal(ho.status, 201);
+  // Admin accepts handover without opening shift
+  assert.equal((await call(handle, ctx('/api/register-transfers/review', {
+    method: 'POST', cookie: admin, body: { id: ho.body.id, version: 1, decision: 'accepted', settlement_date: d },
+  }))).status, 200);
+
+  // Past shift_gate_paused_until auto-resumes enforcement
+  const expired = await call(handle, ctx('/api/settings/system', {
+    method: 'PUT', cookie: admin, body: { shift_gate_paused: true, shift_gate_paused_until: '2020-01-01' },
+  }));
+  assert.equal(expired.status, 200);
+  assert.equal(expired.body.shift_gate_active, true);
+  assert.equal((await call(handle, ctx('/api/expenses', {
+    method: 'POST', cookie: admin, headers: { 'idempotency-key': uuid() },
+    body: { date: d, description: 'Blocked after expiry', amount: 100, payment_method: 'Cash' },
+  }))).status, 409);
+
+  // Future date pauses again; turning OFF immediately re-enforces
+  assert.equal((await call(handle, ctx('/api/settings/system', {
+    method: 'PUT', cookie: admin, body: { shift_gate_paused: true, shift_gate_paused_until: '2099-12-31' },
+  }))).body.shift_gate_active, false);
+  assert.equal((await call(handle, ctx('/api/settings/system', {
+    method: 'PUT', cookie: admin, body: { shift_gate_paused: false },
+  }))).body.shift_gate_active, true);
+  assert.equal((await call(handle, ctx('/api/expenses', {
+    method: 'POST', cookie: admin, headers: { 'idempotency-key': uuid() },
+    body: { date: d, description: 'Blocked after turn off', amount: 100, payment_method: 'Cash' },
+  }))).status, 409);
 });

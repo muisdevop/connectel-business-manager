@@ -86,7 +86,7 @@ const BILLING_MODES: { value: RechargeBillingMode; label: string; hint: string; 
   {
     value: "bill_pending",
     label: "Bill as Pending",
-    hint: "Unpaid invoice — shows in Ledger & Pending (Baqi) for cashier/collector.",
+    hint: "Unpaid invoice — shows in Ledger & Pending (Baqi) for billing staff.",
     needsLedger: true,
   },
   {
@@ -445,7 +445,7 @@ export function RechargeDialog({
               {effectiveMode === "bill_pending" ? (
                 <p className="text-[11px] text-muted-foreground">
                   {user?.role === "cashier"
-                    ? "Cashier invoices wait for Admin/Accountant approval before appearing in Pending (Baqi)."
+                    ? "Cashier invoices wait for Admin / Owner approval before appearing in Pending (Baqi)."
                     : "Posted immediately as an unpaid invoice (DR 1200 AR / CR 4010 Revenue) and visible in Customer Ledger & Pending (Baqi) for billing staff."}
                 </p>
               ) : null}

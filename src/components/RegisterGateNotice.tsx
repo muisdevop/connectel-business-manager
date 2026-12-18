@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, Lock } from "lucide-react";
+import { useAuth } from "@/auth/AuthContext";
 import { api } from "@/lib/api";
 import { formatDate } from "@/lib/format";
 import { Link } from "@/lib/router";
@@ -15,10 +16,12 @@ export function RegisterGateNotice({
   enabled?: boolean;
   onNavigate?: () => void;
 }) {
+  const { settings } = useAuth();
   const [status, setStatus] = useState<RegisterStatus | null>(null);
+  const active = enabled && settings.shift_gate_active;
 
   useEffect(() => {
-    if (!enabled || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    if (!active || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
       setStatus(null);
       return;
     }
@@ -27,9 +30,9 @@ export function RegisterGateNotice({
       .then((st) => { if (!cancelled) setStatus(st); })
       .catch(() => { if (!cancelled) setStatus(null); });
     return () => { cancelled = true; };
-  }, [date, enabled]);
+  }, [date, active]);
 
-  if (!enabled || !status) return null;
+  if (!active || !status || status.shift_gate_active === false) return null;
 
   if (!status.requires_own_register) {
     if (status.office_status === "open") return null;

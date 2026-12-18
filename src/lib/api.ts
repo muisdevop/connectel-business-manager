@@ -6,7 +6,7 @@ import type {
   AccountRegisterReport, AuditReport, CashbookReport, Dashboard, JournalEntry, JournalReport, Meta,
   OutstandingReport, Permissions, PnlReport, PublicUser, ReconciliationReport, ReconciliationRow,
   RegisterDenominations, RegisterStatus, RegisterTransfer, Row, SalaryLiabilitiesReport, StockReport,
-  TrialBalanceReport, User,
+  SystemSettings, TrialBalanceReport, User,
 } from "./types";
 
 const BASE = "/functions/v1/app";
@@ -90,7 +90,7 @@ export const api = {
   login: (username: string, password: string) =>
     request<{ user: User }>("/api/login", { method: "POST", body: { username, password } }),
   logout: () => request<{ ok: boolean }>("/api/logout", { method: "POST" }),
-  me: () => request<{ user: User; permissions: Permissions }>("/api/me"),
+  me: () => request<{ user: User; permissions: Permissions; settings?: SystemSettings }>("/api/me"),
   meta: () => request<Meta>("/api/meta"),
   seed: (accounts?: unknown) =>
     request<{ bootstrapped: boolean; credentials: { username: string; password: string; role: string }[] | null; counts: Record<string, number> }>(
@@ -116,6 +116,8 @@ export const api = {
     request<Row>(`/api/${resource}/${id}`, { method: "PATCH", body }),
   voidRow: (resource: string, id: string) =>
     request<Row>(`/api/${resource}/${id}`, { method: "DELETE" }),
+  deleteRowPermanently: (resource: string, id: string) =>
+    request<{ ok: boolean; deleted: boolean; id: string }>(`/api/${resource}/${id}?permanent=true`, { method: "DELETE" }),
 
   dashboard: (month: string, since: number | undefined, signal: AbortSignal) =>
     request<Dashboard>(`/api/dashboard${qs({ month, since })}`, { signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]) }),
@@ -247,6 +249,12 @@ export const api = {
     distributors?: string[];
     income_types?: string[];
   }) => request<Meta>("/api/settings/customer-options", { method: "PUT", body }),
+  getSystemSettings: () => request<SystemSettings>("/api/settings/system"),
+  updateSystemSettings: (body: {
+    allow_permanent_delete?: boolean;
+    shift_gate_paused?: boolean;
+    shift_gate_paused_until?: string | null;
+  }) => request<SystemSettings>("/api/settings/system", { method: "PUT", body }),
 };
 
 const MESSAGES: Record<string, string> = {
@@ -258,14 +266,14 @@ const MESSAGES: Record<string, string> = {
   invalid_input: "Please check the highlighted fields and try again.",
   invalid_username: "Username must be 3–32 chars: lowercase letters, digits, underscore; start with a letter.",
   invalid_password: "Password must be at least 12 characters.",
-  invalid_role: "Please choose a valid role.",
+  invalid_role: "Select Admin, Cashier, or Custom.",
   username_taken: "That username is already taken.",
   cannot_modify_self: "You can't change your own role or deactivate your own account.",
   write_conflict: "This record was changed elsewhere. Reload the latest version and try again.",
   idempotency_conflict: "This entry may already be saved with different details. Review the list before retrying.",
   code_taken: "That code is already in use.",
   distributor_required: "Select the distributor for this receipt.",
-  approved_locked: "Posted entries are locked. Ask an administrator or accountant to correct this entry.",
+  approved_locked: "Posted entries are locked. Ask an administrator to correct this entry.",
   date_exists: "A record for that date already exists.",
   create_unconfirmed: "The save couldn't be confirmed. Review the list before retrying.",
   database_unavailable: "The data service is temporarily unavailable. Please try again.",
@@ -292,7 +300,9 @@ const MESSAGES: Record<string, string> = {
   insufficient_balance: "Amount exceeds the available balance.",
   unbalanced_journal: "Journal entry must balance: total Debit must equal total Credit.",
   register_action_required: "Use Start Day, Close Day, or Reopen Shift to manage register sessions.",
-  system_account_locked: "Default system treasury accounts cannot be voided.",
+  system_account_locked: "Default system treasury accounts cannot be voided or deleted.",
+  permanent_delete_disabled: "Permanent delete is turned off. Enable it in Settings first.",
+  linked_records_exist: "This record cannot be permanently deleted because other records depend on it.",
 };
 
 function fmtIso(v: unknown): string {
@@ -331,6 +341,14 @@ export function messageFor(error: unknown): string {
   }
   if (code === "receiver_register_closed" && d) {
     return `Your register for ${d} is closed. Choose an open shift date as Settlement Date or reopen ${d}.`;
+  }
+  if (code === "linked_records_exist") {
+    const kind = details?.kind;
+    if (kind === "invoice") return "This receipt is linked to a customer invoice. Delete it from Customer Ledger instead.";
+    if (kind === "customer") return "Cannot permanently delete a customer who still has ledger or income entries.";
+    if (kind === "employee") return "Cannot permanently delete an employee linked to salaries, customers, or a user account.";
+    if (kind === "account") return "Cannot permanently delete an account that has recorded transactions or transfers.";
+    if (kind === "item") return "Cannot permanently delete an item with stock transactions.";
   }
   return MESSAGES[code] ?? "Something went wrong. Please try again.";
 }

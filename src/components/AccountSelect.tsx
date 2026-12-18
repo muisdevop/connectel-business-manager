@@ -36,8 +36,7 @@ export function AccountSelect({
   const { user, can } = useAuth();
   const isCash = (paymentMethod || "Cash") === "Cash";
   const isAdmin = user?.role === "admin";
-  const isAccountant = user?.role === "accountant";
-  const shouldPick = Boolean(can("reconciliation", "view") && (isAdmin || (isAccountant && !isCash)));
+  const shouldPick = Boolean(can("reconciliation", "view") && isAdmin);
   const fetched = useActiveAccounts(shouldPick && !providedAccounts);
   const allAccounts = providedAccounts ?? fetched;
 
@@ -57,13 +56,9 @@ export function AccountSelect({
   }, [shouldPick, isCash, matching.length]);
 
   if (!shouldPick) {
-    const caption = isAccountant && isCash
-      ? "Posts to your personal Accountant Cash Register."
-      : user?.role === "cashier"
-        ? "Posts to your personal Cashier drawer (hand over at day close)."
-        : user?.role === "collector"
-          ? "Posts to your Collector Clearing account until settled."
-          : "Posts to default register.";
+    const caption = user?.role === "cashier"
+      ? "Posts to your personal Cashier drawer (hand over to Admin)."
+      : "Posts to your register.";
     return (
       <div className="space-y-1">
         <Label className="text-muted-foreground">{label}</Label>

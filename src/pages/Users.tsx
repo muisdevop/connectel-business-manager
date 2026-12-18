@@ -274,7 +274,7 @@ export function Users() {
                               {canDelete && u.is_active && !self ? (
                                 <DropdownMenuItem variant="destructive" onClick={() => setDeactivateTarget(u)}><UserX /> Deactivate</DropdownMenuItem>
                               ) : null}
-                              {canEdit && !u.is_active ? (
+                              {canEdit && !u.is_active && roles.includes(u.role) ? (
                                 <DropdownMenuItem onClick={() => void reactivate(u)}><UserCheck /> Reactivate</DropdownMenuItem>
                               ) : null}
                             </DropdownMenuContent>
@@ -443,7 +443,7 @@ function UserDialog({
 }) {
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
-  const [role, setRole] = useState<string>("viewer");
+  const [role, setRole] = useState<string>("cashier");
   const [perms, setPerms] = useState<Permissions>(emptyPermissions);
   const [employeeId, setEmployeeId] = useState<string>("__none__");
   const [assignedCustomersOnly, setAssignedCustomersOnly] = useState(false);
@@ -473,16 +473,16 @@ function UserDialog({
       setMaskPhone(Boolean(target.mask_phone));
       setEditOwnOnly(Boolean(target.edit_own_only));
     } else {
-      const def = roles.includes("viewer") ? "viewer" : roles[0] ?? "viewer";
+      const def = roles.includes("cashier") ? "cashier" : roles[0] ?? "cashier";
       setUsername("");
       setDisplayName("");
       setRole(def);
       setPerms(clonePermissions(templates[def]));
       setEmployeeId("__none__");
-      setAssignedCustomersOnly(def === "collector");
-      setLimitedVisibility(def === "collector");
-      setMaskPhone(def === "collector");
-      setEditOwnOnly(def === "cashier" || def === "collector");
+      setAssignedCustomersOnly(false);
+      setLimitedVisibility(false);
+      setMaskPhone(false);
+      setEditOwnOnly(def === "cashier");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, mode, target?.id]);
@@ -492,10 +492,10 @@ function UserDialog({
     setErrors((p) => ({ ...p, role: "" }));
     if (templates[nextRole]) {
       setPerms(clonePermissions(templates[nextRole]));
-      setEditOwnOnly(nextRole === "cashier" || nextRole === "collector");
-      setAssignedCustomersOnly(nextRole === "collector");
-      setLimitedVisibility(nextRole === "collector");
-      setMaskPhone(nextRole === "collector");
+      setEditOwnOnly(nextRole === "cashier");
+      setAssignedCustomersOnly(false);
+      setLimitedVisibility(false);
+      setMaskPhone(false);
     }
   }
 
@@ -534,8 +534,13 @@ function UserDialog({
       if (!USERNAME_RE.test(name)) next.username = "3–32 chars: lowercase letters, digits, underscore; start with a letter.";
       if (password.length < 12) next.password = "At least 12 characters.";
       if (!roles.includes(role)) next.role = "Choose a preset or custom.";
-    } else if (password && password.length < 12) {
-      next.password = "At least 12 characters (or leave blank to keep current).";
+    } else {
+      if (password && password.length < 12) {
+        next.password = "At least 12 characters (or leave blank to keep current).";
+      }
+      if (!self && !roles.includes(role)) {
+        next.role = "Select Admin, Cashier, or Custom before saving.";
+      }
     }
     if ([...displayName.trim()].length > 120) next.display_name = "Keep it under 120 characters.";
     if (Object.keys(next).length) { setErrors(next); return; }
@@ -612,6 +617,14 @@ function UserDialog({
         </DialogHeader>
 
         {banner ? <Alert variant="destructive"><AlertDescription>{banner}</AlertDescription></Alert> : null}
+        {mode === "edit" && target && !self && !roles.includes(target.role) ? (
+          <Alert className="border-amber-500/45 bg-amber-500/12 text-amber-950 dark:text-amber-200">
+            <TriangleAlert className="size-4" />
+            <AlertDescription className="text-xs">
+              This account currently uses a retired role ({roleLabel(target.role)}). Choose <strong>Admin / Owner</strong>, <strong>Cashier / Entry</strong>, or <strong>Custom Permissions</strong> below and save before reactivating.
+            </AlertDescription>
+          </Alert>
+        ) : null}
 
         <form className="space-y-4" onSubmit={handleSubmit}>
           <div className="grid gap-4 sm:grid-cols-2">
@@ -633,13 +646,15 @@ function UserDialog({
 
             <div className="space-y-1.5">
               <Label htmlFor="u-role">Financial role and permission preset</Label>
-              <Select value={role} onValueChange={applyPreset} disabled={self}>
-                <SelectTrigger id="u-role" className="w-full" aria-invalid={Boolean(errors.role)}><SelectValue /></SelectTrigger>
+              <Select value={roles.includes(role) ? role : ""} onValueChange={applyPreset} disabled={self}>
+                <SelectTrigger id="u-role" className="w-full" aria-invalid={Boolean(errors.role)}>
+                  <SelectValue placeholder={role ? `Reassign from ${roleLabel(role)}…` : "Select role…"} />
+                </SelectTrigger>
                 <SelectContent>
                   {roles.map((r) => <SelectItem key={r} value={r}>{roleLabel(r)}</SelectItem>)}
                 </SelectContent>
               </Select>
-              {self ? <p className="text-xs text-muted-foreground">Cannot change your own role.</p> : null}
+              {errors.role ? <p className="text-xs text-destructive">{errors.role}</p> : self ? <p className="text-xs text-muted-foreground">Cannot change your own role.</p> : null}
             </div>
 
             <div className="space-y-1.5">
@@ -651,7 +666,7 @@ function UserDialog({
             </div>
 
             <div className="space-y-1.5 sm:col-span-2">
-              <Label htmlFor="u-employee">Linked Employee (Collector Scope)</Label>
+              <Label htmlFor="u-employee">Linked Employee (Optional Customer Scope)</Label>
               <Select value={employeeId} onValueChange={(v) => { setEmployeeId(v); setErrors((p) => ({ ...p, employee_id: "" })); }}>
                 <SelectTrigger id="u-employee" className="w-full" aria-invalid={Boolean(errors.employee_id)}>
                   <SelectValue placeholder="None (company-wide staff)" />

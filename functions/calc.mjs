@@ -309,17 +309,45 @@ export function dashboard(data, month, todayDate = pkToday()) {
   const cash_pnl = round2(received - operating_expenses - salaries_paid);
 
   const collectors = new Map();
+  const incomeByType = new Map();
   for (const r of income) {
     const amt = incomeAmount(r);
     if (amt <= 0) continue;
+    const isCash = (r.payment_method || 'Cash') === 'Cash';
     const key = (r.received_by || 'Unassigned').trim() || 'Unassigned';
     if (!collectors.has(key)) collectors.set(key, { name: key, cash: 0, bank: 0, total: 0, count: 0 });
     const entry = collectors.get(key);
-    if ((r.payment_method || 'Cash') === 'Cash') entry.cash = round2(entry.cash + amt);
+    if (isCash) entry.cash = round2(entry.cash + amt);
     else entry.bank = round2(entry.bank + amt);
     entry.total = round2(entry.total + amt);
     entry.count += 1;
+
+    const typeKey = (r.income_type || 'Other').trim() || 'Other';
+    if (!incomeByType.has(typeKey)) incomeByType.set(typeKey, { name: typeKey, cash: 0, bank: 0, total: 0, count: 0 });
+    const tEntry = incomeByType.get(typeKey);
+    if (isCash) tEntry.cash = round2(tEntry.cash + amt);
+    else tEntry.bank = round2(tEntry.bank + amt);
+    tEntry.total = round2(tEntry.total + amt);
+    tEntry.count += 1;
   }
+
+  const expensesByCategory = new Map();
+  for (const r of expenses) {
+    const amt = num(r.amount);
+    if (amt <= 0) continue;
+    const isCash = (r.payment_method || 'Cash') === 'Cash';
+    const catKey = (r.category || 'Uncategorized').trim() || 'Uncategorized';
+    if (!expensesByCategory.has(catKey)) expensesByCategory.set(catKey, { name: catKey, cash: 0, bank: 0, total: 0, count: 0 });
+    const cEntry = expensesByCategory.get(catKey);
+    if (isCash) cEntry.cash = round2(cEntry.cash + amt);
+    else cEntry.bank = round2(cEntry.bank + amt);
+    cEntry.total = round2(cEntry.total + amt);
+    cEntry.count += 1;
+  }
+
+  const sortBreakdown = (map, grandTotal) => [...map.values()]
+    .map((item) => ({ ...item, share: grandTotal > 0 ? round2((item.total / grandTotal) * 100) : 0 }))
+    .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
 
   const balanceByCustomer = new Map(
     customerBalances(data.ledger, data.customers).map((b) => [b.customer_id, b]),
@@ -447,6 +475,8 @@ export function dashboard(data, month, todayDate = pkToday()) {
     cash_received_mtd,
     bank_received_mtd,
     received_by_collector: [...collectors.values()].sort((a, b) => b.total - a.total),
+    income_by_type: sortBreakdown(incomeByType, received),
+    expenses_by_category: sortBreakdown(expensesByCategory, operating_expenses),
     pending_total: pendings.total,
     billed_mtd: sum(ledgerMonth.filter((r) => r.entry_type === 'Invoice'), 'bill_amount'),
     collected_mtd: sum(ledgerMonth, 'payment_amount'),

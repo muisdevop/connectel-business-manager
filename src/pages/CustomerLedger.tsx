@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ArrowRightLeft, BookOpen, CheckCircle2, Coins, Eye, MoreHorizontal, Pencil, Plus,
-  Receipt, RefreshCw, Search, Trash2, UserPlus, Wallet,
+  Receipt, RefreshCw, Search, Trash2, UserPlus, Wallet, XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/auth/AuthContext";
-import { api, messageFor, newIdempotencyKey } from "@/lib/api";
+import { api, messageFor, newIdempotencyKey, notifyRegisterChanged } from "@/lib/api";
 import { formatDate, money, num, todayISO } from "@/lib/format";
 import { canEditRecord, roleLabel } from "@/lib/roles";
 import { Link } from "@/lib/router";
@@ -44,12 +44,13 @@ function dueBadge(dueDate: string | null) {
 }
 
 export function CustomerLedger() {
-  const { user, can, meta } = useAuth();
+  const { user, can, meta, settings } = useAuth();
   const limited = Boolean(user?.limited_visibility);
   const canView = can("ledger", "view");
   const canCreate = can("ledger", "create");
   const canEdit = can("ledger", "edit");
   const canDelete = can("ledger", "delete");
+  const canPermanentDelete = Boolean(user?.role === "admin" && settings.allow_permanent_delete);
 
   const [ledgerRows, setLedgerRows] = useState<Row[]>([]);
   const [customers, setCustomers] = useState<Row[]>([]);
@@ -75,6 +76,7 @@ export function CustomerLedger() {
   const [entryCustId, setEntryCustId] = useState<string | undefined>(undefined);
   const [editRow, setEditRow] = useState<Row | null>(null);
   const [voidTarget, setVoidTarget] = useState<Row | null>(null);
+  const [purgeTarget, setPurgeTarget] = useState<Row | null>(null);
   const [quickBillingId, setQuickBillingId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -389,8 +391,10 @@ export function CustomerLedger() {
             showUserRoleFilters
             canEdit={canEdit}
             canDelete={canDelete}
+            canPermanentDelete={canPermanentDelete}
             onEdit={openEditEntry}
             onVoid={setVoidTarget}
+            onPermanentDelete={setPurgeTarget}
           />
         </TabsContent>
 
@@ -429,8 +433,10 @@ export function CustomerLedger() {
             showUserRoleFilters
             canEdit={canEdit}
             canDelete={canDelete}
+            canPermanentDelete={canPermanentDelete}
             onEdit={openEditEntry}
             onVoid={setVoidTarget}
+            onPermanentDelete={setPurgeTarget}
           />
         </TabsContent>
 
@@ -536,8 +542,10 @@ export function CustomerLedger() {
             limited={limited}
             canEdit={canEdit}
             canDelete={canDelete}
+            canPermanentDelete={canPermanentDelete}
             onEdit={openEditEntry}
             onVoid={setVoidTarget}
+            onPermanentDelete={setPurgeTarget}
           />
         </TabsContent>
       </Tabs>
@@ -573,6 +581,23 @@ export function CustomerLedger() {
         confirmLabel="Void entry"
         destructive
         onConfirm={confirmVoid}
+      />
+
+      <ConfirmDialog
+        open={Boolean(purgeTarget)}
+        onOpenChange={(open) => { if (!open) setPurgeTarget(null); }}
+        title="Permanently delete this ledger entry?"
+        description="This permanently removes this ledger entry, any linked Income mirror receipt, and its journal entries. This cannot be undone; a snapshot is kept in the Audit Trail."
+        confirmLabel="Delete permanently"
+        destructive
+        onConfirm={async () => {
+          if (!purgeTarget) return;
+          await api.deleteRowPermanently("ledger", purgeTarget.id);
+          notifyRegisterChanged();
+          toast.success("Ledger entry permanently deleted.");
+          setPurgeTarget(null);
+          void load();
+        }}
       />
     </div>
   );
@@ -860,8 +885,10 @@ function LedgerTransactionCard({
   showUserRoleFilters = false,
   canEdit,
   canDelete,
+  canPermanentDelete = false,
   onEdit,
   onVoid,
+  onPermanentDelete,
 }: {
   title: string;
   description?: string;
@@ -872,8 +899,10 @@ function LedgerTransactionCard({
   showUserRoleFilters?: boolean;
   canEdit: boolean;
   canDelete: boolean;
+  canPermanentDelete?: boolean;
   onEdit: (r: Row) => void;
   onVoid: (r: Row) => void;
+  onPermanentDelete?: (r: Row) => void;
 }) {
   const [cardUserFilter, setCardUserFilter] = useState(ALL);
   const [cardRoleFilter, setCardRoleFilter] = useState(ALL);
@@ -1052,9 +1081,9 @@ function LedgerTransactionCard({
                         )}
                       </TableCell>
                       <TableCell className="hidden whitespace-nowrap align-top text-xs sm:table-cell">{formatDate(r.due_date)}</TableCell>
-                      {(canEdit || canDelete) ? (
+                      {(canEdit || canDelete || canPermanentDelete) ? (
                         <TableCell className="text-right align-top">
-                          {(editable || voidable) ? (
+                          {(editable || voidable || canPermanentDelete) ? (
                             <DropdownMenu>
                               <DropdownMenuTrigger asChild>
                                 <Button variant="ghost" size="icon-sm" aria-label="Entry actions"><MoreHorizontal /></Button>
@@ -1062,6 +1091,9 @@ function LedgerTransactionCard({
                               <DropdownMenuContent align="end">
                                 {editable ? <DropdownMenuItem onClick={() => onEdit(r)}><Pencil /> Edit</DropdownMenuItem> : null}
                                 {voidable ? <DropdownMenuItem variant="destructive" onClick={() => onVoid(r)}><Trash2 /> Void</DropdownMenuItem> : null}
+                                {canPermanentDelete && onPermanentDelete ? (
+                                  <DropdownMenuItem variant="destructive" onClick={() => onPermanentDelete(r)}><XCircle /> Delete permanently</DropdownMenuItem>
+                                ) : null}
                               </DropdownMenuContent>
                             </DropdownMenu>
                           ) : null}

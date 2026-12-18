@@ -1,6 +1,6 @@
 import { RESOURCES, isDate } from './domain.mjs';
 import { AppError, json, rows } from './http.mjs';
-import { can, ROLES, resolveAssignedOnly, resolveLimitedVisibility, resolveMaskPhone } from './rbac.mjs';
+import { can, LEGACY_ROLES, ROLES, resolveAssignedOnly, resolveLimitedVisibility, resolveMaskPhone } from './rbac.mjs';
 
 const userFields = ['username', 'display_name', 'role', 'permissions', 'edit_own_only', 'employee_id',
   'assigned_customers_only', 'limited_visibility', 'mask_phone', 'is_active'];
@@ -44,15 +44,16 @@ function differences(resource, before, after) {
 }
 
 export async function recordEvent(db, user, resource, before, after, options = {}) {
-  const action = options.action ?? (!before ? 'created' : after.voided && !before.voided ? 'voided'
+  const ref = after ?? before ?? {};
+  const action = options.action ?? (!before ? 'created' : !after ? 'deleted' : after.voided && !before.voided ? 'voided'
     : before.voided && !after.voided ? 'restored' : 'updated');
-  const recordId = String(after.id ?? after.key ?? resource);
+  const recordId = String(ref.id ?? ref.key ?? resource);
   const event = {
     id: crypto.randomUUID(), at: new Date().toISOString(),
     actor_id: user.id ?? null, actor: user.username, actor_role: user.role,
-    resource, record_id: recordId, action, version: after.version ?? null,
-    label: options.label || after.description || after.customer_name || after.employee_name ||
-      after.name || after.username || after.invoice_ref || after.code || after.date || after.month || recordId,
+    resource, record_id: recordId, action, version: after?.version ?? before?.version ?? null,
+    label: options.label || ref.description || ref.customer_name || ref.employee_name ||
+      ref.name || ref.username || ref.invoice_ref || ref.code || ref.date || ref.month || recordId,
     changes: differences(resource, before, after),
   };
   const inserted = rows(await db.from('audit_events').insertIfAbsent(event, { onConflict: 'id' }).select('id'));
@@ -65,7 +66,7 @@ export async function auditReport({ db, user, url }) {
   const resource = params.get('resource') || null;
   const action = params.get('action') || null;
   const actorRole = params.get('actor_role') || params.get('role') || null;
-  const validAuditRoles = [...ROLES, 'custom', 'unauthenticated'];
+  const validAuditRoles = [...ROLES, ...LEGACY_ROLES, 'custom', 'unauthenticated'];
   const from = params.get('from');
   const to = params.get('to');
   const query = (params.get('q') ?? '').trim().toLowerCase();

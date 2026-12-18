@@ -19,6 +19,7 @@ import { Reconciliation } from "@/pages/Reconciliation";
 import { Accounts } from "@/pages/Accounts";
 import { Transfers } from "@/pages/Transfers";
 import { Users } from "@/pages/Users";
+import { Settings } from "@/pages/Settings";
 import { ComingSoon } from "@/pages/ComingSoon";
 import { NotFound } from "@/pages/NotFound";
 
@@ -52,6 +53,7 @@ function Page({ path }: { path: string }) {
     case "/accounts": return <Accounts />;
     case "/transfers": return <Transfers />;
     case "/users": return <Users />;
+    case "/settings": return <Settings />;
     default: return <NotFound />;
   }
 }

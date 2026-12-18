@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Banknote, Landmark, Pencil, Plus, Tag, Trash2, TrendingDown,
+  Banknote, Landmark, Pencil, Plus, Tag, Trash2, TrendingDown, XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/auth/AuthContext";
@@ -23,7 +23,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import {
   Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
-import { api, messageFor } from "@/lib/api";
+import { api, messageFor, notifyRegisterChanged } from "@/lib/api";
 import { amount, formatDate, num } from "@/lib/format";
 import { canEditRecord, roleLabel } from "@/lib/roles";
 import { useSort } from "@/lib/sort";
@@ -31,11 +31,12 @@ import { cn } from "@/lib/utils";
 import type { Row } from "@/lib/types";
 
 export function Expenses() {
-  const { user, can, meta } = useAuth();
+  const { user, can, meta, settings } = useAuth();
   const allowed = can("expenses", "view");
   const canCreate = can("expenses", "create");
   const canEdit = can("expenses", "edit");
   const canVoid = can("expenses", "delete");
+  const canPermanentDelete = Boolean(user?.role === "admin" && settings.allow_permanent_delete);
 
   const [rows, setRows] = useState<Row[]>([]);
   const [from, setFrom] = useState("");
@@ -51,6 +52,7 @@ export function Expenses() {
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Row | null>(null);
   const [voidTarget, setVoidTarget] = useState<Row | null>(null);
+  const [purgeTarget, setPurgeTarget] = useState<Row | null>(null);
 
   const load = useCallback(async () => {
     if (!allowed) return;
@@ -382,6 +384,18 @@ export function Expenses() {
                             <Trash2 />
                           </Button>
                         ) : null}
+                        {canPermanentDelete ? (
+                          <Button
+                            variant="ghost"
+                            size="icon-xs"
+                            aria-label={`Delete permanently ${String(row.description ?? "expense")}`}
+                            title="Delete permanently"
+                            className="text-destructive hover:text-destructive"
+                            onClick={() => setPurgeTarget(row)}
+                          >
+                            <XCircle />
+                          </Button>
+                        ) : null}
                       </div>
                     </TableCell>
                   ) : null}
@@ -434,6 +448,26 @@ export function Expenses() {
           if (!voidTarget) return;
           await api.voidRow("expenses", voidTarget.id);
           toast.success("Expense voided");
+          void load();
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(purgeTarget)}
+        onOpenChange={(next) => { if (!next) setPurgeTarget(null); }}
+        title="Permanently delete expense entry?"
+        description={
+          purgeTarget
+            ? `This permanently removes "${String(purgeTarget.description ?? "")}" (${amount(purgeTarget.amount)}) and its journal entries. This cannot be undone; a snapshot is kept in the Audit Trail.`
+            : undefined
+        }
+        confirmLabel="Delete permanently"
+        destructive
+        onConfirm={async () => {
+          if (!purgeTarget) return;
+          await api.deleteRowPermanently("expenses", purgeTarget.id);
+          notifyRegisterChanged();
+          toast.success("Expense permanently deleted");
           void load();
         }}
       />

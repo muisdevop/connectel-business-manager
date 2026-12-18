@@ -6,7 +6,7 @@ import { hashPassword, verifyPassword, verifyPasswordAgainstDummy } from './pass
 import { sha256Hex, SESSION_TTL_MS, clearSessionCookie, createSession, revokeSession, sessionCookie, validateSession } from './sessions.mjs';
 import { consume } from './limiter.mjs';
 import {
-  can, resolveAssignedOnly, resolveEditOwnOnly, resolveLimitedVisibility,
+  can, isValidUserRole, resolveAssignedOnly, resolveEditOwnOnly, resolveLimitedVisibility,
   resolveMaskPhone, resolvePermissions,
 } from './rbac.mjs';
 import {
@@ -22,6 +22,7 @@ import { cashbookReport, createManualJournal, journalReport, reverseManualJourna
 import { listUsers, createUser, updateUser, deactivateUser } from './users.mjs';
 import { auditReport, recordEvent } from './audit.mjs';
 import { seedAll } from './seed.mjs';
+import { loadSystemSettings, saveSystemSettings } from './settings.mjs';
 import { APP_VERSION } from './version.mjs';
 
 const SESSION_TTL_SECONDS = Math.floor(SESSION_TTL_MS / 1000);
@@ -60,7 +61,7 @@ async function loadUser(db, userId) {
     .select('id,username,display_name,role,permissions,edit_own_only,employee_id,assigned_customers_only,limited_visibility,mask_phone,is_active')
     .eq('id', userId).limit(1));
   const row = found[0];
-  if (found.length !== 1 || typeof row?.username !== 'string' || row.is_active !== true) throw new SessionRequired('invalid');
+  if (found.length !== 1 || typeof row?.username !== 'string' || row.is_active !== true || !isValidUserRole(row.role)) throw new SessionRequired('invalid');
   return {
     id: row.id,
     username: row.username,
@@ -108,7 +109,7 @@ async function login(db, request) {
   }
   const user = found[0];
   const ok = await verifyPassword(password, { salt: user.password_salt, hash: user.password_hash, iterations: user.password_iterations });
-  if (!ok || user.is_active !== true) return failedLogin();
+  if (!ok || user.is_active !== true || !isValidUserRole(user.role)) return failedLogin();
   const signIn = async (connection) => {
     const session = await createSession(connection, user.id);
     await recordEvent(connection, user, 'sessions', null, user, { action: 'login' });
@@ -460,7 +461,13 @@ async function route(db, request, origin, enforceOrigin, changes) {
     throw new AppError('method_not_allowed', 405);
   }
   if (path === '/api/me') {
-    if (method === 'GET') return json({ user, permissions: user.permissions });
+    if (method === 'GET') return json({ user, permissions: user.permissions, settings: await loadSystemSettings(db) });
+    throw new AppError('method_not_allowed', 405);
+  }
+  if (path === '/api/settings/system') {
+    if (user.role !== 'admin') throw new AppError('forbidden', 403);
+    if (method === 'GET') return json(await loadSystemSettings(db));
+    if (method === 'PUT' || method === 'PATCH') return json(await saveSystemSettings(db, user, await readJson(request)));
     throw new AppError('method_not_allowed', 405);
   }
   if (path === '/api/admin/clear') {

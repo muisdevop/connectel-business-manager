@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   Banknote, CheckSquare, Eye, Loader2, MoreHorizontal, Pencil, Plus, RefreshCw,
-  Search, Trash2, TriangleAlert, UserCheck, Users as UsersIcon, UserX,
+  Search, Trash2, TriangleAlert, UserCheck, Users as UsersIcon, UserX, XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/auth/AuthContext";
@@ -38,11 +38,12 @@ import type { Row } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 export function Employees() {
-  const { can, user } = useAuth();
+  const { can, user, settings } = useAuth();
   const allowed = can("employees", "view");
   const canCreate = can("employees", "create");
   const canEdit = can("employees", "edit");
   const canDelete = can("employees", "delete");
+  const canPermanentDelete = Boolean(user?.role === "admin" && settings.allow_permanent_delete);
   const canViewCustomers = can("customers", "view");
   const canAssignCustomers = can("customers", "edit") && !user?.assigned_customers_only;
 
@@ -59,6 +60,7 @@ export function Employees() {
   const [editing, setEditing] = useState<Row | null>(null);
   const [assignTarget, setAssignTarget] = useState<Row | null>(null);
   const [voidTarget, setVoidTarget] = useState<Row | null>(null);
+  const [purgeTarget, setPurgeTarget] = useState<Row | null>(null);
 
   const load = useCallback(async () => {
     if (!allowed) return;
@@ -309,7 +311,7 @@ export function Employees() {
                       </TableCell>
                       {(canEdit || canDelete || canAssignCustomers) ? (
                         <TableCell className="text-right">
-                          {!row.voided ? (
+                          {(!row.voided || canPermanentDelete) ? (
                             <DropdownMenu>
                               <DropdownMenuTrigger asChild>
                                 <Button variant="ghost" size="icon-sm" aria-label={`Actions for ${String(row.name)}`}>
@@ -317,27 +319,35 @@ export function Employees() {
                                 </Button>
                               </DropdownMenuTrigger>
                               <DropdownMenuContent align="end">
-                                {canAssignCustomers ? (
+                                {!row.voided && canAssignCustomers ? (
                                   <DropdownMenuItem onClick={() => setAssignTarget(row)}>
                                     <CheckSquare /> Assign customers ({assignedCount})
                                   </DropdownMenuItem>
                                 ) : null}
-                                {canEdit && row.monthly_salary !== null ? (
+                                {!row.voided && canEdit && row.monthly_salary !== null ? (
                                   <DropdownMenuItem onClick={() => { setEditing(row); setDialogMode("edit"); setDialogOpen(true); }}>
                                     <Pencil /> Edit employee
                                   </DropdownMenuItem>
                                 ) : null}
-                                {canEdit && row.monthly_salary !== null ? (
+                                {!row.voided && canEdit && row.monthly_salary !== null ? (
                                   <DropdownMenuItem onClick={() => void toggleActive(row)}>
                                     {isAct ? <UserX /> : <UserCheck />}
                                     {isAct ? "Mark Inactive" : "Mark Active"}
                                   </DropdownMenuItem>
                                 ) : null}
-                                {canDelete && row.monthly_salary !== null ? (
+                                {!row.voided && canDelete && row.monthly_salary !== null ? (
                                   <>
                                     <DropdownMenuSeparator />
                                     <DropdownMenuItem variant="destructive" onClick={() => setVoidTarget(row)}>
                                       <Trash2 /> Void
+                                    </DropdownMenuItem>
+                                  </>
+                                ) : null}
+                                {canPermanentDelete ? (
+                                  <>
+                                    {!row.voided && !(canDelete && row.monthly_salary !== null) ? <DropdownMenuSeparator /> : null}
+                                    <DropdownMenuItem variant="destructive" onClick={() => setPurgeTarget(row)}>
+                                      <XCircle /> Delete permanently
                                     </DropdownMenuItem>
                                   </>
                                 ) : null}
@@ -396,6 +406,21 @@ export function Employees() {
           if (!voidTarget) return;
           await api.voidRow("employees", voidTarget.id);
           toast.success("Employee voided.");
+          void load();
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(purgeTarget)}
+        onOpenChange={(next) => { if (!next) setPurgeTarget(null); }}
+        title={`Permanently delete employee ${String(purgeTarget?.name ?? "")}?`}
+        description="This permanently removes this staff record. Employees linked to salaries, customers, or a user account cannot be deleted. A snapshot is kept in the Audit Trail."
+        confirmLabel="Delete permanently"
+        destructive
+        onConfirm={async () => {
+          if (!purgeTarget) return;
+          await api.deleteRowPermanently("employees", purgeTarget.id);
+          toast.success("Employee permanently deleted.");
           void load();
         }}
       />
@@ -637,7 +662,7 @@ function AssignCustomersDialog({
         <DialogHeader>
           <DialogTitle>Assign Customers to {String(employee.name)}</DialogTitle>
           <DialogDescription>
-            Choose which customers this employee collects from. When linked to a Collector user account, they will only see the selected customers.
+            Choose which customers this employee is responsible for. When linked to a user account with “Assigned customers only” enabled, they will only see the selected customers.
           </DialogDescription>
         </DialogHeader>
 

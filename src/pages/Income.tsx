@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Banknote, Coins, Eye, MoreHorizontal, Pencil, Plus, Receipt, RefreshCw,
-  Search, Trash2, TrendingUp, Users, Wallet,
+  Search, Trash2, TrendingUp, Users, Wallet, XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/auth/AuthContext";
-import { api, messageFor } from "@/lib/api";
+import { api, messageFor, notifyRegisterChanged } from "@/lib/api";
 import { formatDate, money, num, todayISO } from "@/lib/format";
 import { canEditRecord, roleLabel } from "@/lib/roles";
 import { Link } from "@/lib/router";
@@ -48,12 +48,13 @@ function dueBadge(dueDate: string | null) {
 }
 
 export function Income() {
-  const { user, can, meta } = useAuth();
+  const { user, can, meta, settings } = useAuth();
   const limited = Boolean(user?.limited_visibility);
   const canView = can("income", "view");
   const canCreate = can("income", "create");
   const canEdit = can("income", "edit");
   const canDelete = can("income", "delete");
+  const canPermanentDelete = Boolean(user?.role === "admin" && settings.allow_permanent_delete);
   const canLedgerCreate = can("ledger", "create");
   const canCustomersView = can("customers", "view");
 
@@ -79,6 +80,7 @@ export function Income() {
   const [manualMode, setManualMode] = useState<"create" | "edit">("create");
   const [editRow, setEditRow] = useState<Row | null>(null);
   const [voidTarget, setVoidTarget] = useState<Row | null>(null);
+  const [purgeTarget, setPurgeTarget] = useState<Row | null>(null);
 
   const load = useCallback(async () => {
     if (!canView) return;
@@ -428,25 +430,29 @@ export function Income() {
                             {fromLedger ? <StatusBadge value="Auto · Ledger" /> : <Badge variant="outline">Manual</Badge>}
                           </TableCell>
                           <TableCell className="text-right">
-                            {(editable || voidable) ? (
-                              <DropdownMenu>
-                                <DropdownMenuTrigger asChild>
-                                  <Button variant="ghost" size="icon-sm" aria-label="Income row actions"><MoreHorizontal /></Button>
-                                </DropdownMenuTrigger>
-                                <DropdownMenuContent align="end">
-                                  {editable ? <DropdownMenuItem onClick={() => openManualEdit(r)}><Pencil /> Edit</DropdownMenuItem> : null}
-                                  {voidable ? <DropdownMenuItem variant="destructive" onClick={() => setVoidTarget(r)}><Trash2 /> Void</DropdownMenuItem> : null}
-                                </DropdownMenuContent>
-                              </DropdownMenu>
-                            ) : fromLedger ? (
-                              <Link
-                                to={r.customer_id ? `/customers/${String(r.customer_id)}` : "/ledger"}
-                                className="text-[11px] text-muted-foreground underline-offset-4 hover:text-primary hover:underline"
-                                title="Edit or void in Customer Ledger"
-                              >
-                                Ledger
-                              </Link>
-                            ) : null}
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              {fromLedger ? (
+                                <Link
+                                  to={r.customer_id ? `/customers/${String(r.customer_id)}` : "/ledger"}
+                                  className="text-[11px] text-muted-foreground underline-offset-4 hover:text-primary hover:underline"
+                                  title="Edit or void in Customer Ledger"
+                                >
+                                  Ledger
+                                </Link>
+                              ) : null}
+                              {(editable || voidable || canPermanentDelete) ? (
+                                <DropdownMenu>
+                                  <DropdownMenuTrigger asChild>
+                                    <Button variant="ghost" size="icon-sm" aria-label="Income row actions"><MoreHorizontal /></Button>
+                                  </DropdownMenuTrigger>
+                                  <DropdownMenuContent align="end">
+                                    {editable ? <DropdownMenuItem onClick={() => openManualEdit(r)}><Pencil /> Edit</DropdownMenuItem> : null}
+                                    {voidable ? <DropdownMenuItem variant="destructive" onClick={() => setVoidTarget(r)}><Trash2 /> Void</DropdownMenuItem> : null}
+                                    {canPermanentDelete ? <DropdownMenuItem variant="destructive" onClick={() => setPurgeTarget(r)}><XCircle /> Delete permanently</DropdownMenuItem> : null}
+                                  </DropdownMenuContent>
+                                </DropdownMenu>
+                              ) : null}
+                            </div>
                           </TableCell>
                         </TableRow>
                       );
@@ -529,6 +535,25 @@ export function Income() {
         confirmLabel="Void entry"
         destructive
         onConfirm={confirmVoid}
+      />
+
+      <ConfirmDialog
+        open={Boolean(purgeTarget)}
+        onOpenChange={(open) => { if (!open) setPurgeTarget(null); }}
+        title="Permanently delete this income entry?"
+        description={purgeTarget?.ledger_entry_id
+          ? "This permanently removes this receipt, its linked Customer Ledger payment row, and its journal entries. This cannot be undone; a snapshot is kept in the Audit Trail."
+          : "This permanently removes this income entry and its journal entries. This cannot be undone; a snapshot is kept in the Audit Trail."}
+        confirmLabel="Delete permanently"
+        destructive
+        onConfirm={async () => {
+          if (!purgeTarget) return;
+          await api.deleteRowPermanently("income", purgeTarget.id);
+          notifyRegisterChanged();
+          toast.success("Income entry permanently deleted.");
+          setPurgeTarget(null);
+          void load();
+        }}
       />
     </div>
   );

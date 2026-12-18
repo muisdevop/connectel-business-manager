@@ -71,16 +71,14 @@ function WaterfallLine({
 }
 
 export function Reconciliation() {
-  const { user, can } = useAuth();
+  const { user, can, settings } = useAuth();
   const qs = useRouteSearch();
   const allowed = can("reconciliation", "view") && !user?.assigned_customers_only;
   const canCreate = can("reconciliation", "create") && !user?.assigned_customers_only && !user?.limited_visibility;
   const canEdit = can("reconciliation", "edit") && !user?.assigned_customers_only && !user?.limited_visibility;
   const canCreateIncome = can("income", "create");
   const isAdmin = user?.role === "admin";
-  const isAccountant = user?.role === "accountant";
-  const isCashier = user?.role === "cashier" || user?.role === "custom";
-  const isViewer = user?.role === "viewer";
+  const isCashier = !isAdmin;
 
   const initialDate = (() => {
     const qd = qs.get("date");
@@ -144,15 +142,13 @@ export function Reconciliation() {
   const isOpen = session?.status === "open";
   const isClosed = session?.status === "closed";
   const canReopenOwn = Boolean(isClosed && isAdmin && session?.session_id && session?.version);
+  const shiftGateActive = settings.shift_gate_active && (status?.shift_gate_active ?? true);
+  const pauseUntil = status?.shift_gate_paused_until ?? settings.shift_gate_paused_until;
 
   const teamRows = useMemo(() => {
     if (!report) return [];
-    const list = [
-      ...(isAdmin ? (report.accountant_registers ?? []) : []),
-      ...(report.cashier_registers ?? []),
-    ];
-    return list;
-  }, [report, isAdmin]);
+    return report.cashier_registers ?? [];
+  }, [report]);
 
   const teamFilter = useUserRoleFilter(teamRows, {
     userResolver: (r) => r.name || r.cashier_name,
@@ -182,9 +178,9 @@ export function Reconciliation() {
   });
 
   const historySource = useMemo(() => {
-    if (isAdmin || isAccountant) return report?.team_shifts ?? myHistory;
+    if (isAdmin) return report?.team_shifts ?? myHistory;
     return myHistory;
-  }, [isAdmin, isAccountant, report?.team_shifts, myHistory]);
+  }, [isAdmin, report?.team_shifts, myHistory]);
 
   const histFilter = useUserRoleFilter(historySource, {
     userResolver: (r) => r.owner_name || r.checked_by || user?.display_name || user?.username || "",
@@ -215,15 +211,11 @@ export function Reconciliation() {
 
   const title = isAdmin
     ? "Registers & Office Shifts"
-    : isAccountant
-      ? "Accountant Register & Shifts"
-      : "My Register & Daily Shifts";
+    : "My Register & Daily Shifts";
 
   const description = isAdmin
-    ? "Open and lock the daily Office Treasury shift, monitor Accountant and Cashier registers, and enforce strict carry-forward controls."
-    : isAccountant
-      ? "Manage your personal Cash Register shift (separate from Office Safe), accept Cashier handovers, close & lock with variance posting, and oversee Cashier shifts."
-      : "Strict Start Day → Record Entries → Close & Lock → Hand Over workflow. Opening float is locked to your last closed shift.";
+    ? "Open and lock the daily Office Treasury shift, monitor Cashier registers, and enforce carry-forward controls."
+    : "Start Day → Record Entries → Close & Lock → Hand Over to Admin. Opening float carries forward from your last closed shift.";
 
   const ledgerRows = dayLedger?.rows ?? [];
 
@@ -235,7 +227,7 @@ export function Reconciliation() {
         badge={session ? `${statusLabel(session.status)} · ${formatDate(selectedDate)}` : formatDate(selectedDate)}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            {canCreateIncome && isOpen ? (
+            {canCreateIncome && (isOpen || !shiftGateActive) ? (
               <Button variant="outline" size="sm" onClick={() => setCashInOpen(true)}>
                 <Plus /> Record Income
               </Button>
@@ -243,12 +235,12 @@ export function Reconciliation() {
             <Button variant="outline" size="sm" asChild>
               <Link to="/transfers"><Repeat /> Handovers</Link>
             </Button>
-            {canCreate && !isViewer && !isOpen && !isClosed ? (
+            {canCreate && !isOpen && !isClosed ? (
               <Button size="sm" onClick={() => setStartOpen(true)} disabled={hasOtherOpen}>
                 <Sunrise /> Start Day
               </Button>
             ) : null}
-            {canEdit && !isViewer && isOpen ? (
+            {canEdit && isOpen ? (
               <Button size="sm" onClick={() => setCloseOpen(true)}>
                 <Sunset /> Close Day
               </Button>
@@ -288,6 +280,23 @@ export function Reconciliation() {
         <DateRangeFilter from={from} to={to} allowAll={false} onChange={(f, t) => { setFrom(f); setTo(t); }} />
       </div>
 
+      {!shiftGateActive ? (
+        <Alert className="border-sky-500/40 bg-sky-500/10 text-sky-950 dark:text-sky-200">
+          <Calendar className="size-4" />
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span>
+              <strong>Start / Close Day is temporarily paused</strong>
+              {pauseUntil ? ` through ${formatDate(pauseUntil)}` : " until turned off"}. Entries and handovers can be posted without opening a shift; you can still open or close shifts here manually.
+            </span>
+            {isAdmin ? (
+              <Link to="/settings" className="font-semibold text-primary underline-offset-4 hover:underline">
+                Manage in Settings →
+              </Link>
+            ) : null}
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
       {hasOtherOpen && openSession ? (
         <Alert className="border-amber-500/45 bg-amber-500/12 text-amber-950 dark:text-amber-200">
           <AlertTriangle className="size-4" />
@@ -311,7 +320,7 @@ export function Reconciliation() {
         <Loading label="Loading register session and custody balances…" />
       ) : error ? (
         <ErrorState message={error} onRetry={() => void load()} />
-      ) : !isViewer && session ? (
+      ) : session ? (
         <>
           {/* Daily Control Sheet */}
           <Card className="gap-4 overflow-hidden py-5 shadow-xs">
@@ -319,7 +328,7 @@ export function Reconciliation() {
               <div className="min-w-0">
                 <CardTitle className="flex flex-wrap items-center gap-2 text-base">
                   <span>
-                    {isAdmin ? "Office Treasury Sheet" : isAccountant ? "My Accountant Cash Register" : "My Cashier Drawer"} · {formatDate(selectedDate)}
+                    {isAdmin ? "Office Treasury Sheet" : "My Cashier Drawer"} · {formatDate(selectedDate)}
                   </span>
                   <StatusBadge value={statusLabel(session.status)} />
                   {isClosed ? (
@@ -335,13 +344,13 @@ export function Reconciliation() {
                 </CardTitle>
                 <CardDescription className="mt-1">
                   {session.status === "not_started"
-                    ? `${(status?.expected_opening.source_label ?? "Ready to open").replace(/\.$/, "")}. Start Day before posting entries for ${formatDate(selectedDate)}.`
+                    ? `${(status?.expected_opening.source_label ?? "Ready to open").replace(/\.$/, "")}. ${shiftGateActive ? `Start Day before posting entries for ${formatDate(selectedDate)}.` : `Start/Close Day is paused — you can post entries directly or Start Day optionally.`}`
                     : session.status === "open"
                       ? `Opened ${formatDateTime(session.opened_at)}. Movements are derived strictly from posted entries and accepted transfers.`
                       : `Opened ${formatDateTime(session.opened_at)} · Closed & locked ${formatDateTime(session.closed_at)}.`}
                 </CardDescription>
               </div>
-              {isClosed && (isCashier || isAccountant) && (num(session.retained_cash) > 0 || num(session.retained_bank) > 0) ? (
+              {isClosed && isCashier && (num(session.retained_cash) > 0 || num(session.retained_bank) > 0) ? (
                 <Button size="sm" variant="outline" asChild>
                   <Link to="/transfers"><Repeat /> Hand Over Retained Balance</Link>
                 </Button>
@@ -358,11 +367,11 @@ export function Reconciliation() {
                 </div>
               ) : null}
 
-              <div className={cn("grid gap-5", isAccountant ? "lg:grid-cols-2" : "lg:grid-cols-2")}>
+              <div className="grid gap-5 lg:grid-cols-2">
                 {/* Cash Waterfall */}
                 <div className="rounded-xl border bg-card p-4">
                   <h3 className="mb-2 text-xs font-semibold tracking-wider text-muted-foreground uppercase">
-                    {isAdmin ? "Office Cash (CASH-OFFICE & Cash Accounts)" : isAccountant ? "Physical Cash Register" : "Cash Drawer"}
+                    {isAdmin ? "Office Cash (CASH-OFFICE & Cash Accounts)" : "Cash Drawer"}
                   </h3>
                   <WaterfallLine
                     label="Opening Balance (Carried Float)"
@@ -399,33 +408,8 @@ export function Reconciliation() {
                   />
                 </div>
 
-                {/* Bank / Wallet Waterfall (or Accountant Bank Activity card) */}
-                {isAccountant ? (
-                  <div className="flex flex-col justify-between rounded-xl border bg-muted/15 p-4">
-                    <div>
-                      <h3 className="mb-2 text-xs font-semibold tracking-wider text-muted-foreground uppercase">
-                        Bank &amp; Wallet Postings (Direct to Accounts)
-                      </h3>
-                      <p className="mb-3 text-xs text-muted-foreground">
-                        Non-cash entries you record (Bank Transfer, Card, JazzCash/Easypaisa) post straight into the chosen company account—separate from your physical Cash Register above.
-                      </p>
-                      <WaterfallLine label="Bank / Wallet Receipts Posted Today" value={num(session.bank_activity_received)} tone="positive" />
-                      <WaterfallLine label="Bank / Wallet Payouts Posted Today" value={num(session.bank_activity_paid)} tone={num(session.bank_activity_paid) > 0 ? "negative" : "muted"} />
-                      <WaterfallLine
-                        label="Net Bank / Wallet Activity"
-                        value={num(session.bank_activity_received) - num(session.bank_activity_paid)}
-                        bold
-                        divider
-                      />
-                    </div>
-                    <div className="mt-4 flex flex-wrap gap-2 border-t pt-3">
-                      <Button size="sm" variant="outline" asChild>
-                        <Link to="/accounts">Inspect Bank &amp; Wallet Accounts →</Link>
-                      </Button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="rounded-xl border bg-card p-4">
+                {/* Bank / Wallet Waterfall */}
+                <div className="rounded-xl border bg-card p-4">
                     <h3 className="mb-2 text-xs font-semibold tracking-wider text-muted-foreground uppercase">
                       {isAdmin ? "Bank & Wallet Accounts (Combined)" : "Bank / Wallet Clearing"}
                     </h3>
@@ -460,7 +444,6 @@ export function Reconciliation() {
                       divider
                     />
                   </div>
-                )}
               </div>
 
               {(session.variance_reason || session.opening_override_reason || session.reopen_reason || session.notes || session.denominations) ? (
@@ -539,17 +522,17 @@ export function Reconciliation() {
         </>
       ) : null}
 
-      {/* Team Registers (Accountant sees Cashiers; Admin sees Accountants & Cashiers) */}
-      {(isAdmin || isAccountant) ? (
+      {/* Cashier Registers (Admin only) */}
+      {isAdmin ? (
         <Card className="gap-0 overflow-hidden py-0">
           <CardHeader className="flex flex-col gap-3 border-b bg-muted/30 py-3.5 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <CardTitle className="flex items-center gap-2 text-base">
                 <Users className="size-4 text-primary" />
-                {isAdmin ? "Accountant & Cashier Registers" : "Cashier Registers"} · {formatDate(selectedDate)}
+                Cashier Registers · {formatDate(selectedDate)}
               </CardTitle>
               <CardDescription>
-                Live shift status, custody balances, variances, and supervisor reopen controls.
+                Live shift status, custody balances, variances, and Admin reopen controls.
               </CardDescription>
             </div>
             <UserRoleFilterControls
@@ -558,14 +541,14 @@ export function Reconciliation() {
               searchPlaceholder="Search staff or status…"
               searchLabel="Search team registers"
               showUserFilter={false}
-              showRoleFilter={isAdmin}
+              showRoleFilter={false}
               roleFilter={teamFilter.roleFilter}
               onRoleFilterChange={teamFilter.setRoleFilter}
               roles={teamFilter.roles}
             />
           </CardHeader>
           {teamSort.rows.length === 0 ? (
-            <EmptyState title="No staff registers" description="Active cashiers and accountants will appear here." icon={<Users />} />
+            <EmptyState title="No cashier registers" description="Active cashiers will appear here." icon={<Users />} />
           ) : (
             <div role="region" tabIndex={0} aria-label="Team registers table" className="overflow-x-auto">
               <Table className="min-w-[880px]">
@@ -587,7 +570,7 @@ export function Reconciliation() {
                     const actual = r.closing_cash == null && r.closing_bank == null ? null : num(r.closing_cash) + num(r.closing_bank);
                     const variance = r.cash_difference == null && r.bank_difference == null ? null : num(r.cash_difference) + num(r.bank_difference);
                     const role = r.owner_role || "cashier";
-                    const canReopen = r.status === "closed" && r.session_id && r.version && (isAdmin || (isAccountant && role === "cashier"));
+                    const canReopen = r.status === "closed" && r.session_id && r.version && isAdmin;
                     return (
                       <TableRow key={r.owner_id || r.cashier_id} className="tabular-nums">
                         <TableCell>
@@ -658,11 +641,11 @@ export function Reconciliation() {
             onSearchChange={setHistSearch}
             searchPlaceholder="Search date, owner, note…"
             searchLabel="Search shift history"
-            showUserFilter={isAdmin || isAccountant}
+            showUserFilter={isAdmin}
             userFilter={histFilter.userFilter}
             onUserFilterChange={histFilter.setUserFilter}
             users={histFilter.users}
-            showRoleFilter={isAdmin || isAccountant}
+            showRoleFilter={isAdmin}
             roleFilter={histFilter.roleFilter}
             onRoleFilterChange={histFilter.setRoleFilter}
             roles={histFilter.roles}
@@ -676,7 +659,7 @@ export function Reconciliation() {
               <TableHeader className="bg-muted/40">
                 <TableRow className="hover:bg-transparent">
                   <SortableHead label="Date" sortKey="date" sort={histSort.sort} onSort={histSort.onSort} />
-                  {(isAdmin || isAccountant) ? <SortableHead label="Register Owner" sortKey="owner" sort={histSort.sort} onSort={histSort.onSort} /> : null}
+                  {isAdmin ? <SortableHead label="Register Owner" sortKey="owner" sort={histSort.sort} onSort={histSort.onSort} /> : null}
                   <SortableHead label="Status" sortKey="status" sort={histSort.sort} onSort={histSort.onSort} />
                   <SortableHead label="Opening" sortKey="opening" sort={histSort.sort} onSort={histSort.onSort} align="right" />
                   <SortableHead label="Expected" sortKey="expected" sort={histSort.sort} onSort={histSort.onSort} align="right" />
@@ -700,7 +683,7 @@ export function Reconciliation() {
                           {formatDate(r.date)}
                         </button>
                       </TableCell>
-                      {(isAdmin || isAccountant) ? (
+                      {isAdmin ? (
                         <TableCell>
                           <div className="flex items-center gap-1.5">
                             <span className="font-medium">{r.owner_name || r.checked_by}</span>

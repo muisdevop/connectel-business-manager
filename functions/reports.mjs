@@ -70,7 +70,7 @@ export async function dashboardReport(ctx) {
     monthEnd(month),
   ).profit;
   result.revision = ctx.revision;
-  const isUpperReviewer = (user.role === 'admin' || user.role === 'accountant') && !limited;
+  const isUpperReviewer = user.role === 'admin' && !limited;
   const allTransfers = rows(await db.from('register_transfers').select('*'));
   if (!limited && can(user, 'reconciliation', 'view')) {
     result.pending_handovers = allTransfers.filter((t) => canUserReviewTransfer(user, t)).length;
@@ -128,9 +128,6 @@ export async function dashboardReport(ctx) {
         }).sort((a, b) => b.date.localeCompare(a.date) || a.cashier.localeCompare(b.cashier));
       };
       result.cashier_days = buildRoleDays('cashier');
-      if (user.role === 'admin') {
-        result.accountant_days = buildRoleDays('accountant');
-      }
     }
   }
   result.limited = limited;
@@ -150,9 +147,11 @@ export async function dashboardReport(ctx) {
     delete result.cash_expenses_mtd;
     delete result.bank_expenses_mtd;
     delete result.today_expenses;
+    delete result.expenses_by_category;
   }
   if (!can(user, 'income', 'view')) {
     delete result.today_income;
+    delete result.income_by_type;
   }
   if (!can(user, 'income', 'view') || !can(user, 'expenses', 'view')) {
     delete result.operating_net;
@@ -344,11 +343,11 @@ export async function accountRegistersReport(ctx) {
   const { userMap, users: allUsers } = full;
   const accountMap = new Map(full.accounts.map((a) => [a.id, a]));
   const mapUser = (u) => ({ id: u.id, username: u.username, display_name: u.display_name, role: u.role });
-  const upper_users = allUsers.filter((u) => u.is_active !== false && ['admin', 'accountant'].includes(u.role)).map(mapUser);
   const admin_users = allUsers.filter((u) => u.is_active !== false && u.role === 'admin').map(mapUser);
-  const accountant_users = allUsers.filter((u) => u.is_active !== false && u.role === 'accountant').map(mapUser);
+  const upper_users = admin_users;
+  const accountant_users = [];
   const cashier_users = allUsers.filter((u) => u.is_active !== false && u.role === 'cashier').map(mapUser);
-  const collector_users = allUsers.filter((u) => u.is_active !== false && ['collector', 'custom'].includes(u.role)).map(mapUser);
+  const collector_users = [];
 
   const visibleTransfers = full.transfers.filter((t) => visibleRow(user, 'register_transfers', t));
   const enrichedTransfers = visibleTransfers
@@ -430,21 +429,9 @@ export async function accountRegistersReport(ctx) {
     }).sort((a, b) => a.name.localeCompare(b.name));
   };
 
-  const cashier_registers = user.role === 'viewer' ? [] : buildCustodians('cashier');
-  const accountant_registers = user.role === 'admin'
-    ? buildCustodians('accountant')
-    : user.role === 'accountant'
-      ? [computeCustodianSummary({
-        ownerId: user.id,
-        ownerRole: 'accountant',
-        name: user.display_name || user.username,
-        username: user.username,
-        data: full,
-        date: dateParam,
-        glBalance: gl.byOwner.get(user.id) ?? { cash: 0, bank: 0 },
-      })]
-      : [];
-  const collector_registers = user.role === 'viewer' ? [] : buildCustodians('collector');
+  const cashier_registers = user.role === 'admin' ? buildCustodians('cashier') : [];
+  const accountant_registers = [];
+  const collector_registers = [];
 
   const fullGl = user.role === 'admin'
     ? computeCustodyBalancesFromJournal(full.journalEntries, full.journalLines, to || null)
@@ -484,12 +471,7 @@ export async function accountRegistersReport(ctx) {
     .filter((r) => {
       if (from && r.date < from) return false;
       if (to && r.date > to) return false;
-      if (user.role === 'admin') return true;
-      if (user.role === 'accountant') {
-        const rr = r.owner_role || (r.register_owner === 'office' ? 'admin' : userMap.get(r.register_owner)?.role);
-        return r.register_owner === user.id || rr === 'cashier';
-      }
-      return false;
+      return user.role === 'admin';
     })
     .map((r) => {
       const owner = r.register_owner || 'office';
@@ -500,13 +482,13 @@ export async function accountRegistersReport(ctx) {
         ...rep,
         owner_name: owner === 'office' ? 'Office Treasury' : (u?.display_name || u?.username || owner),
         owner_username: u?.username || '',
-        can_reopen: isSessionClosed(r) && (user.role === 'admin' || (user.role === 'accountant' && role === 'cashier')),
+        can_reopen: isSessionClosed(r) && user.role === 'admin',
       };
     })
     .sort((a, b) => b.date.localeCompare(a.date) || a.owner_name.localeCompare(b.owner_name));
 
   return json({
-    role_view: user.role === 'accountant' ? 'accountant' : 'office',
+    role_view: 'office',
     date: dateParam,
     accounts,
     target_accounts: targetAccounts,

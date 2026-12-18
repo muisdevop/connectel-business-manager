@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Banknote, HandCoins, Landmark, Pencil, Plus, Trash2, Users,
+  Banknote, HandCoins, Landmark, Pencil, Plus, Trash2, Users, XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/auth/AuthContext";
@@ -22,7 +22,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import {
   Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
-import { api, messageFor } from "@/lib/api";
+import { api, messageFor, notifyRegisterChanged } from "@/lib/api";
 import { amount, formatDate, num } from "@/lib/format";
 import { canEditRecord, roleLabel } from "@/lib/roles";
 import { useSort } from "@/lib/sort";
@@ -30,11 +30,12 @@ import { cn } from "@/lib/utils";
 import type { Row } from "@/lib/types";
 
 export function Salaries() {
-  const { user, can, meta } = useAuth();
+  const { user, can, meta, settings } = useAuth();
   const allowed = can("salaries", "view");
   const canCreate = can("salaries", "create");
   const canEdit = can("salaries", "edit");
   const canVoid = can("salaries", "delete");
+  const canPermanentDelete = Boolean(user?.role === "admin" && settings.allow_permanent_delete);
 
   const [rows, setRows] = useState<Row[]>([]);
   const [from, setFrom] = useState("");
@@ -49,6 +50,7 @@ export function Salaries() {
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Row | null>(null);
   const [voidTarget, setVoidTarget] = useState<Row | null>(null);
+  const [purgeTarget, setPurgeTarget] = useState<Row | null>(null);
 
   const load = useCallback(async () => {
     if (!allowed) return;
@@ -361,6 +363,18 @@ export function Salaries() {
                             <Trash2 />
                           </Button>
                         ) : null}
+                        {canPermanentDelete ? (
+                          <Button
+                            variant="ghost"
+                            size="icon-xs"
+                            aria-label={`Delete permanently ${String(row.employee_name ?? "salary")}`}
+                            title="Delete permanently"
+                            className="text-destructive hover:text-destructive"
+                            onClick={() => setPurgeTarget(row)}
+                          >
+                            <XCircle />
+                          </Button>
+                        ) : null}
                       </div>
                     </TableCell>
                   ) : null}
@@ -413,6 +427,26 @@ export function Salaries() {
           if (!voidTarget) return;
           await api.voidRow("salaries", voidTarget.id);
           toast.success("Salary payment voided");
+          void load();
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(purgeTarget)}
+        onOpenChange={(next) => { if (!next) setPurgeTarget(null); }}
+        title="Permanently delete salary payment?"
+        description={
+          purgeTarget
+            ? `This permanently removes ${String(purgeTarget.employee_name ?? "")}'s ${amount(purgeTarget.amount_paid)} payment and its journal entries. This cannot be undone; a snapshot is kept in the Audit Trail.`
+            : undefined
+        }
+        confirmLabel="Delete permanently"
+        destructive
+        onConfirm={async () => {
+          if (!purgeTarget) return;
+          await api.deleteRowPermanently("salaries", purgeTarget.id);
+          notifyRegisterChanged();
+          toast.success("Salary payment permanently deleted");
           void load();
         }}
       />

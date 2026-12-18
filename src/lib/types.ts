@@ -1,7 +1,7 @@
 // Shared frontend types. Permissions come from the server (/api/me); the UI never
 // re-derives them. Register rows store money/qty as text, so row values are loose.
 
-export type Role = "admin" | "accountant" | "cashier" | "collector" | "viewer" | "custom";
+export type Role = "admin" | "cashier" | "custom";
 export type Action = "view" | "create" | "edit" | "delete";
 export type Module =
   | "dashboard" | "income" | "expenses" | "cashbook" | "ledger" | "customers"
@@ -9,6 +9,13 @@ export type Module =
   | "pnl" | "reconciliation" | "users" | "audit";
 
 export type Permissions = Record<Module, Action[]>;
+
+export interface SystemSettings {
+  allow_permanent_delete: boolean;
+  shift_gate_paused: boolean;
+  shift_gate_paused_until: string | null;
+  shift_gate_active: boolean;
+}
 
 export interface User {
   id: string;
@@ -108,6 +115,15 @@ export interface CollectorBreakdown {
   count: number;
 }
 
+export interface CategoryBreakdown {
+  name: string;
+  cash: number;
+  bank: number;
+  total: number;
+  count: number;
+  share: number;
+}
+
 export interface PendingDueGroup {
   due_date: string | null;
   label: string;
@@ -192,6 +208,8 @@ export interface Dashboard {
   cash_received_mtd?: number;
   bank_received_mtd?: number;
   received_by_collector?: CollectorBreakdown[];
+  income_by_type?: CategoryBreakdown[];
+  expenses_by_category?: CategoryBreakdown[];
   pending_total: number;
   billed_mtd: number;
   collected_mtd: number;
@@ -456,6 +474,9 @@ export interface RegisterStatus {
   pending_handovers_in: number;
   pending_handovers_out: number;
   gl_balance: { cash: number; bank: number } | null;
+  shift_gate_active?: boolean;
+  shift_gate_paused?: boolean;
+  shift_gate_paused_until?: string | null;
 }
 
 export type AccountType = "cash" | "bank" | "wallet";

@@ -15,9 +15,7 @@ const CNIC_BODY_LIMIT = 2 * 1024 * 1024;
 // Local-only fixture passwords (in-memory; never deployed). Printed for local sign-in.
 const LOCAL_ACCOUNTS = [
   { username: 'admin', role: 'admin', display_name: 'Owner / Admin', password: 'admin-local-123' },
-  { username: 'accountant', role: 'accountant', display_name: 'Accountant', password: 'acct-local-123' },
-  { username: 'cashier', role: 'cashier', display_name: 'Cashier / Entry', password: 'cash-local-123' },
-  { username: 'viewer', role: 'viewer', display_name: 'Viewer', password: 'view-local-123' },
+  { username: 'cashier', role: 'cashier', display_name: 'Cashier', password: 'cash-local-123' },
 ];
 
 const db = createFakeDb({ mode: 'ok', dropTable: null, rejectTable: null, writes: [] });

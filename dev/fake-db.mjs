@@ -61,6 +61,7 @@ export function createFakeDb(control = { mode: 'ok', dropTable: null, rejectTabl
       }
 
       if (mode === 'delete') {
+        if (filters.length === 0 && !values?.allowAll) throw new Error('delete_requires_filter');
         const writeMode = takeMode(table);
         if (writeMode === 'reject') return { data: null, error: { code: 'write_failed', status: 409 } };
         const matched = list.filter(match);
@@ -120,7 +121,8 @@ export function createFakeDb(control = { mode: 'ok', dropTable: null, rejectTabl
         select: (columns) => builder(table, 'read', null).select(columns),
         insertIfAbsent: (row, options) => builder(table, 'insert', { row, onConflict: options?.onConflict }),
         update: (row) => builder(table, 'update', { row }),
-        deleteAll: () => builder(table, 'delete', null),
+        delete: () => builder(table, 'delete', { allowAll: false }),
+        deleteAll: () => builder(table, 'delete', { allowAll: true }),
       };
     },
     // 仅测试使用：读取原始行，用于断言存储内容（例如不含明文口令）。

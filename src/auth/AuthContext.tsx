@@ -4,7 +4,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
-import type { Action, Meta, Module, Permissions, User } from "@/lib/types";
+import type { Action, Meta, Module, Permissions, SystemSettings, User } from "@/lib/types";
 
 type Status = "loading" | "authed" | "anon";
 
@@ -13,6 +13,7 @@ interface AuthValue {
   user: User | null;
   permissions: Permissions | null;
   meta: Meta | null;
+  settings: SystemSettings;
   can: (module: Module, action: Action) => boolean;
   login: (username: string, password: string) => Promise<Permissions | null>;
   logout: () => Promise<void>;
@@ -27,17 +28,26 @@ const EMPTY_META: Meta = {
   service_ports: [], olt_types: [], olt_ports: [], olt_ports_by_type: {}, distributors: [], salary_kinds: [],
 };
 
+const DEFAULT_SETTINGS: SystemSettings = {
+  allow_permanent_delete: false,
+  shift_gate_paused: false,
+  shift_gate_paused_until: null,
+  shift_gate_active: true,
+};
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<Status>("loading");
   const [user, setUser] = useState<User | null>(null);
   const [permissions, setPermissions] = useState<Permissions | null>(null);
   const [meta, setMeta] = useState<Meta | null>(null);
+  const [settings, setSettings] = useState<SystemSettings>(DEFAULT_SETTINGS);
 
   const loadSession = useCallback(async (): Promise<Permissions | null> => {
     try {
       const me = await api.me();
       setUser(me.user);
       setPermissions(me.permissions);
+      setSettings(me.settings ?? DEFAULT_SETTINGS);
       setStatus("authed");
       try {
         setMeta(await api.meta());
@@ -48,6 +58,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch {
       setUser(null);
       setPermissions(null);
+      setSettings(DEFAULT_SETTINGS);
       setStatus("anon");
       return null;
     }
@@ -58,6 +69,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const onUnauthorized = () => {
       setUser(null);
       setPermissions(null);
+      setSettings(DEFAULT_SETTINGS);
       setStatus("anon");
     };
     window.addEventListener("app:unauthorized", onUnauthorized);
@@ -75,6 +87,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } finally {
       setUser(null);
       setPermissions(null);
+      setSettings(DEFAULT_SETTINGS);
       setStatus("anon");
       window.location.hash = "/";
     }
@@ -86,8 +99,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const value = useMemo<AuthValue>(
-    () => ({ status, user, permissions, meta, can, login, logout, refresh: loadSession }),
-    [status, user, permissions, meta, can, login, logout, loadSession],
+    () => ({ status, user, permissions, meta, settings, can, login, logout, refresh: loadSession }),
+    [status, user, permissions, meta, settings, can, login, logout, loadSession],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

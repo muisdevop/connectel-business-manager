@@ -85,9 +85,7 @@ export const SHEET_DATA = {
 
 const DEFAULT_ACCOUNTS = [
   { username: 'admin', role: 'admin', display_name: 'Owner / Admin' },
-  { username: 'accountant', role: 'accountant', display_name: 'Accountant' },
-  { username: 'cashier', role: 'cashier', display_name: 'Cashier / Entry' },
-  { username: 'viewer', role: 'viewer', display_name: 'Viewer' },
+  { username: 'cashier', role: 'cashier', display_name: 'Cashier' },
 ];
 
 export const DEFAULT_REGISTER_ACCOUNTS = [

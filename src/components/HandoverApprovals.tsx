@@ -42,12 +42,12 @@ export function HandoverApprovals({
   onChange,
   hideWhenEmpty = true,
 }: HandoverApprovalsProps) {
-  const { user, can } = useAuth();
+  const { user, can, settings } = useAuth();
   const isControlled = handovers !== undefined;
 
   const eligible = Boolean(
     user &&
-    ["admin", "accountant", "cashier", "custom"].includes(user.role) &&
+    ["admin", "cashier", "custom"].includes(user.role) &&
     !user.assigned_customers_only &&
     !user.limited_visibility &&
     can("reconciliation", "view"),
@@ -55,6 +55,8 @@ export function HandoverApprovals({
 
   const [fetched, setFetched] = useState<RegisterTransfer[]>([]);
   const [openShiftDate, setOpenShiftDate] = useState<string | null>(null);
+  const [statusShiftGateActive, setStatusShiftGateActive] = useState<boolean | undefined>(undefined);
+  const shiftGateActive = settings.shift_gate_active && (statusShiftGateActive ?? true);
   const [loading, setLoading] = useState(!isControlled);
   const [error, setError] = useState("");
   const [nonce, setNonce] = useState(0);
@@ -75,6 +77,7 @@ export function HandoverApprovals({
       ]);
       if (rep) setFetched(rep.pending_handovers ?? []);
       setOpenShiftDate(st?.open_session?.date ?? null);
+      setStatusShiftGateActive(st?.shift_gate_active);
       setError("");
     } catch (err) {
       if (!isControlled) setError(messageFor(err));
@@ -97,7 +100,7 @@ export function HandoverApprovals({
       if (t.to_user_id) return t.to_user_id === user?.id;
       if (t.transfer_kind === "accountant_handover") return user?.role === "admin";
       if (t.to_register_owner && t.to_register_owner !== "office") return t.to_register_owner === user?.id;
-      return user?.role === "admin" || (user?.role === "accountant" && t.channel === "Bank");
+      return user?.role === "admin";
     });
   }, [isControlled, handovers, fetched, user]);
 
@@ -197,7 +200,9 @@ export function HandoverApprovals({
             ) : null}
           </div>
           <p className="text-xs text-muted-foreground">
-            Only the designated recipient can accept into their open register. Accepting clears GL 1090 Funds in Transit with zero P&amp;L impact.
+            {shiftGateActive
+              ? "Only the designated recipient can accept into their open register. Accepting clears GL 1090 Funds in Transit with zero P&L impact."
+              : "Only the designated recipient can accept this transfer. Accepting clears GL 1090 Funds in Transit with zero P&L impact."}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -279,7 +284,9 @@ export function HandoverApprovals({
           <div className="space-y-3">
             {target?.intent === "accepted" ? (
               <div className="space-y-1">
-                <Label htmlFor="handover-settle-date">Settlement Date (your open shift date)</Label>
+                <Label htmlFor="handover-settle-date">
+                  {shiftGateActive ? "Settlement Date (your open shift date)" : "Settlement Date"}
+                </Label>
                 <Input
                   id="handover-settle-date"
                   type="date"
@@ -288,9 +295,11 @@ export function HandoverApprovals({
                   onChange={(e) => setSettlementDate(e.target.value)}
                 />
                 <p className="text-[11px] text-muted-foreground">
-                  {openShiftDate
-                    ? `Your currently open shift is ${formatDate(openShiftDate)}.`
-                    : "You do not have an open shift yet — open your register first before accepting."}
+                  {!shiftGateActive
+                    ? "Start/Close Day is currently paused — you can accept without an open shift."
+                    : openShiftDate
+                      ? `Your currently open shift is ${formatDate(openShiftDate)}.`
+                      : "You do not have an open shift yet — open your register first before accepting."}
                 </p>
               </div>
             ) : null}

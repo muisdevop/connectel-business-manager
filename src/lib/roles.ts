@@ -2,19 +2,19 @@ import type { Module, Permissions, Role, Row, User } from "./types";
 
 export const ROLE_LABELS: Record<Role, string> = {
   admin: "Admin / Owner",
-  accountant: "Accountant",
   cashier: "Cashier / Entry",
-  collector: "Collector / Field Staff",
-  viewer: "Viewer",
   custom: "Custom Permissions",
 };
 
+const LEGACY_ROLE_LABELS: Record<string, string> = {
+  accountant: "Accountant (legacy)",
+  collector: "Collector (legacy)",
+  viewer: "Viewer (legacy)",
+};
+
 export const ROLE_DESCRIPTIONS: Record<Role, string> = {
-  admin: "Full module access preset, including user & permission administration.",
-  accountant: "Review cashier submissions, manage registers and day closing, and view reports.",
-  cashier: "Submit receipts, expenses and subscriber entries for approval. Correct your submissions and close your own register.",
-  collector: "View assigned collections and eligible expenses. View assigned customers with masked phones and record their payments.",
-  viewer: "Read-only access. Financial entries are limited to viewer level.",
+  admin: "Full module access, including approving cashier entries, receiving handovers, users, and system settings.",
+  cashier: "Submit receipts, expenses and subscriber entries for Admin approval, close your own register, and hand over funds directly to Admin.",
   custom: "Custom module access. Financial entries are limited to this account.",
 };
 
@@ -37,7 +37,7 @@ export const MODULE_LABELS: { module: Module; label: string; group: string }[] =
 ];
 
 export function roleLabel(role: string): string {
-  return ROLE_LABELS[role as Role] ?? role;
+  return ROLE_LABELS[role as Role] ?? LEGACY_ROLE_LABELS[role] ?? role;
 }
 
 const ROLE_RANK: Record<string, number> = {
@@ -60,7 +60,7 @@ export function canEditRecord(user: User | null, row: Row, hasEditPermission: bo
   if (user.role === "cashier" && ("income_type" in row || "voucher_ref" in row || "entry_type" in row)) {
     return row.created_by === user.id && (row.approval_status === "pending" || row.approval_status === "rejected");
   }
-  if ((user.role === "cashier" || user.role === "accountant") && "transfer_kind" in row) {
+  if ((user.role === "cashier" || user.role === "custom") && "transfer_kind" in row) {
     return row.created_by === user.id && (row.status === "pending" || row.status === "rejected");
   }
   return user.edit_own_only ? row.created_by === user.id : true;
