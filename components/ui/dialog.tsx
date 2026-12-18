@@ -51,10 +51,50 @@ function DialogContent({
   className,
   children,
   showCloseButton = true,
+  onCloseAutoFocus,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
 }) {
+  const openerRef = React.useRef<HTMLElement | null>(null)
+  const openedScrollRef = React.useRef<{ y: number; hash: string } | null>(null)
+
+  React.useLayoutEffect(() => {
+    const active =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null
+    if (active && active !== document.body) {
+      const menu = active.closest('[role="menu"]')
+      if (menu) {
+        const labelledBy = menu.getAttribute("aria-labelledby")
+        const trigger =
+          (labelledBy ? document.getElementById(labelledBy) : null) ??
+          document.querySelector<HTMLElement>(
+            '[aria-haspopup="menu"][data-state="open"]'
+          )
+        openerRef.current = trigger ?? active
+      } else {
+        openerRef.current = active
+      }
+    } else {
+      openerRef.current = null
+    }
+    openedScrollRef.current = { y: window.scrollY, hash: window.location.hash }
+    return () => {
+      const saved = openedScrollRef.current
+      if (!saved) return
+      requestAnimationFrame(() => {
+        if (
+          window.location.hash === saved.hash &&
+          Math.abs(window.scrollY - saved.y) > 2
+        ) {
+          window.scrollTo({ top: saved.y, behavior: "instant" })
+        }
+      })
+    }
+  }, [])
+
   return (
     <DialogPortal data-slot="dialog-portal">
       <DialogOverlay />
@@ -64,6 +104,19 @@ function DialogContent({
           "fixed top-[50%] left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-lg border bg-background p-6 shadow-lg duration-200 outline-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 sm:max-w-lg",
           className
         )}
+        onCloseAutoFocus={(event) => {
+          onCloseAutoFocus?.(event)
+          if (event.defaultPrevented) return
+          event.preventDefault()
+          const target = openerRef.current
+          if (
+            target &&
+            target.isConnected &&
+            !("disabled" in target && Boolean((target as HTMLButtonElement).disabled))
+          ) {
+            target.focus({ preventScroll: true })
+          }
+        }}
         {...props}
       >
         {children}

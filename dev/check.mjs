@@ -2700,3 +2700,28 @@ test('shift gate pause: allows posting/editing/voiding/deleting & handovers with
     body: { date: d, description: 'Blocked after turn off', amount: 100, payment_method: 'Cash' },
   }))).status, 409);
 });
+
+test('customers & outstanding: deterministic numeric code order stays stable after updates', async () => {
+  const { handle } = await fixture();
+  const admin = await authed(handle, 'admin');
+  for (const code of ['ORD-10', 'ORD-2', 'ORD-1']) {
+    const r = await call(handle, ctx('/api/customers', {
+      method: 'POST', cookie: admin, body: { code, name: `Client ${code}` },
+    }));
+    assert.equal(r.status, 201);
+  }
+  const codesOf = (list) => list.map((r) => r.code).filter((c) => String(c).startsWith('ORD-'));
+  const custList1 = (await call(handle, ctx('/api/customers', { cookie: admin }))).body;
+  const outList1 = (await call(handle, ctx('/api/outstanding', { cookie: admin }))).body.rows;
+  assert.deepEqual(codesOf(custList1), ['ORD-1', 'ORD-2', 'ORD-10']);
+  assert.deepEqual(codesOf(outList1), ['ORD-1', 'ORD-2', 'ORD-10']);
+
+  const first = custList1.find((c) => c.code === 'ORD-1');
+  assert.equal((await call(handle, ctx(`/api/customers/${first.id}`, {
+    method: 'PATCH', cookie: admin, body: { version: first.version, notes: 'Updated note' },
+  }))).status, 200);
+  const custList2 = (await call(handle, ctx('/api/customers', { cookie: admin }))).body;
+  const outList2 = (await call(handle, ctx('/api/outstanding', { cookie: admin }))).body.rows;
+  assert.deepEqual(codesOf(custList2), ['ORD-1', 'ORD-2', 'ORD-10']);
+  assert.deepEqual(codesOf(outList2), ['ORD-1', 'ORD-2', 'ORD-10']);
+});

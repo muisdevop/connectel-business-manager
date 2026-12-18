@@ -72,7 +72,9 @@ export function customerBalances(ledgerRows, customers) {
       due_date: c.agreed_billing_date ?? null,
       installation_date: c.installation_date ?? null,
     };
-  });
+  }).sort((a, b) =>
+    String(a.code ?? a.name ?? '').localeCompare(String(b.code ?? b.name ?? ''), undefined, { numeric: true, sensitivity: 'base' })
+    || String(a.customer_id ?? '').localeCompare(String(b.customer_id ?? '')));
 }
 
 // Outstanding balances grouped by agreed billing date for the pendings board.
@@ -80,7 +82,9 @@ export function pendingsByDueDate(ledgerRows, customers) {
   const rows = customerBalances(ledgerRows, customers)
     .filter((r) => r.outstanding > 0)
     .sort((a, b) => String(a.agreed_billing_date ?? '9999').localeCompare(String(b.agreed_billing_date ?? '9999'))
-      || b.outstanding - a.outstanding);
+      || b.outstanding - a.outstanding
+      || String(a.code ?? a.name ?? '').localeCompare(String(b.code ?? b.name ?? ''), undefined, { numeric: true, sensitivity: 'base' })
+      || String(a.customer_id ?? '').localeCompare(String(b.customer_id ?? '')));
   const groups = new Map();
   for (const row of rows) {
     const billingDate = row.agreed_billing_date ?? null;

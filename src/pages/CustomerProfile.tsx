@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft, CalendarClock, CheckCircle2, Coins, CreditCard, Network, Pencil, Plus,
   Receipt, RefreshCw, Router, Search, Tag, Trash2, UserCheck, Users, UserX, Wallet, XCircle,
@@ -55,7 +55,10 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
   const [ledgerRoleFilter, setLedgerRoleFilter] = useState(ALL);
 
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const loadedIdRef = useRef<string | null>(null);
+  const loadSeqRef = useRef(0);
 
   const [editOpen, setEditOpen] = useState(false);
   const [editOpenCnic, setEditOpenCnic] = useState(false);
@@ -71,8 +74,15 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
 
   const load = useCallback(async () => {
     if (!canView) return;
-    setLoading(true);
-    setError(null);
+    const seq = ++loadSeqRef.current;
+    const isInitial = loadedIdRef.current !== customerId;
+    if (isInitial) {
+      setLoading(true);
+      setError(null);
+      setCustomer(null);
+    } else {
+      setRefreshing(true);
+    }
     try {
       const [cust, out, led, emps] = await Promise.all([
         api.get("customers", customerId),
@@ -82,6 +92,8 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
           : Promise.resolve([] as Row[]),
         showCollectorAdmin ? api.list("employees").catch(() => [] as Row[]) : Promise.resolve([] as Row[]),
       ]);
+      if (seq !== loadSeqRef.current) return;
+      loadedIdRef.current = customerId;
       setCustomer(cust);
       setAllBalances(out.rows);
       setBalance(out.rows.find((r) => r.customer_id === customerId) ?? null);
@@ -90,10 +102,17 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
         ? emps.find((e) => e.id === cust.assigned_employee_id && !e.voided)
         : null;
       setCollectorName(matched ? String(matched.name ?? "") : "");
+      setError(null);
     } catch (err) {
-      setError(messageFor(err));
+      if (seq !== loadSeqRef.current) return;
+      const msg = messageFor(err);
+      if (isInitial) setError(msg);
+      else toast.error(msg);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [customerId, canView, canViewLedger, canLedgerDelete, showVoided, showCollectorAdmin]);
 
@@ -166,7 +185,7 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
   }, [ledgerRows]);
 
   if (!canView) return <Forbidden section="Customer Profile" />;
-  if (loading) return <Loading label="Loading customer profile…" />;
+  if (loading || (loadedIdRef.current !== customerId && !error)) return <Loading label="Loading customer profile…" />;
   if (error || !customer) {
     return (
       <div className="space-y-4">
@@ -250,8 +269,8 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
           <div className="flex flex-wrap items-center gap-2">
             {!customer.voided ? (
               <>
-                <Button variant="outline" size="icon-sm" onClick={() => void load()} aria-label="Refresh">
-                  <RefreshCw />
+                <Button variant="outline" size="icon-sm" onClick={() => void load()} aria-label="Refresh" disabled={refreshing}>
+                  <RefreshCw className={cn(refreshing && "animate-spin")} />
                 </Button>
                 {canEdit ? (
                   <Button variant="outline" size="sm" onClick={() => setRechargeOpen(true)}>

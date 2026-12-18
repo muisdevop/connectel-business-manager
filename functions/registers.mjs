@@ -911,7 +911,9 @@ async function list(ctx, resource) {
   if (to !== null && !isDate(to)) throw new AppError('invalid_input', 400);
   if (df && (from || to)) out = out.filter((r) => inRange(r[df], from || '0000-01-01', to || '9999-12-31'));
   if (df) out.sort((a, b) => String(b[df] ?? '').localeCompare(String(a[df] ?? '')) || String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')));
-  else out.sort((a, b) => String(a.code ?? a.name ?? '').localeCompare(String(b.code ?? b.name ?? '')));
+  else out.sort((a, b) =>
+    String(a.code ?? a.name ?? '').localeCompare(String(b.code ?? b.name ?? ''), undefined, { numeric: true, sensitivity: 'base' })
+    || String(a.id ?? '').localeCompare(String(b.id ?? '')));
   return json(out.map((r) => applyVisibility(user, resource, r, userMap, { accountMap })));
 }
 

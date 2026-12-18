@@ -14,6 +14,7 @@ import {
 import { formatDate, money, num, todayISO } from "@/lib/format";
 import { roleLabel } from "@/lib/roles";
 import { Link, useRouteSearch } from "@/lib/router";
+import { CUSTOMERS_PAGE_SIZE_KEY, usePageSize, usePagination } from "@/lib/pagination";
 import { useSort } from "@/lib/sort";
 import type { OutstandingRow, Row } from "@/lib/types";
 import { CnicAttachmentBadges, CnicFields } from "@/components/CnicFields";
@@ -25,6 +26,7 @@ import { CustomizeCustomerOptionsDialog } from "@/components/PortCustomizeDialog
 import { deriveRechargeTiming, RechargeBadge, RechargeDialog } from "@/components/RechargeDialogs";
 import { SortableHead } from "@/components/SortableHead";
 import { StatusBadge } from "@/components/StatusBadge";
+import { TablePagination } from "@/components/TablePagination";
 import { EmptyState, ErrorState, Forbidden, Loading } from "@/components/states";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -65,7 +67,13 @@ export function Customers() {
   const [balances, setBalances] = useState<OutstandingRow[]>([]);
   const [employees, setEmployees] = useState<Row[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const loadedRef = useRef(false);
+  const loadSeqRef = useRef(0);
+  const collectiveCardRef = useRef<HTMLDivElement>(null);
+  const portsCardRef = useRef<HTMLDivElement>(null);
+  const [pageSize, setPageSize] = usePageSize(CUSTOMERS_PAGE_SIZE_KEY, 25);
 
   const [tab, setTab] = useState("all");
   const [search, setSearch] = useState("");
@@ -113,22 +121,43 @@ export function Customers() {
 
   const load = useCallback(async () => {
     if (!canView) return;
-    setLoading(true);
-    setError(null);
+    const seq = ++loadSeqRef.current;
+    const isInitial = !loadedRef.current;
+    if (isInitial) {
+      setLoading(true);
+      setError(null);
+    } else {
+      setRefreshing(true);
+    }
     try {
       const [custs, out, emps] = await Promise.all([
         api.list("customers", { include_voided: includeVoided ? true : undefined }),
         api.outstanding().catch(() => ({ rows: [] as OutstandingRow[], total: 0 })),
         showCollectorAdmin ? api.list("employees").catch(() => [] as Row[]) : Promise.resolve([] as Row[]),
       ]);
+      if (seq !== loadSeqRef.current) return;
+      loadedRef.current = true;
       setRows(custs);
       setBalances(out.rows);
       setEmployees(emps.filter((e) => !e.voided));
-      setSelectedIds(new Set());
+      setError(null);
+      const activeIds = new Set(custs.filter((c) => !c.voided).map((c) => c.id));
+      setSelectedIds((prev) => {
+        if (prev.size === 0) return prev;
+        const next = new Set<string>();
+        for (const id of prev) if (activeIds.has(id)) next.add(id);
+        return next.size === prev.size ? prev : next;
+      });
     } catch (err) {
-      setError(messageFor(err));
+      if (seq !== loadSeqRef.current) return;
+      const msg = messageFor(err);
+      if (isInitial) setError(msg);
+      else toast.error(msg);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [canView, includeVoided, showCollectorAdmin]);
 
@@ -313,6 +342,26 @@ export function Customers() {
     olt_port: (r) => r.olt_port,
   });
 
+  const collectiveResetKey = [
+    search, segment, activeFilter, distributorFilter, rechargeFilter,
+    collectorFilter, userFilter, roleFilter, includeVoided,
+    collectiveSort.sort?.key ?? "", collectiveSort.sort?.dir ?? "",
+  ].join("|");
+  const collectivePagination = usePagination(collectiveSort.rows, {
+    pageSize,
+    resetKey: collectiveResetKey,
+  });
+
+  const portsResetKey = [
+    search, servicePortFilter, oltTypeFilter, oltPortFilter,
+    userFilter, roleFilter,
+    portsSort.sort?.key ?? "", portsSort.sort?.dir ?? "",
+  ].join("|");
+  const portsPagination = usePagination(portsSort.rows, {
+    pageSize,
+    resetKey: portsResetKey,
+  });
+
   if (!canView) return <Forbidden section="Customers" />;
 
   function openCreate() {
@@ -359,6 +408,7 @@ export function Customers() {
           ? `Assigned ${selectedIds.size} customer(s) to ${employeeMap.get(targetEmp) || "collector"}.`
           : `Unassigned ${selectedIds.size} customer(s).`,
       );
+      setSelectedIds(new Set());
       await load();
     } catch (err) {
       toast.error(messageFor(err));
@@ -376,16 +426,17 @@ export function Customers() {
     });
   }
 
-  const selectableRows = collectiveSort.rows.filter((r) => !r.voided);
-  const allVisibleSelected = selectableRows.length > 0 && selectableRows.every((r) => selectedIds.has(r.id));
+  const selectablePageRows = collectivePagination.pageRows.filter((r) => !r.voided);
+  const allPageSelected = selectablePageRows.length > 0 && selectablePageRows.every((r) => selectedIds.has(r.id));
+  const somePageSelected = !allPageSelected && selectablePageRows.some((r) => selectedIds.has(r.id));
 
-  function toggleSelectAllVisible() {
+  function toggleSelectAllPage() {
     setSelectedIds((prev) => {
       const next = new Set(prev);
-      if (allVisibleSelected) {
-        for (const r of selectableRows) next.delete(r.id);
+      if (allPageSelected) {
+        for (const r of selectablePageRows) next.delete(r.id);
       } else {
-        for (const r of selectableRows) next.add(r.id);
+        for (const r of selectablePageRows) next.add(r.id);
       }
       return next;
     });
@@ -409,8 +460,8 @@ export function Customers() {
         }
         actions={
           <>
-            <Button variant="outline" size="icon" onClick={() => void load()} aria-label="Refresh" title="Refresh">
-              <RefreshCw />
+            <Button variant="outline" size="icon" onClick={() => void load()} aria-label="Refresh" title="Refresh" disabled={refreshing}>
+              <RefreshCw className={cn(refreshing && "animate-spin")} />
             </Button>
             {canEdit && !limitedVisibility ? (
               <Button variant="outline" onClick={() => setCustomizeOpen(true)}>
@@ -616,7 +667,7 @@ export function Customers() {
             </div>
           ) : null}
 
-          <Card className="gap-0 overflow-hidden py-0 shadow-xs">
+          <Card ref={collectiveCardRef} className="gap-0 overflow-hidden py-0 shadow-xs">
             {loading ? (
               <Loading />
             ) : error ? (
@@ -635,9 +686,9 @@ export function Customers() {
                       {canEdit && showCollectorAdmin ? (
                         <TableHead className="w-9 pr-0">
                           <Checkbox
-                            checked={allVisibleSelected}
-                            onCheckedChange={toggleSelectAllVisible}
-                            aria-label="Select all visible customers"
+                            checked={allPageSelected ? true : somePageSelected ? "indeterminate" : false}
+                            onCheckedChange={toggleSelectAllPage}
+                            aria-label="Select all customers on this page"
                           />
                         </TableHead>
                       ) : null}
@@ -666,7 +717,7 @@ export function Customers() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {collectiveSort.rows.map((r) => {
+                    {collectivePagination.pageRows.map((r) => {
                       const bal = balanceMap.get(r.id);
                       const listPrice = num(r.package_list_price);
                       const agreed = num(r.agreed_bill_amount);
@@ -842,6 +893,21 @@ export function Customers() {
                 </Table>
               </div>
             )}
+            {!loading && !error ? (
+              <TablePagination
+                page={collectivePagination.page}
+                totalPages={collectivePagination.totalPages}
+                pageSize={pageSize}
+                total={collectivePagination.total}
+                start={collectivePagination.start}
+                end={collectivePagination.end}
+                itemLabel="customers"
+                ariaLabel="Customer list pages"
+                onPageChange={collectivePagination.setPage}
+                onPageSizeChange={setPageSize}
+                scrollTargetRef={collectiveCardRef}
+              />
+            ) : null}
           </Card>
         </TabsContent>
 
@@ -979,7 +1045,7 @@ export function Customers() {
             ) : null}
           </div>
 
-          <Card className="gap-0 overflow-hidden py-0 shadow-xs">
+          <Card ref={portsCardRef} className="gap-0 overflow-hidden py-0 shadow-xs">
             {loading ? (
               <Loading />
             ) : portsSort.rows.length === 0 ? (
@@ -1002,7 +1068,7 @@ export function Customers() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {portsSort.rows.map((r) => (
+                    {portsPagination.pageRows.map((r) => (
                       <TableRow key={r.id} className={cn(r.is_active === false && "opacity-65")}>
                         <TableCell className="font-medium">
                           <Link to={`/customers/${r.id}`} className="text-primary underline-offset-4 hover:underline">
@@ -1042,6 +1108,21 @@ export function Customers() {
                 </Table>
               </div>
             )}
+            {!loading && !error ? (
+              <TablePagination
+                page={portsPagination.page}
+                totalPages={portsPagination.totalPages}
+                pageSize={pageSize}
+                total={portsPagination.total}
+                start={portsPagination.start}
+                end={portsPagination.end}
+                itemLabel="customers"
+                ariaLabel="Port assignment pages"
+                onPageChange={portsPagination.setPage}
+                onPageSizeChange={setPageSize}
+                scrollTargetRef={portsCardRef}
+              />
+            ) : null}
           </Card>
         </TabsContent>
         ) : null}

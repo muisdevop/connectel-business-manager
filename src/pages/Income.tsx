@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Banknote, Coins, Eye, MoreHorizontal, Pencil, Plus, Receipt, RefreshCw,
   Search, Trash2, TrendingUp, Users, Wallet, XCircle,
@@ -61,7 +61,10 @@ export function Income() {
   const [rows, setRows] = useState<Row[]>([]);
   const [outstanding, setOutstanding] = useState<OutstandingReport | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const loadedRef = useRef(false);
+  const loadSeqRef = useRef(0);
 
   const [tab, setTab] = useState("receivings");
   const [mine, setMine] = useState(false);
@@ -84,19 +87,34 @@ export function Income() {
 
   const load = useCallback(async () => {
     if (!canView) return;
-    setLoading(true);
-    setError(null);
+    const seq = ++loadSeqRef.current;
+    const isInitial = !loadedRef.current;
+    if (isInitial) {
+      setLoading(true);
+      setError(null);
+    } else {
+      setRefreshing(true);
+    }
     try {
       const [inc, out] = await Promise.all([
         api.list("income", { from: from || undefined, to: to || undefined, include_voided: includeVoided ? true : undefined }),
         canCustomersView ? api.outstanding().catch(() => null) : Promise.resolve(null),
       ]);
+      if (seq !== loadSeqRef.current) return;
+      loadedRef.current = true;
       setRows(inc);
       setOutstanding(out);
+      setError(null);
     } catch (err) {
-      setError(messageFor(err));
+      if (seq !== loadSeqRef.current) return;
+      const msg = messageFor(err);
+      if (isInitial) setError(msg);
+      else toast.error(msg);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [canView, canCustomersView, from, to, includeVoided]);
 
@@ -226,8 +244,8 @@ export function Income() {
         description={canCreate ? "Record subscriber bills, installation fees, recharges and distributor receipts. Selecting a saved customer in Add Income also posts a payment to their Customer Ledger." : "Receipts and outstanding balances within your access."}
         actions={
           <>
-            <Button variant="outline" size="icon" onClick={() => void load()} aria-label="Refresh" title="Refresh">
-              <RefreshCw />
+            <Button variant="outline" size="icon" onClick={() => void load()} aria-label="Refresh" title="Refresh" disabled={refreshing}>
+              <RefreshCw className={cn(refreshing && "animate-spin")} />
             </Button>
             {user?.role === "admin" && can("customers", "edit") && <IncomeSettings />}
             {canCreate ? (

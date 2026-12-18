@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRightLeft, BookOpen, CheckCircle2, Coins, Eye, MoreHorizontal, Pencil, Plus,
   Receipt, RefreshCw, Search, Trash2, UserPlus, Wallet, XCircle,
@@ -9,6 +9,7 @@ import { api, messageFor, newIdempotencyKey, notifyRegisterChanged } from "@/lib
 import { formatDate, money, num, todayISO } from "@/lib/format";
 import { canEditRecord, roleLabel } from "@/lib/roles";
 import { Link } from "@/lib/router";
+import { CUSTOMERS_PAGE_SIZE_KEY, usePageSize, usePagination } from "@/lib/pagination";
 import { useSort } from "@/lib/sort";
 import type { OutstandingReport, OutstandingRow, PendingDueGroup, Row, User } from "@/lib/types";
 import { CashierReviews } from "@/components/CashierReviews";
@@ -20,6 +21,7 @@ import { LedgerEntryDialog, QuickPaymentDialog, paymentMethodLabel, type ChargeP
 import { RechargeBadge } from "@/components/RechargeDialogs";
 import { SortableHead } from "@/components/SortableHead";
 import { StatusBadge } from "@/components/StatusBadge";
+import { TablePagination } from "@/components/TablePagination";
 import { EmptyState, ErrorState, Forbidden, Loading } from "@/components/states";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -56,7 +58,11 @@ export function CustomerLedger() {
   const [customers, setCustomers] = useState<Row[]>([]);
   const [outstanding, setOutstanding] = useState<OutstandingReport | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const loadedRef = useRef(false);
+  const loadSeqRef = useRef(0);
+  const [pageSize, setPageSize] = usePageSize(CUSTOMERS_PAGE_SIZE_KEY, 25);
 
   const [tab, setTab] = useState("old");
   const [search, setSearch] = useState("");
@@ -81,21 +87,36 @@ export function CustomerLedger() {
 
   const load = useCallback(async () => {
     if (!canView) return;
-    setLoading(true);
-    setError(null);
+    const seq = ++loadSeqRef.current;
+    const isInitial = !loadedRef.current;
+    if (isInitial) {
+      setLoading(true);
+      setError(null);
+    } else {
+      setRefreshing(true);
+    }
     try {
       const [led, custs, out] = await Promise.all([
         api.list("ledger", { from: from || undefined, to: to || undefined, include_voided: includeVoided ? true : undefined }),
         api.list("customers", canDelete ? { include_voided: true } : {}),
         api.outstanding(),
       ]);
+      if (seq !== loadSeqRef.current) return;
+      loadedRef.current = true;
       setLedgerRows(led);
       setCustomers(custs);
       setOutstanding(out);
+      setError(null);
     } catch (err) {
-      setError(messageFor(err));
+      if (seq !== loadSeqRef.current) return;
+      const msg = messageFor(err);
+      if (isInitial) setError(msg);
+      else toast.error(msg);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [canView, canDelete, from, to, includeVoided]);
 
@@ -264,8 +285,8 @@ export function CustomerLedger() {
         description="Old continuous monthly billing, new customer wire/router installations, shifted details, cash/account receipts & pendings."
         actions={
           <>
-            <Button variant="outline" size="icon" onClick={() => void load()} aria-label="Refresh" title="Refresh">
-              <RefreshCw />
+            <Button variant="outline" size="icon" onClick={() => void load()} aria-label="Refresh" title="Refresh" disabled={refreshing}>
+              <RefreshCw className={cn(refreshing && "animate-spin")} />
             </Button>
             {canCreate ? (
               <>
@@ -347,6 +368,9 @@ export function CustomerLedger() {
             error={error}
             onRetry={() => void load()}
             mode="old"
+            pageSize={pageSize}
+            onPageSizeChange={setPageSize}
+            resetKey={search}
             canCreate={canCreate}
             limited={limited}
             quickBillingId={quickBillingId}
@@ -375,6 +399,9 @@ export function CustomerLedger() {
             error={error}
             onRetry={() => void load()}
             mode="new"
+            pageSize={pageSize}
+            onPageSizeChange={setPageSize}
+            resetKey={search}
             canCreate={canCreate}
             limited={limited}
             quickBillingId={quickBillingId}
@@ -417,6 +444,9 @@ export function CustomerLedger() {
             error={error}
             onRetry={() => void load()}
             mode="shifted"
+            pageSize={pageSize}
+            onPageSizeChange={setPageSize}
+            resetKey={search}
             canCreate={canCreate}
             limited={limited}
             quickBillingId={quickBillingId}
@@ -702,6 +732,9 @@ function CustomerSectionTable({
   error,
   onRetry,
   mode,
+  pageSize,
+  onPageSizeChange,
+  resetKey,
   canCreate,
   limited,
   quickBillingId,
@@ -715,6 +748,9 @@ function CustomerSectionTable({
   error: string | null;
   onRetry: () => void;
   mode: "old" | "new" | "shifted";
+  pageSize: number;
+  onPageSizeChange: (size: number) => void;
+  resetKey: string;
   canCreate: boolean;
   limited: boolean;
   quickBillingId: string | null;
@@ -722,6 +758,7 @@ function CustomerSectionTable({
   onAddCharge: (b: OutstandingRow) => void;
   onReceive: (b: OutstandingRow) => void;
 }) {
+  const cardRef = useRef<HTMLDivElement>(null);
   const { sort, onSort, rows: sorted } = useSort(rows, {
     name: (b) => b.name,
     package_speed: (b) => b.package_speed,
@@ -735,8 +772,14 @@ function CustomerSectionTable({
     outstanding: (b) => b.outstanding,
   });
 
+  const pagination = usePagination(sorted, {
+    pageSize,
+    resetKey: `${mode}|${resetKey}|${sort?.key ?? ""}|${sort?.dir ?? ""}`,
+  });
+  const sectionLabel = mode === "old" ? "Old customer" : mode === "new" ? "New customer" : "Shifted customer";
+
   return (
-    <Card className="gap-0 overflow-hidden py-0 shadow-xs">
+    <Card ref={cardRef} className="gap-0 overflow-hidden py-0 shadow-xs">
       {loading ? (
         <Loading />
       ) : error ? (
@@ -765,7 +808,7 @@ function CustomerSectionTable({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {sorted.map((b) => {
+              {pagination.pageRows.map((b) => {
                 const cnic = !limited ? ((b as OutstandingRow & { cnic?: string }).cnic ?? String(customerMap.get(b.customer_id)?.cnic ?? "")) : "";
                 return (
                 <TableRow key={b.customer_id} className={cn(b.is_active === false && "opacity-65")}>
@@ -871,6 +914,21 @@ function CustomerSectionTable({
           </Table>
         </div>
       )}
+      {!loading && !error ? (
+        <TablePagination
+          page={pagination.page}
+          totalPages={pagination.totalPages}
+          pageSize={pageSize}
+          total={pagination.total}
+          start={pagination.start}
+          end={pagination.end}
+          itemLabel="customers"
+          ariaLabel={`${sectionLabel} pages`}
+          onPageChange={pagination.setPage}
+          onPageSizeChange={onPageSizeChange}
+          scrollTargetRef={cardRef}
+        />
+      ) : null}
     </Card>
   );
 }

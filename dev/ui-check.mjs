@@ -1027,6 +1027,120 @@ async function accountRegisterFlow({ admin, cashier, peer }) {
   pass('2-tier custody (Cashier -> Admin), contra transfer, conservation of funds, Trial Balance, Admin reopen and zero P&L impact verified');
 }
 
+async function paginationAndScrollChecks(admin) {
+  // Seed 18 extra active customers via the authenticated admin API so we have 28 total (2 pages @ 25, 3 pages @ 10)
+  const created = await admin.evaluate(async () => {
+    let ok = 0;
+    for (let i = 1; i <= 18; i++) {
+      const code = `PG-${String(i).padStart(2, '0')}`;
+      const res = await fetch('/functions/v1/app/api/customers', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'idempotency-key': crypto.randomUUID() },
+        body: JSON.stringify({
+          code,
+          name: `Page Client ${String(i).padStart(2, '0')}`,
+          phone: `0311${String(1000000 + i)}`,
+          customer_kind: 'Existing',
+          package_speed: '20 Mbps',
+          agreed_bill_amount: 1500,
+          is_active: true,
+        }),
+      });
+      if (!res.ok) throw new Error(`Seed customer ${code} failed: ${res.status} ${await res.text()}`);
+      ok++;
+    }
+    return ok;
+  });
+  assert.equal(created, 18);
+
+  // Customers page: default 25 per page, switch to 10, navigate to page 2, verify persistence across reload & Ports tab
+  await nav(admin, 'customers');
+  await visible(text(admin, /Showing 1–25 of 28 customers/));
+  assert.equal(await main(admin).locator('tbody tr').count(), 25);
+
+  await choose(admin, admin.getByLabel('Per page'), '10');
+  await visible(text(admin, /Showing 1–10 of 28 customers/));
+  assert.equal(await main(admin).locator('tbody tr').count(), 10);
+
+  await admin.getByRole('button', { name: 'Next page' }).click();
+  await visible(text(admin, /Showing 11–20 of 28 customers/));
+  assert.equal(await admin.getByRole('button', { name: 'Page 2' }).getAttribute('aria-current'), 'page');
+  await screenshot(admin, 'admin-customers-paginated');
+
+  await admin.reload();
+  await visible(text(admin, /Showing 1–10 of 28 customers/));
+  assert.equal(await main(admin).locator('tbody tr').count(), 10);
+
+  await tab(admin, /Ports & OLT/);
+  await visible(text(admin, /Showing 1–10 of 28 customers/));
+  assert.equal(await main(admin).locator('tbody tr').count(), 10);
+  await tab(admin, /All Customers/);
+  await admin.getByRole('button', { name: 'Page 2' }).click();
+  await visible(text(admin, /Showing 11–20 of 28 customers/));
+
+  // Verify scrolling down and billing via Record recharge keeps both Page 2 and scroll position
+  await admin.setViewportSize({ width: 1440, height: 560 });
+  const targetName = await main(admin).locator('tbody tr').last().locator('td').nth(2).locator('a').first().innerText();
+  const yBeforeCust = await admin.evaluate(() => {
+    window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' });
+    return window.scrollY;
+  });
+  assert.ok(yBeforeCust > 200, `Expected scrollable Customers page, got scrollY=${yBeforeCust}`);
+
+  await menu(admin, btn(main(admin).locator('tbody tr').last(), 'Customer actions'), 'Record recharge');
+  await admin.fill('#rec-date', day);
+  await admin.fill('#rec-bill', '1750');
+  await btn(dialog(admin), 'Save & Bill as Pending').click();
+  await missing(dialog(admin));
+  await visible(admin.getByText(/Recharge billed/));
+  await admin.waitForFunction(() => {
+    const refreshBtn = document.querySelector('button[aria-label="Refresh"]');
+    return refreshBtn && !refreshBtn.hasAttribute('disabled');
+  });
+  await visible(row(admin, targetName.trim()).getByText('Rs 1,750'));
+  await admin.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 150)))));
+  const yAfterCust = await admin.evaluate(() => window.scrollY);
+  await visible(text(admin, /Showing 11–20 of 28 customers/));
+  assert.ok(Math.abs(yAfterCust - yBeforeCust) < 100 && yAfterCust > 150, `Customers scroll jumped on recharge: before=${yBeforeCust}, after=${yAfterCust}`);
+  await screenshot(admin, 'admin-customers-billed-scroll-kept');
+
+  // Customer Ledger: inherits 10 per page, verify + Bill on Page 2 keeps both Page 2 and scroll position (gate is paused)
+  await nav(admin, 'ledger');
+  await visible(text(admin, /Showing 1–10 of \d+ customers/));
+  await admin.getByRole('button', { name: 'Page 2' }).click();
+  const page2Range = await main(admin).getByText(/Showing 11–20 of \d+ customers/).innerText();
+  const yBeforeLed = await admin.evaluate(() => {
+    window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' });
+    return window.scrollY;
+  });
+  assert.ok(yBeforeLed > 200, `Expected scrollable Ledger page, got scrollY=${yBeforeLed}`);
+
+  const ledgerLastRow = main(admin).locator('tbody tr').last();
+  const ledgerTargetName = (await ledgerLastRow.locator('td').first().locator('a').first().innerText()).trim();
+  await btn(ledgerLastRow, '+ Bill').click();
+  await visible(admin.getByText(new RegExp(`Billed ${ledgerTargetName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`)));
+  await admin.waitForFunction(() => {
+    const refreshBtn = document.querySelector('button[aria-label="Refresh"]');
+    return refreshBtn && !refreshBtn.hasAttribute('disabled');
+  });
+  await visible(row(admin, ledgerTargetName));
+  await admin.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 150)))));
+  const yAfterLed = await admin.evaluate(() => window.scrollY);
+  await visible(text(admin, page2Range));
+  assert.ok(Math.abs(yAfterLed - yBeforeLed) < 100 && yAfterLed > 150, `Ledger scroll jumped on + Bill: before=${yBeforeLed}, after=${yAfterLed}`);
+  await screenshot(admin, 'admin-ledger-paginated');
+
+  // Searching resets back to page 1
+  await admin.getByLabel('Search ledger').fill('Page Client 18');
+  await visible(text(admin, /Showing 1–1 of 1 customers/));
+  await admin.getByLabel('Search ledger').fill('');
+
+  // Restore viewport and clear stored page size preference
+  await admin.evaluate(() => window.localStorage.removeItem('connectel:customers_page_size'));
+  await admin.setViewportSize({ width: 1440, height: 960 });
+  pass('Client list pagination persists per-page choice and billing/recharging preserves page and scroll position');
+}
+
 async function settingsAndPermanentDeleteChecks({ admin, cashier }) {
   // Cashier cannot access Settings
   assert.equal(await cashier.locator('aside nav a[href="#/settings"]').count(), 0);
@@ -1097,6 +1211,9 @@ async function settingsAndPermanentDeleteChecks({ admin, cashier }) {
   await visible(text(admin, 'Paused temp expense'));
   await visible(text(admin, 'Owner rental'));
   await btn(admin, 'Reset').click();
+
+  // Verify client list pagination and scroll/page preservation while shift gate is paused
+  await paginationAndScrollChecks(admin);
 
   // Turn both toggles back OFF and verify header pill returns
   await nav(admin, 'settings');
