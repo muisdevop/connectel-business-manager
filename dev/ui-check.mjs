@@ -208,11 +208,24 @@ async function run() {
   await visible(row(admin, 'Field One'));
   await nav(admin, 'customers');
   await btn(admin, 'Add customer').click();
-  // Verify Pakistani CNIC validation, progressive XXXXX-XXXXXXX-X auto-formatting, and Front/Back image upload
+  // Verify collapsible Pakistani CNIC section, validation, auto-expand on invalid submit, auto-formatting, and Front/Back upload
+  const cnicSummary = dialog(admin).locator('summary').filter({ hasText: 'Pakistani CNIC & Identity Images' });
+  await visible(cnicSummary);
+  await missing(dialog(admin).getByLabel('CNIC Number'));
+  await screenshot(admin, 'admin-add-customer-cnic-collapsed');
+  await cnicSummary.click();
   const cnicInput = dialog(admin).getByLabel('CNIC Number');
+  await visible(cnicInput);
   await cnicInput.fill('35202123');
   await cnicInput.blur();
   await visible(dialog(admin).getByText(/Enter a 13-digit Pakistani CNIC/));
+  // Collapse while invalid, then submit with required fields filled -> auto-expands and keeps dialog open
+  await dialog(admin).locator('#c-code').fill('QA02');
+  await dialog(admin).locator('#c-name').fill('Test Fibre');
+  await cnicSummary.click();
+  await missing(cnicInput);
+  await dialog(admin).locator('button[type=submit]').click();
+  await visible(cnicInput);
   await cnicInput.fill('3520212345671');
   assert.equal(await cnicInput.inputValue(), '35202-1234567-1');
   await dialog(admin).locator('input[aria-label="Upload CNIC Front"]').setInputFiles({
@@ -228,10 +241,16 @@ async function run() {
   await visible(row(admin, 'Test Fibre').locator(':text("35202-1234567-1"):visible'));
   await visible(row(admin, 'Test Fibre').locator(':text("Front & Back"):visible'));
   const blockedProfile = await row(admin, 'Alpha Traders').locator('a').first().getAttribute('href');
-  // Verify Admin Customer Profile CNIC card and Front/Back zoom preview modal
+  // Verify Admin Customer Profile collapsible CNIC card, Front/Back zoom preview modal, and Edit CNIC auto-open
   await row(admin, 'Test Fibre').locator('a').first().click();
   await visible(text(admin, 'CNIC & Identity Documents'));
   await visible(text(admin, '35202-1234567-1'));
+  const cnicCardToggle = main(admin).getByRole('button', { name: /CNIC & Identity Documents/ });
+  assert.equal(await cnicCardToggle.getAttribute('aria-expanded'), 'false');
+  await missing(admin.locator('img[alt="CNIC Front — Test Fibre"]'));
+  await screenshot(admin, 'admin-cnic-profile-collapsed');
+  await cnicCardToggle.click();
+  assert.equal(await cnicCardToggle.getAttribute('aria-expanded'), 'true');
   await visible(admin.locator('img[alt="CNIC Front — Test Fibre"]'));
   await visible(admin.locator('img[alt="CNIC Back — Test Fibre"]'));
   await btn(admin, 'Enlarge CNIC Front for Test Fibre').click();
@@ -240,7 +259,15 @@ async function run() {
   await screenshot(admin, 'admin-cnic-preview');
   await admin.keyboard.press('Escape');
   await missing(dialog(admin));
-  pass('Pakistani CNIC validation, auto-formatting, Front/Back image upload and profile preview work end-to-end');
+  await btn(admin, 'Edit CNIC').click();
+  await visible(dialog(admin).getByLabel('CNIC Number'));
+  await btn(dialog(admin), 'Cancel').click();
+  await missing(dialog(admin));
+  await btn(admin, 'Edit').click();
+  await missing(dialog(admin).getByLabel('CNIC Number'));
+  await btn(dialog(admin), 'Cancel').click();
+  await missing(dialog(admin));
+  pass('Collapsible Pakistani CNIC sections, validation, auto-expand, Front/Back image upload and profile preview work end-to-end');
   await nav(admin, 'employees');
   await btn(row(admin, 'Field One'), '0 customers').click();
   await dialog(admin).getByText('Test Fibre').click();
@@ -668,6 +695,25 @@ async function customerChecks(pages) {
   await visible(row(admin, 'FIELD-01'));
   assert.equal(await row(admin, 'Owner recharge').count(), 0);
   pass('Port settings persist. Each profile shows the permitted ledger and voiding a recharge removes its mirrored receipt');
+
+  // Add Income with a customer selected posts a Payment to Customer Ledger and updates pending balance
+  await btn(admin, 'Add Income').click();
+  await choose(admin, admin.locator('#field-customer_id'), /Test Fibre/);
+  await submit(admin, { 'field-date': day, 'field-service_amount': '190', 'field-receipt_ref': 'INC-SYNC-01' });
+  await visible(row(admin, 'INC-SYNC-01').getByText('Rs 190'));
+  assert.equal(await btn(row(admin, 'INC-SYNC-01'), 'Income row actions').count(), 0);
+  await row(admin, 'INC-SYNC-01').getByRole('link', { name: 'Ledger', exact: true }).click();
+  await visible(text(admin, 'Back to Customers'));
+  const pendingKpi = main(admin).locator('[data-slot="card"]').filter({ hasText: 'Pending Balance (Baqi)' }).first();
+  await visible(pendingKpi.getByText('Rs 500', { exact: true }));
+  await visible(row(admin, 'Rs 190'));
+  await btn(row(admin, 'Rs 190'), 'Void ledger entry').click();
+  await btn(dialog(admin), 'Void Entry').click();
+  await missing(row(admin, 'Rs 190'));
+  await visible(pendingKpi.getByText('Rs 690', { exact: true }));
+  await nav(admin, 'income');
+  assert.equal(await row(admin, 'INC-SYNC-01').count(), 0);
+  pass('Add Income with a customer selected posts to Customer Ledger, updates pending balance, and voids cleanly from ledger');
 
   await nav(admin, 'employees');
   await btn(row(admin, 'Field One'), '1 customer').click();

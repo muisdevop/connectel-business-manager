@@ -57,6 +57,7 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
   const [error, setError] = useState<string | null>(null);
 
   const [editOpen, setEditOpen] = useState(false);
+  const [editOpenCnic, setEditOpenCnic] = useState(false);
   const [rechargeOpen, setRechargeOpen] = useState(false);
   const [payOpen, setPayOpen] = useState(false);
   const [chargeOpen, setChargeOpen] = useState(false);
@@ -263,7 +264,7 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
               </Button>
             ) : null}
             {canEdit ? (
-              <Button variant="outline" size="sm" onClick={() => setEditOpen(true)}>
+              <Button variant="outline" size="sm" onClick={() => { setEditOpenCnic(false); setEditOpen(true); }}>
                 <Pencil /> Edit
               </Button>
             ) : null}
@@ -421,12 +422,13 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
       {/* CNIC & Identity Documents Card */}
       {!limited ? (
         <CnicCardSection
+          key={customer.id}
           cnic={String(customer.cnic ?? "")}
           frontImage={String(customer.cnic_front_image ?? "")}
           backImage={String(customer.cnic_back_image ?? "")}
           customerName={String(customer.name ?? "Customer")}
           canEdit={canEdit && !customer.voided}
-          onEdit={() => setEditOpen(true)}
+          onEdit={() => { setEditOpenCnic(true); setEditOpen(true); }}
           onQuickSaveImages={canEdit && !customer.voided ? handleQuickSaveCnicImages : undefined}
         />
       ) : null}
@@ -603,9 +605,10 @@ export function CustomerProfile({ customerId }: { customerId: string }) {
         <>
           <CustomerDialog
             open={editOpen}
-            onOpenChange={setEditOpen}
+            onOpenChange={(next) => { setEditOpen(next); if (!next) setEditOpenCnic(false); }}
             mode="edit"
             row={customer}
+            initialCnicOpen={editOpenCnic}
             onSaved={() => void load()}
           />
           <RechargeDialog

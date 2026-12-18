@@ -2139,3 +2139,180 @@ test('recharge: atomic 4-mode billing (bill_pending, bill_and_paid, payment_only
   const tb = (await call(handle, ctx('/api/trial-balance?as_of=2032-05-31', { cookie: admin }))).body;
   assert.equal(tb.totals.is_balanced, true);
 });
+
+test('income: selecting a customer syncs a Payment to customer_ledger, approval, idempotency, RBAC and void', async () => {
+  const { handle, db, control } = await fixture();
+  const admin = await authed(handle, 'admin');
+  const accountant = await authed(handle, 'accountant');
+  const cashier = await authed(handle, 'cashier');
+  const cashierUser = db.dump('users').find((u) => u.username === 'cashier');
+  const d = '2032-06-10';
+  // Editing notes on a legacy/seeded unlinked income row that already had customer_id does NOT duplicate a ledger payment
+  const legacyAlpha = db.dump('income').find((r) => r.customer_name === 'Alpha Traders' && !r.ledger_entry_id && !r.voided);
+  assert.ok(legacyAlpha, 'seeded unlinked Alpha Traders income exists');
+  const alphaId = legacyAlpha.customer_id;
+  const alphaLedBefore = db.dump('customer_ledger').filter((r) => r.customer_id === alphaId && !r.voided).length;
+  await openDay(handle, admin, legacyAlpha.date);
+  const legacyEdit = await call(handle, ctx(`/api/income/${legacyAlpha.id}`, {
+    method: 'PATCH', cookie: admin, body: { version: legacyAlpha.version, notes: 'Note typo fix' },
+  }));
+  assert.equal(legacyEdit.status, 200);
+  assert.equal(legacyEdit.body.ledger_entry_id, null);
+  assert.equal(db.dump('customer_ledger').filter((r) => r.customer_id === alphaId && !r.voided).length, alphaLedBefore);
+
+  await openDay(handle, admin, d);
+  await openDay(handle, cashier, d);
+
+  const cust = (await call(handle, ctx('/api/customers', {
+    method: 'POST', cookie: admin,
+    body: { code: 'INC-C1', name: 'Income Sync Client', agreed_bill_amount: 3000, agreed_billing_date: '2032-06-15' },
+  }))).body;
+  const outOf = async (cookie) => (await call(handle, ctx('/api/outstanding', { cookie }))).body.rows.find((r) => r.customer_id === cust.id);
+
+  // Create Rs 3,000 invoice first
+  const inv = await call(handle, ctx('/api/ledger', {
+    method: 'POST', cookie: admin, headers: { 'idempotency-key': uuid() },
+    body: { date: d, customer_id: cust.id, entry_type: 'Invoice', charge_kind: 'Monthly Billing', bill_amount: 3000, payment_amount: 0, payment_method: 'Cash' },
+  }));
+  assert.equal(inv.status, 201);
+  assert.equal((await outOf(admin)).outstanding, 3000);
+
+  // Unknown customer_id rejected 400 with field: customer_id
+  const badCust = await call(handle, ctx('/api/income', {
+    method: 'POST', cookie: admin, headers: { 'idempotency-key': uuid() },
+    body: { date: d, income_type: 'Monthly Bill', customer_id: uuid(), service_amount: 500, payment_method: 'Cash' },
+  }));
+  assert.equal(badCust.status, 400);
+  assert.equal(badCust.body.field, 'customer_id');
+
+  // Custom user with income:create but without ledger:create can post unlinked income, blocked 403 when linking customer
+  const noLedRes = await call(handle, ctx('/api/users', {
+    method: 'POST', cookie: admin,
+    body: {
+      username: 'inc_noled', password: 'income-noled-123', role: 'custom',
+      permissions: { ...permissionsFor('viewer'), income: ['view', 'create'], ledger: ['view'], reconciliation: ['view', 'create', 'edit'] },
+    },
+  }));
+  assert.equal(noLedRes.status, 201);
+  const noLedCookie = await authed(handle, 'inc_noled', 'income-noled-123');
+  await openDay(handle, noLedCookie, d);
+  assert.equal((await call(handle, ctx('/api/income', {
+    method: 'POST', cookie: noLedCookie, headers: { 'idempotency-key': uuid() },
+    body: { date: d, income_type: 'Other', service_amount: 50, payment_method: 'Cash', customer_name: 'Walk-in' },
+  }))).status, 201);
+  assert.equal((await call(handle, ctx('/api/income', {
+    method: 'POST', cookie: noLedCookie, headers: { 'idempotency-key': uuid() },
+    body: { date: d, income_type: 'Monthly Bill', customer_id: cust.id, service_amount: 50, payment_method: 'Cash' },
+  }))).status, 403);
+
+  // Admin posts income with customer_id (blank customer_name auto-filled); idempotent replay returns 200 without duplicating ledger row
+  const incKey = uuid();
+  const incBody = {
+    date: d, income_type: 'Monthly Bill', customer_id: cust.id,
+    service_amount: 1000, other_amount: 200, payment_method: 'Cash', receipt_ref: 'RCP-SYNC-1', notes: 'Paid at counter',
+  };
+  const inc1 = await call(handle, ctx('/api/income', { method: 'POST', cookie: admin, headers: { 'idempotency-key': incKey }, body: incBody }));
+  assert.equal(inc1.status, 201);
+  assert.equal(inc1.body.version, 1);
+  assert.equal(inc1.body.customer_name, 'Income Sync Client');
+  assert.ok(inc1.body.ledger_entry_id, 'income.ledger_entry_id must be linked');
+
+  const replay = await call(handle, ctx('/api/income', { method: 'POST', cookie: admin, headers: { 'idempotency-key': incKey }, body: incBody }));
+  assert.equal(replay.status, 200);
+  assert.equal(replay.body.ledger_entry_id, inc1.body.ledger_entry_id);
+
+  const ledgerPayments = db.dump('customer_ledger').filter((r) => r.customer_id === cust.id && r.entry_type === 'Payment' && !r.voided);
+  assert.equal(ledgerPayments.length, 1);
+  assert.equal(ledgerPayments[0].id, inc1.body.ledger_entry_id);
+  assert.equal(ledgerPayments[0].payment_amount, '1200');
+  assert.equal(ledgerPayments[0].bill_amount, '0');
+  assert.equal(ledgerPayments[0].charge_kind, 'Monthly Billing');
+  assert.equal(ledgerPayments[0].invoice_ref, 'RCP-SYNC-1');
+  assert.equal(ledgerPayments[0].notes, 'Income: Paid at counter');
+
+  // Outstanding drops 3000 -> 1800 for admin & cashier while admin's income row remains hidden from cashier
+  assert.equal((await outOf(admin)).outstanding, 1800);
+  assert.equal((await outOf(cashier)).outstanding, 1800);
+  assert.equal((await call(handle, ctx(`/api/income?from=${d}&to=${d}`, { cookie: cashier }))).body.length, 0);
+
+  // Journal credits GL 1200 (Accounts Receivable), not 4010/4020, and P&L does not double-count billed revenue
+  const incJe = (await call(handle, ctx(`/api/journal?from=${d}&to=${d}&source_type=income`, { cookie: admin }))).body.rows.find((e) => e.source_id === inc1.body.id);
+  assert.ok(incJe, 'income journal entry exists');
+  assert.ok(incJe.lines.some((l) => l.gl_code === '1200' && l.credit === 1200), 'credits 1200 AR');
+  assert.equal(incJe.lines.some((l) => l.gl_code === '4010' || l.gl_code === '4020'), false);
+  const pnlBilled = (await call(handle, ctx(`/api/pnl?from=${d}&to=${d}&basis=billed`, { cookie: admin }))).body.totals;
+  assert.equal(pnlBilled.billed, 3000);
+  assert.equal(pnlBilled.other, 0);
+  const pnlCash = (await call(handle, ctx(`/api/pnl?from=${d}&to=${d}&basis=cash`, { cookie: admin }))).body.totals;
+  assert.equal(pnlCash.billed, 1050); // 1000 + 50 from walk-in
+  assert.equal(pnlCash.other, 200);
+
+  // Direct PATCH/DELETE on linked income is rejected 403 (must edit/void from ledger)
+  assert.equal((await call(handle, ctx(`/api/income/${inc1.body.id}`, { method: 'PATCH', cookie: admin, body: { version: 1, service_amount: 900 } }))).status, 403);
+  assert.equal((await call(handle, ctx(`/api/income/${inc1.body.id}`, { method: 'DELETE', cookie: admin }))).status, 403);
+
+  // Cashier submits customer-linked income -> pending only, 1 review item, no ledger row until approved
+  const cKey = uuid();
+  const cInc = await call(handle, ctx('/api/income', {
+    method: 'POST', cookie: cashier, headers: { 'idempotency-key': cKey },
+    body: { date: d, income_type: 'Recharge', customer_id: cust.id, service_amount: 800, payment_method: 'Cash' },
+  }));
+  assert.equal(cInc.status, 201);
+  assert.equal(cInc.body.approval_status, 'pending');
+  assert.equal(cInc.body.ledger_entry_id, null);
+  assert.equal((await outOf(admin)).outstanding, 1800);
+  const q = (await call(handle, ctx('/api/cashier-reviews', { cookie: accountant }))).body;
+  assert.equal(q.filter((item) => item.subscriber === 'Income Sync Client').length, 1);
+
+  // Cashier edits pending amount to 500 before approval
+  const cEdit = await call(handle, ctx(`/api/income/${cKey}`, {
+    method: 'PATCH', cookie: cashier, body: { version: 1, service_amount: 500 },
+  }));
+  assert.equal(cEdit.status, 200);
+  assert.equal(cEdit.body.ledger_entry_id, null);
+
+  // Atomic rollback if customer_ledger insert fails during approval
+  control.rejectTable = 'customer_ledger';
+  assert.equal((await review(handle, accountant, 'income', cKey, 2)).status, 503);
+  control.rejectTable = null;
+  assert.equal(db.dump('income').find((r) => r.id === cKey).approval_status, 'pending');
+  assert.equal(db.dump('income').find((r) => r.id === cKey).ledger_entry_id, null);
+
+  // Accountant approves -> linked ledger Payment (500) created for cashier, outstanding drops to 1300
+  const approved = await review(handle, accountant, 'income', cKey, 2);
+  assert.equal(approved.status, 200);
+  assert.ok(approved.body.ledger_entry_id);
+  const cLed = db.dump('customer_ledger').find((r) => r.id === approved.body.ledger_entry_id);
+  assert.equal(cLed.payment_amount, '500');
+  assert.equal(cLed.charge_kind, 'Recharge');
+  assert.equal(cLed.created_by, cashierUser.id);
+  assert.equal(cLed.financial_role, 'cashier');
+  assert.equal(cLed.approval_status, 'approved');
+  assert.equal((await outOf(admin)).outstanding, 1300);
+
+  // Voiding the linked ledger row voids the income row too and restores outstanding to 1800
+  assert.equal((await call(handle, ctx(`/api/ledger/${cLed.id}`, { method: 'DELETE', cookie: admin }))).status, 200);
+  assert.equal(db.dump('income').find((r) => r.id === cKey).voided, true);
+  assert.equal((await outOf(admin)).outstanding, 1800);
+
+  // Editing an unlinked manual income (customer_id: null) to link a customer syncs to ledger & reclassifies JE to 1200 AR
+  const manualKey = uuid();
+  const manual = await call(handle, ctx('/api/income', {
+    method: 'POST', cookie: admin, headers: { 'idempotency-key': manualKey },
+    body: { date: d, income_type: 'Other', service_amount: 0, other_amount: 300, payment_method: 'Cash' },
+  }));
+  assert.equal(manual.status, 201);
+  assert.equal(manual.body.ledger_entry_id, null);
+  const linkedEdit = await call(handle, ctx(`/api/income/${manualKey}`, {
+    method: 'PATCH', cookie: admin, body: { version: 1, customer_id: cust.id },
+  }));
+  assert.equal(linkedEdit.status, 200);
+  assert.ok(linkedEdit.body.ledger_entry_id);
+  assert.equal((await outOf(admin)).outstanding, 1500);
+  const activeManualJe = (await call(handle, ctx(`/api/journal?from=${d}&to=${d}&source_type=income&include_reversed=false`, { cookie: admin }))).body.rows.find((e) => e.source_id === manualKey);
+  assert.ok(activeManualJe.lines.some((l) => l.gl_code === '1200' && l.credit === 300));
+
+  // Trial balance remains strictly balanced (Dr = Cr)
+  const tb = (await call(handle, ctx(`/api/trial-balance?as_of=${d}`, { cookie: admin }))).body;
+  assert.equal(tb.totals.is_balanced, true);
+});

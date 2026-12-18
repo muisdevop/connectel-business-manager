@@ -79,7 +79,7 @@ export const RESOURCES: Record<string, ResourceConfig> = {
       { name: "date", label: "Date", type: "date", required: true },
       { name: "income_type", label: "Income type", type: "enum", required: true, options: "income_types" },
       { name: "distributor", label: "Distributor", type: "enum", options: "distributors", help: "Required for distributor receipts." },
-      { name: "customer_id", label: "Customer", type: "ref", refResource: "customers", fills: { customer_name: "name", distributor: "distributor" }, help: "Optional — pick a saved customer or type a name below." },
+      { name: "customer_id", label: "Customer", type: "ref", refResource: "customers", fills: { customer_name: "name", distributor: "distributor" }, help: "Optional — selecting a saved customer also posts a Payment to their Customer Ledger (after approval for cashiers)." },
       { name: "customer_name", label: "Customer name", type: "text", max: 160, placeholder: "e.g. Ali Raza" },
       { name: "service_amount", label: "Service amount (Rs)", type: "money", required: true },
       { name: "other_amount", label: "Other amount (Rs)", type: "money" },

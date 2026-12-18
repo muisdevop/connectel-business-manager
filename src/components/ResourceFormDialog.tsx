@@ -191,12 +191,26 @@ export function ResourceFormDialog({
     try {
       if (mode === "create") {
         const { row: saved, replayed } = await api.create(resource, body, keyRef.current);
-        toast.success(saved.approval_status === "pending" ? "Submitted for approval." : replayed ? "Already recorded — duplicate prevented." : `${config.singular} added.`);
+        toast.success(
+          saved.approval_status === "pending"
+            ? "Submitted for approval."
+            : replayed
+              ? "Already recorded — duplicate prevented."
+              : resource === "income" && saved.ledger_entry_id
+                ? "Income added & posted to customer ledger."
+                : `${config.singular} added.`,
+        );
         onSaved(saved, replayed);
         onOpenChange(false);
       } else {
         const saved = await api.update(resource, row!.id, { ...body, version: row!.version });
-        toast.success(saved.approval_status === "pending" ? "Submitted for approval." : `${config.singular} updated.`);
+        toast.success(
+          saved.approval_status === "pending"
+            ? "Submitted for approval."
+            : resource === "income" && saved.ledger_entry_id
+              ? "Income updated & posted to customer ledger."
+              : `${config.singular} updated.`,
+        );
         onSaved(saved, false);
         onOpenChange(false);
       }

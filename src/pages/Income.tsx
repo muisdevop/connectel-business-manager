@@ -221,7 +221,7 @@ export function Income() {
       <PageHeader
         title="Income &amp; Pendings"
         badge={mine && tab === "receivings" ? "My entries" : undefined}
-        description={canCreate ? "Record subscriber bills, installation fees, recharges and distributor receipts. Use Record customer payment to apply a receipt to an outstanding bill." : "Receipts and outstanding balances within your access."}
+        description={canCreate ? "Record subscriber bills, installation fees, recharges and distributor receipts. Selecting a saved customer in Add Income also posts a payment to their Customer Ledger." : "Receipts and outstanding balances within your access."}
         actions={
           <>
             <Button variant="outline" size="icon" onClick={() => void load()} aria-label="Refresh" title="Refresh">
@@ -439,7 +439,13 @@ export function Income() {
                                 </DropdownMenuContent>
                               </DropdownMenu>
                             ) : fromLedger ? (
-                              <span className="text-[11px] text-muted-foreground">Ledger</span>
+                              <Link
+                                to={r.customer_id ? `/customers/${String(r.customer_id)}` : "/ledger"}
+                                className="text-[11px] text-muted-foreground underline-offset-4 hover:text-primary hover:underline"
+                                title="Edit or void in Customer Ledger"
+                              >
+                                Ledger
+                              </Link>
                             ) : null}
                           </TableCell>
                         </TableRow>

@@ -1162,6 +1162,7 @@ export function CustomerDialog({
   mode,
   row,
   employees: employeesProp,
+  initialCnicOpen = false,
   onSaved,
 }: {
   open: boolean;
@@ -1169,6 +1170,7 @@ export function CustomerDialog({
   mode: "create" | "edit";
   row: Row | null;
   employees?: Row[];
+  initialCnicOpen?: boolean;
   onSaved: () => void;
 }) {
   const { user, can, meta } = useAuth();
@@ -1197,6 +1199,7 @@ export function CustomerDialog({
   const [dirtyFront, setDirtyFront] = useState(false);
   const [dirtyBack, setDirtyBack] = useState(false);
   const [loadingCnicImages, setLoadingCnicImages] = useState(false);
+  const [openSession, setOpenSession] = useState(0);
   const [submitted, setSubmitted] = useState(false);
   const [address, setAddress] = useState("");
   const [customerKind, setCustomerKind] = useState("Existing");
@@ -1229,6 +1232,7 @@ export function CustomerDialog({
     if (!open) return;
     let cancelled = false;
     keyRef.current = newIdempotencyKey();
+    setOpenSession((n) => n + 1);
     setError(null);
     setSubmitted(false);
     setDirtyFront(false);
@@ -1345,6 +1349,8 @@ export function CustomerDialog({
     }
     if (!limitedVisibility && !maskedUnchanged && !isValidPakCnic(cnic)) {
       setError(CNIC_ERROR_MESSAGE);
+      const details = cnicInputRef.current?.closest("details");
+      if (details) details.open = true;
       cnicInputRef.current?.focus();
       return;
     }
@@ -1496,10 +1502,13 @@ export function CustomerDialog({
 
           {!limitedVisibility ? (
             <CnicFields
+              key={`${mode}:${row?.id ?? "new"}:${openSession}`}
               cnic={cnic}
               onCnicChange={setCnic}
               frontImage={cnicFront}
               backImage={cnicBack}
+              hasFront={Boolean(cnicFront || (mode === "edit" && !dirtyFront && row?.has_cnic_front))}
+              hasBack={Boolean(cnicBack || (mode === "edit" && !dirtyBack && row?.has_cnic_back))}
               onFrontImageChange={(val) => {
                 setCnicFront(val);
                 setDirtyFront(true);
@@ -1515,6 +1524,7 @@ export function CustomerDialog({
               disabled={pending}
               submitted={submitted}
               maskedUnchanged={maskedUnchanged}
+              defaultOpen={mode === "edit" && Boolean(initialCnicOpen)}
               cnicInputRef={cnicInputRef}
             />
           ) : null}

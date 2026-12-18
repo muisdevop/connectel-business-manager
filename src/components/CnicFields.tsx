@@ -1,6 +1,6 @@
-import { useEffect, useId, useRef, useState, type ChangeEvent, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ChangeEvent, type RefObject } from "react";
 import {
-  AlertCircle, CheckCircle2, CreditCard, Eye, ImagePlus, Loader2, Pencil,
+  AlertCircle, CheckCircle2, ChevronRight, CreditCard, Eye, ImagePlus, Loader2, Pencil,
   Trash2, Upload, ZoomIn, ZoomOut,
 } from "lucide-react";
 import {
@@ -9,7 +9,7 @@ import {
 } from "@/lib/cnic";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import {
   Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
@@ -313,6 +313,8 @@ export function CnicFields({
   onCnicChange,
   frontImage,
   backImage,
+  hasFront,
+  hasBack,
   onFrontImageChange,
   onBackImageChange,
   loadingImages = false,
@@ -320,12 +322,15 @@ export function CnicFields({
   disabled = false,
   submitted = false,
   maskedUnchanged = false,
+  defaultOpen = false,
   cnicInputRef,
 }: {
   cnic: string;
   onCnicChange: (value: string) => void;
   frontImage: string;
   backImage: string;
+  hasFront?: boolean;
+  hasBack?: boolean;
   onFrontImageChange: (dataUrl: string) => void;
   onBackImageChange: (dataUrl: string) => void;
   loadingImages?: boolean;
@@ -333,11 +338,13 @@ export function CnicFields({
   disabled?: boolean;
   submitted?: boolean;
   maskedUnchanged?: boolean;
+  defaultOpen?: boolean;
   cnicInputRef?: RefObject<HTMLInputElement | null>;
 }) {
   const inputId = useId();
   const hintId = useId();
   const errorId = useId();
+  const detailsRef = useRef<HTMLDetailsElement | null>(null);
 
   const [hasInteracted, setHasInteracted] = useState(false);
   const [hasBlurred, setHasBlurred] = useState(false);
@@ -357,6 +364,18 @@ export function CnicFields({
 
   const valid = maskedUnchanged || isValidPakCnic(cnic);
   const showError = !valid && ((hasInteracted && hasBlurred) || submitted);
+
+  useLayoutEffect(() => {
+    if (detailsRef.current && defaultOpen) {
+      detailsRef.current.open = true;
+    }
+  }, [defaultOpen]);
+
+  useLayoutEffect(() => {
+    if (submitted && !valid && detailsRef.current) {
+      detailsRef.current.open = true;
+    }
+  }, [submitted, valid]);
 
   useEffect(() => {
     if (announceTimerRef.current !== null) {
@@ -396,81 +415,110 @@ export function CnicFields({
 
   const previewSrc = previewSide === "front" ? frontImage : previewSide === "back" ? backImage : "";
   const previewTitle = previewSide === "front" ? "CNIC Front" : "CNIC Back";
+  const showFrontBadge = hasFront ?? Boolean(frontImage);
+  const showBackBadge = hasBack ?? Boolean(backImage);
+  const trimmedCnic = cnic.trim();
 
   return (
-    <div className="space-y-3 rounded-lg border bg-muted/20 p-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-          <CreditCard className="size-3.5 text-primary" aria-hidden="true" />
-          Pakistani CNIC &amp; Identity Images
-        </p>
-        <CnicAttachmentBadges hasFront={Boolean(frontImage)} hasBack={Boolean(backImage)} />
-      </div>
+    <>
+      <details
+        ref={detailsRef}
+        className="cnic-disclosure group overflow-hidden rounded-lg border bg-muted/20"
+      >
+        <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 px-3 py-2.5 select-none transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+          <span className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+            <ChevronRight
+              className="size-3.5 shrink-0 text-muted-foreground transition-transform duration-200 group-open:rotate-90 motion-reduce:transition-none"
+              aria-hidden="true"
+            />
+            <CreditCard className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+            <span>Pakistani CNIC &amp; Identity Images</span>
+          </span>
+          <span className="flex flex-wrap items-center gap-1.5">
+            {trimmedCnic ? (
+              <Badge variant="outline" className="font-mono text-[10px] font-normal">
+                {trimmedCnic}
+              </Badge>
+            ) : null}
+            <CnicAttachmentBadges hasFront={showFrontBadge} hasBack={showBackBadge} />
+            {!trimmedCnic && !showFrontBadge && !showBackBadge ? (
+              <span className="text-[11px] font-normal text-muted-foreground">Optional</span>
+            ) : null}
+            <span className="text-[11px] font-medium text-muted-foreground">
+              <span className="group-open:hidden">Show</span>
+              <span className="hidden group-open:inline">Hide</span>
+            </span>
+          </span>
+        </summary>
 
-      <div className="space-y-1.5">
-        <Label htmlFor={inputId}>CNIC Number</Label>
-        <span id={hintId} className="block text-xs text-muted-foreground">
-          Optional · 13-digit Pakistani CNIC formatted as 12345-1234567-1
-          {maskedUnchanged ? " (currently masked — type 13 digits to replace)" : ""}
-        </span>
-        <Input
-          ref={cnicInputRef}
-          id={inputId}
-          type="text"
-          inputMode="numeric"
-          maxLength={15}
-          pattern={maskedUnchanged ? undefined : CNIC_HTML_PATTERN}
-          autoComplete="off"
-          placeholder="12345-1234567-1"
-          value={cnic}
-          disabled={disabled}
-          onChange={handleCnicInput}
-          onBlur={handleCnicBlur}
-          onInvalid={(e) => {
-            e.preventDefault();
-            setHasInteracted(true);
-            setHasBlurred(true);
-            e.currentTarget.focus();
-          }}
-          aria-invalid={showError ? "true" : "false"}
-          aria-describedby={showError ? `${hintId} ${errorId}` : hintId}
-          className={cn(
-            "font-mono",
-            showError && "border-destructive bg-destructive/5 focus-visible:ring-destructive/30",
-            !showError && cnic.trim() && valid && !isMaskedCnic(cnic) && "border-emerald-600/60 dark:border-emerald-500/50",
-          )}
-        />
-        {showError ? (
-          <p id={errorId} className="flex items-center gap-1.5 text-xs font-medium text-destructive">
-            <AlertCircle className="size-3.5 shrink-0" aria-hidden="true" />
-            <span>{CNIC_ERROR_MESSAGE}</span>
-          </p>
-        ) : null}
-        <div aria-live="polite" className="sr-only">
-          {liveMessage}
+        <div className="space-y-3 border-t border-border/60 p-3">
+          <div className="space-y-1.5">
+            <Label htmlFor={inputId}>CNIC Number</Label>
+            <span id={hintId} className="block text-xs text-muted-foreground">
+              Optional · 13-digit Pakistani CNIC formatted as 12345-1234567-1
+              {maskedUnchanged ? " (currently masked — type 13 digits to replace)" : ""}
+            </span>
+            <Input
+              ref={cnicInputRef}
+              id={inputId}
+              type="text"
+              inputMode="numeric"
+              maxLength={15}
+              pattern={maskedUnchanged ? undefined : CNIC_HTML_PATTERN}
+              autoComplete="off"
+              placeholder="12345-1234567-1"
+              value={cnic}
+              disabled={disabled}
+              onChange={handleCnicInput}
+              onBlur={handleCnicBlur}
+              onInvalid={(e) => {
+                e.preventDefault();
+                setHasInteracted(true);
+                setHasBlurred(true);
+                if (detailsRef.current) detailsRef.current.open = true;
+                e.currentTarget.focus();
+              }}
+              aria-invalid={showError ? "true" : "false"}
+              aria-describedby={showError ? `${hintId} ${errorId}` : hintId}
+              className={cn(
+                "font-mono",
+                showError && "border-destructive bg-destructive/5 focus-visible:ring-destructive/30",
+                !showError && trimmedCnic && valid && !isMaskedCnic(cnic) && "border-emerald-600/60 dark:border-emerald-500/50",
+              )}
+            />
+            {showError ? (
+              <p id={errorId} className="flex items-center gap-1.5 text-xs font-medium text-destructive">
+                <AlertCircle className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>{CNIC_ERROR_MESSAGE}</span>
+              </p>
+            ) : null}
+            <div aria-live="polite" className="sr-only">
+              {liveMessage}
+            </div>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <CnicImageSlot
+              side="front"
+              label="CNIC Front"
+              value={frontImage}
+              loading={loadingImages}
+              disabled={disabled}
+              onChange={onFrontImageChange}
+              onPreview={(s) => setPreviewSide(s)}
+            />
+            <CnicImageSlot
+              side="back"
+              label="CNIC Back"
+              value={backImage}
+              loading={loadingImages}
+              disabled={disabled}
+              onChange={onBackImageChange}
+              onPreview={(s) => setPreviewSide(s)}
+            />
+          </div>
         </div>
-      </div>
-
-      <div className="grid gap-3 sm:grid-cols-2">
-        <CnicImageSlot
-          side="front"
-          label="CNIC Front"
-          value={frontImage}
-          loading={loadingImages}
-          disabled={disabled}
-          onChange={onFrontImageChange}
-          onPreview={(s) => setPreviewSide(s)}
-        />
-        <CnicImageSlot
-          side="back"
-          label="CNIC Back"
-          value={backImage}
-          loading={loadingImages}
-          disabled={disabled}
-          onChange={onBackImageChange}
-          onPreview={(s) => setPreviewSide(s)}
-        />
-      </div>
+      </details>
 
       <CnicImagePreviewDialog
         open={previewSide !== null && Boolean(previewSrc)}
@@ -484,7 +532,7 @@ export function CnicFields({
         activeSide={previewSide ?? undefined}
         onSideChange={(s) => setPreviewSide(s)}
       />
-    </div>
+    </>
   );
 }
 
@@ -494,6 +542,7 @@ export function CnicCardSection({
   backImage,
   customerName,
   canEdit = false,
+  defaultOpen = false,
   onEdit,
   onQuickSaveImages,
 }: {
@@ -502,14 +551,33 @@ export function CnicCardSection({
   backImage: string;
   customerName: string;
   canEdit?: boolean;
+  defaultOpen?: boolean;
   onEdit?: () => void;
   onQuickSaveImages?: (patch: { cnic_front_image?: string; cnic_back_image?: string }) => Promise<void>;
 }) {
+  const contentId = useId();
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const [expanded, setExpanded] = useState(defaultOpen);
   const [previewSide, setPreviewSide] = useState<CnicSide | null>(null);
   const [busySide, setBusySide] = useState<CnicSide | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const frontInputRef = useRef<HTMLInputElement | null>(null);
   const backInputRef = useRef<HTMLInputElement | null>(null);
+
+  useLayoutEffect(() => {
+    const el = contentRef.current;
+    if (!el) return;
+    if (expanded) el.removeAttribute("hidden");
+    else el.setAttribute("hidden", "until-found");
+  }, [expanded]);
+
+  useEffect(() => {
+    const el = contentRef.current;
+    if (!el) return;
+    const onBeforeMatch = () => setExpanded(true);
+    el.addEventListener("beforematch", onBeforeMatch);
+    return () => el.removeEventListener("beforematch", onBeforeMatch);
+  }, []);
 
   async function handleQuickUpload(side: CnicSide, e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -552,28 +620,53 @@ export function CnicCardSection({
 
   return (
     <Card className="gap-0 overflow-hidden py-0 shadow-xs">
-      <CardHeader className="flex flex-col gap-2 border-b bg-muted/35 py-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="space-y-0.5">
-          <CardTitle className="flex flex-wrap items-center gap-2 text-sm font-semibold">
-            <CreditCard className="size-4 text-primary" aria-hidden="true" />
-            <span>CNIC &amp; Identity Documents</span>
-            <CnicAttachmentBadges hasFront={Boolean(frontImage)} hasBack={Boolean(backImage)} />
-          </CardTitle>
-          <CardDescription className="text-xs">
-            CNIC:{" "}
-            <span className="font-mono font-medium text-foreground">
-              {cnic ? cnic : "Not provided"}
+      <CardHeader
+        className={cn(
+          "flex flex-col gap-2 bg-muted/35 py-3 [.border-b]:pb-3 sm:flex-row sm:items-center sm:justify-between",
+          expanded && "border-b",
+        )}
+      >
+        <h3 className="min-w-0 flex-1">
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-controls={contentId}
+            onClick={() => setExpanded((v) => !v)}
+            className="flex w-full cursor-pointer items-start gap-2 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <ChevronRight
+              className={cn(
+                "mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform duration-200 motion-reduce:transition-none",
+                expanded && "rotate-90",
+              )}
+              aria-hidden="true"
+            />
+            <span className="min-w-0 space-y-0.5">
+              <span className="flex flex-wrap items-center gap-2 text-sm font-semibold leading-none text-card-foreground">
+                <CreditCard className="size-4 shrink-0 text-primary" aria-hidden="true" />
+                <span>CNIC &amp; Identity Documents</span>
+                <CnicAttachmentBadges hasFront={Boolean(frontImage)} hasBack={Boolean(backImage)} />
+              </span>
+              <span className="block text-xs font-normal text-muted-foreground">
+                CNIC:{" "}
+                <span className="font-mono font-medium text-foreground">
+                  {cnic ? cnic : "Not provided"}
+                </span>
+                {" · "}
+                {expanded ? "Hide documents" : "Show documents"}
+              </span>
             </span>
-          </CardDescription>
-        </div>
+          </button>
+        </h3>
         {canEdit && onEdit ? (
-          <Button type="button" variant="outline" size="sm" className="h-8 self-start sm:self-auto" onClick={onEdit}>
+          <Button type="button" variant="outline" size="sm" className="h-8 shrink-0 self-start sm:self-auto" onClick={onEdit}>
             <Pencil className="size-3.5" aria-hidden="true" /> Edit CNIC
           </Button>
         ) : null}
       </CardHeader>
 
-      <CardContent className="space-y-3 p-4">
+      <div id={contentId} ref={contentRef}>
+        <CardContent className="space-y-3 p-4">
         {uploadError ? (
           <p role="alert" className="flex items-center gap-1.5 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
             <AlertCircle className="size-3.5 shrink-0" aria-hidden="true" />
@@ -674,7 +767,8 @@ export function CnicCardSection({
             );
           })}
         </div>
-      </CardContent>
+        </CardContent>
+      </div>
 
       <CnicImagePreviewDialog
         open={previewSide !== null && Boolean(activeSrc)}

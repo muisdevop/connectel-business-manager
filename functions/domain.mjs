@@ -298,6 +298,20 @@ export function incomeTypeForCharge(chargeKind) {
   }
 }
 
+// Map income types onto ledger charge kinds when syncing customer-linked income entries.
+export function chargeKindForIncomeType(incomeType) {
+  switch (incomeType) {
+    case 'Monthly Bill': return 'Monthly Billing';
+    case 'New Connection':
+    case 'Installation': return 'Installation';
+    case 'Recharge': return 'Recharge';
+    case 'Wire Charge':
+    case 'Router Charge':
+    case 'Shifting Charge': return incomeType;
+    default: return 'Other';
+  }
+}
+
 // DB-ready row: money/qty are stored as text (numeric is unsupported by the platform).
 // The Function validates + rounds numbers; calc.mjs parses them back with Number().
 export function serializeFields(resource, cleaned) {

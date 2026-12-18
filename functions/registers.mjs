@@ -4,7 +4,7 @@
 // RBAC is enforced here on every operation; ownership/version are write predicates.
 import { AppError, errorJson, json, readJson, rows } from './http.mjs';
 import {
-  RESOURCES, INCOME_TYPES, DEFAULT_DISTRIBUTORS, RECHARGE_STATUSES, validateFields, serializeFields, deserializeFields, incomeTypeForCharge,
+  RESOURCES, INCOME_TYPES, DEFAULT_DISTRIBUTORS, RECHARGE_STATUSES, validateFields, serializeFields, deserializeFields, incomeTypeForCharge, chargeKindForIncomeType,
 } from './domain.mjs';
 import {
   can, canEditRow, redactCustomerRow, redactIncomeRow, redactLedgerRow, resolveAssignedOnly, resolveLimitedVisibility, canSeeFinance, FINANCIAL_TABLES, posted, registerOwner, visibleRow,
@@ -130,6 +130,17 @@ async function verifyEmployeeIfPresent(db, employeeId) {
   }
 }
 
+async function verifyCustomerIfPresent(db, customerId) {
+  if (!customerId) return null;
+  const customer = await loadRow(db, 'customers', customerId);
+  if (!customer || customer.voided) {
+    const err = new AppError('invalid_input', 400);
+    err.field = 'customer_id';
+    throw err;
+  }
+  return customer;
+}
+
 async function fetchAll(db, table) {
   return rows(await db.from(table).select('*'));
 }
@@ -222,6 +233,68 @@ async function syncIncomeFromLedger(db, user, ledgerRow, actor = user) {
     created_by: user.id, updated_by: user.id, created_at: now, updated_at: now,
     version: 1, voided: false, voided_by: null, voided_at: null, fingerprint,
   }, { onConflict: 'id' }));
+}
+
+// When a posted income row targets a saved customer without an existing ledger link,
+// create the corresponding Payment in customer_ledger and link income.ledger_entry_id
+// so customer balances, history, P&L, and the AR journal (GL 1200) stay in sync.
+async function syncLedgerFromIncome(db, ownerUser, incomeRow, actor = ownerUser, { allowVoidedCustomer = false, now = new Date().toISOString() } = {}) {
+  const total = round2((Number(incomeRow?.service_amount) || 0) + (Number(incomeRow?.other_amount) || 0));
+  if (!incomeRow || !posted(incomeRow) || incomeRow.voided || !incomeRow.customer_id || incomeRow.ledger_entry_id || !(total > 0)) {
+    return incomeRow;
+  }
+  const customer = await loadRow(db, 'customers', incomeRow.customer_id);
+  if (!customer || (!allowVoidedCustomer && customer.voided)) {
+    throw Object.assign(new AppError('invalid_input', 400), { field: 'customer_id' });
+  }
+  const ledgerId = await detUuid(`inc-led:${incomeRow.id}`);
+  const receivedBy = [...(incomeRow.received_by || ownerUser.display_name || ownerUser.username || '')].slice(0, 160).join('');
+  const rawNotes = String(incomeRow.notes || '').trim();
+  const incomeLabel = String(incomeRow.income_type || 'Income').trim() || 'Income';
+  const notes = [...(rawNotes ? `Income: ${rawNotes}` : `Auto from income (${incomeLabel})`)].slice(0, 500).join('');
+  const cleaned = validateFields('ledger', {
+    date: incomeRow.date,
+    customer_id: incomeRow.customer_id,
+    entry_type: 'Payment',
+    charge_kind: chargeKindForIncomeType(incomeRow.income_type),
+    invoice_ref: incomeRow.receipt_ref || '',
+    due_date: customer.agreed_billing_date || null,
+    bill_amount: 0,
+    payment_amount: total,
+    payment_method: incomeRow.payment_method || 'Cash',
+    account_id: incomeRow.account_id ?? null,
+    received_by: receivedBy,
+    notes,
+  }, { partial: false });
+  const fingerprint = await sha256Hex(JSON.stringify(cleaned));
+  const ledgerRow = {
+    id: ledgerId,
+    ...serializeFields('ledger', cleaned),
+    financial_role: ownerUser.role,
+    approval_status: incomeRow.approval_status ?? null,
+    reviewed_by: incomeRow.reviewed_by ?? null,
+    reviewed_at: incomeRow.reviewed_at ?? null,
+    review_note: incomeRow.review_note ?? null,
+    created_by: ownerUser.id,
+    updated_by: ownerUser.id,
+    created_at: now,
+    updated_at: now,
+    version: 1,
+    voided: false,
+    voided_by: null,
+    voided_at: null,
+    fingerprint,
+  };
+  const inserted = rows(await db.from('customer_ledger').insertIfAbsent(ledgerRow, { onConflict: 'id' }).select('*'));
+  if (inserted.length !== 1) throw new AppError('write_conflict', 409);
+  await recordEvent(db, actor, 'ledger', null, inserted[0]);
+  const linked = rows(await db.from('income')
+    .update({ ledger_entry_id: ledgerId })
+    .eq('id', incomeRow.id)
+    .eq('version', incomeRow.version)
+    .select('*'));
+  if (linked.length !== 1) throw new AppError('write_conflict', 409);
+  return linked[0];
 }
 
 function requireAction(user, spec, action) {
@@ -349,6 +422,9 @@ export async function reviewEntry({ db, user, request }) {
   if (current.created_by === user.id || current.financial_role !== 'cashier') throw new AppError('forbidden', 403);
   if (current.approval_status !== 'pending' || current.version !== version) throw new AppError('write_conflict', 409);
   if (decision === 'approved') {
+    if (resource === 'income' && current.customer_id && !current.ledger_entry_id) {
+      requireAction(user, RESOURCES.ledger, 'create');
+    }
     await assertRegisterNotClosedForOwner(db, current.created_by, current.date);
   }
   const now = new Date().toISOString();
@@ -358,17 +434,27 @@ export async function reviewEntry({ db, user, request }) {
   const [saved] = rows(await db.from(spec.table).update(approval).eq('id', id)
     .eq('version', version).eq('approval_status', 'pending').select('*'));
   if (!saved) throw new AppError('write_conflict', 409);
-  await recordEvent(db, user, resource, current, saved, { action: decision });
+  let finalSaved = saved;
   if (resource === 'ledger' && decision === 'approved') {
+    await recordEvent(db, user, resource, current, saved, { action: decision });
     const [cashier] = rows(await db.from('users').select('id,username,display_name').eq('id', saved.created_by).limit(1));
     if (!cashier) throw new AppError('write_conflict', 409);
     await syncInvoiceJournal(db, user, saved);
     await syncIncomeFromLedger(db, { ...cashier, role: 'cashier' }, saved, user);
-  } else if (decision === 'approved') {
-    await syncResourceJournal(db, user, resource, saved);
+  } else if (resource === 'income' && decision === 'approved') {
+    if (saved.customer_id && !saved.ledger_entry_id) {
+      const [cashier] = rows(await db.from('users').select('id,username,display_name').eq('id', saved.created_by).limit(1));
+      if (!cashier) throw new AppError('write_conflict', 409);
+      finalSaved = await syncLedgerFromIncome(db, { ...cashier, role: 'cashier' }, saved, user, { allowVoidedCustomer: true, now });
+    }
+    await recordEvent(db, user, resource, current, finalSaved, { action: decision });
+    await syncIncomeJournal(db, user, finalSaved);
+  } else {
+    await recordEvent(db, user, resource, current, saved, { action: decision });
+    if (decision === 'approved') await syncResourceJournal(db, user, resource, saved);
   }
   const userMap = await loadUserMap(db);
-  return json(applyVisibility(user, resource, saved, userMap));
+  return json(applyVisibility(user, resource, finalSaved, userMap));
 }
 
 const CNIC_IMAGE_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
@@ -988,7 +1074,14 @@ async function create(ctx, resource) {
     }
   }
   if (resource === 'customers') await verifyEmployeeIfPresent(db, cleaned.assigned_employee_id);
-  if (resource === 'income') await validateIncome(db, cleaned);
+  let linkedIncomeCustomer = null;
+  if (resource === 'income') {
+    await validateIncome(db, cleaned);
+    if (cleaned.customer_id) {
+      requireAction(user, RESOURCES.ledger, 'create');
+      linkedIncomeCustomer = await verifyCustomerIfPresent(db, cleaned.customer_id);
+    }
+  }
   if (GATED_RESOURCES.includes(resource)) {
     const df = dateFieldOf(spec);
     if (df && cleaned[df]) await assertRegisterOpen(db, user, cleaned[df]);
@@ -1022,6 +1115,9 @@ async function create(ctx, resource) {
     row.cnic_front_image = '';
     row.cnic_back_image = '';
   }
+  if (resource === 'income' && linkedIncomeCustomer && !row.customer_name) {
+    row.customer_name = linkedIncomeCustomer.name;
+  }
   if (spec.byField) row[spec.byField] = user.display_name || user.username;
   if (resource === 'accounts') row.is_system = false;
   if (user.role === 'cashier' && reviewable.includes(resource)) {
@@ -1035,14 +1131,18 @@ async function create(ctx, resource) {
     GATED_RESOURCES.includes(resource) ? loadAccountMap(db) : Promise.resolve({ map: null }),
   ]);
   if (inserted.length === 1) {
-    await recordEvent(db, user, resource, null, inserted[0]);
-    if (resource === 'ledger') {
-      await syncInvoiceJournal(db, user, inserted[0]);
-      await syncIncomeFromLedger(db, user, inserted[0]);
-    } else {
-      await syncResourceJournal(db, user, resource, inserted[0]);
+    let finalRow = inserted[0];
+    if (resource === 'income' && finalRow.customer_id) {
+      finalRow = await syncLedgerFromIncome(db, user, finalRow, user, { now });
     }
-    return json(applyVisibility(user, resource, inserted[0], userMap, { accountMap }), 201);
+    await recordEvent(db, user, resource, null, finalRow);
+    if (resource === 'ledger') {
+      await syncInvoiceJournal(db, user, finalRow);
+      await syncIncomeFromLedger(db, user, finalRow);
+    } else {
+      await syncResourceJournal(db, user, resource, finalRow);
+    }
+    return json(applyVisibility(user, resource, finalRow, userMap, { accountMap }), 201);
   }
 
   if (spec.uniqueField) return errorJson(spec.uniqueField === 'code' ? 'code_taken' : 'date_exists', 409);
@@ -1121,6 +1221,13 @@ async function update(ctx, resource, id) {
       throw new AppError('forbidden', 403);
     }
   }
+  if (resource === 'income' && cleaned.customer_id && cleaned.customer_id !== current.customer_id) {
+    requireAction(user, RESOURCES.ledger, 'create');
+    const linkedCustomer = await verifyCustomerIfPresent(db, cleaned.customer_id);
+    if (!('customer_name' in cleaned) && !current.customer_name && linkedCustomer) {
+      cleaned.customer_name = linkedCustomer.name;
+    }
+  }
   if (resource === 'customers' && cleaned.assigned_employee_id) {
     await verifyEmployeeIfPresent(db, cleaned.assigned_employee_id);
   }
@@ -1143,18 +1250,25 @@ async function update(ctx, resource, id) {
     })
     .eq('id', id).eq('version', version).select('*'));
   if (updated.length !== 1) return errorJson('write_conflict', 409);
-  await recordEvent(db, user, resource, current, updated[0]);
+  let finalRow = updated[0];
+  const prevIncomeTotal = resource === 'income'
+    ? round2((Number(current.service_amount) || 0) + (Number(current.other_amount) || 0))
+    : 0;
+  if (resource === 'income' && (!current.customer_id || prevIncomeTotal <= 0) && finalRow.customer_id && !finalRow.ledger_entry_id) {
+    finalRow = await syncLedgerFromIncome(db, user, finalRow, user, { now });
+  }
+  await recordEvent(db, user, resource, current, finalRow);
   if (resource === 'ledger') {
-    await syncInvoiceJournal(db, user, updated[0]);
-    await syncIncomeFromLedger(db, user, updated[0]);
+    await syncInvoiceJournal(db, user, finalRow);
+    await syncIncomeFromLedger(db, user, finalRow);
   } else {
-    await syncResourceJournal(db, user, resource, updated[0]);
+    await syncResourceJournal(db, user, resource, finalRow);
   }
   const [userMap, { map: accountMap }] = await Promise.all([
     loadUserMap(db),
     GATED_RESOURCES.includes(resource) ? loadAccountMap(db) : Promise.resolve({ map: null }),
   ]);
-  return json(applyVisibility(user, resource, updated[0], userMap, { accountMap }));
+  return json(applyVisibility(user, resource, finalRow, userMap, { accountMap }));
 }
 
 async function voidRow(ctx, resource, id) {
