@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Eye, MoreHorizontal, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/auth/AuthContext";
@@ -42,7 +42,10 @@ export function ResourcePage({ resource }: { resource: string }) {
   const [rows, setRows] = useState<Row[]>([]);
   const [refMaps, setRefMaps] = useState<RefMaps>({});
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const loadedResourceRef = useRef<string | null>(null);
+  const loadSeqRef = useRef(0);
   const [search, setSearch] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
@@ -56,13 +59,18 @@ export function ResourcePage({ resource }: { resource: string }) {
 
   const load = useCallback(async () => {
     if (!canView) return;
-    setLoading(true);
-    setError(null);
+    const seq = ++loadSeqRef.current;
+    const isInitial = loadedResourceRef.current !== resource;
+    if (isInitial) {
+      setLoading(true);
+      setError(null);
+    } else {
+      setRefreshing(true);
+    }
     try {
       const data = await api.list(resource, {
         from: from || undefined, to: to || undefined, include_voided: includeVoided ? true : undefined,
       });
-      setRows(data);
       const maps: RefMaps = {};
       for (const column of config.columns) {
         if (column.type === "ref" && column.refResource && !maps[column.refResource]) {
@@ -70,11 +78,21 @@ export function ResourcePage({ resource }: { resource: string }) {
           maps[column.refResource] = new Map(refRows.map((r) => [r.id, refLabel(r)]));
         }
       }
+      if (seq !== loadSeqRef.current) return;
+      loadedResourceRef.current = resource;
+      setRows(data);
       setRefMaps(maps);
+      setError(null);
     } catch (err) {
-      setError(messageFor(err));
+      if (seq !== loadSeqRef.current) return;
+      const msg = messageFor(err);
+      if (isInitial) setError(msg);
+      else toast.error(msg);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [resource, from, to, includeVoided, canView, config]);
 
@@ -150,8 +168,8 @@ export function ResourcePage({ resource }: { resource: string }) {
         description={config.description}
         actions={
           <>
-            <Button variant="outline" size="icon" onClick={() => void load()} aria-label="Refresh" title="Refresh">
-              <RefreshCw />
+            <Button variant="outline" size="icon" onClick={() => void load()} aria-label="Refresh" title="Refresh" disabled={refreshing}>
+              <RefreshCw className={refreshing ? "animate-spin" : undefined} />
             </Button>
             {canCreate ? <Button onClick={openCreate}><Plus /> Add {config.singular}</Button> : null}
           </>

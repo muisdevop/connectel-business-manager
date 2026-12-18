@@ -54,7 +54,10 @@ export function Employees() {
   const [showVoided, setShowVoided] = useState(false);
 
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const loadedRef = useRef(false);
+  const loadSeqRef = useRef(0);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [dialogMode, setDialogMode] = useState<"create" | "edit">("create");
   const [editing, setEditing] = useState<Row | null>(null);
@@ -64,19 +67,34 @@ export function Employees() {
 
   const load = useCallback(async () => {
     if (!allowed) return;
-    setLoading(true);
-    setError(null);
+    const seq = ++loadSeqRef.current;
+    const isInitial = !loadedRef.current;
+    if (isInitial) {
+      setLoading(true);
+      setError(null);
+    } else {
+      setRefreshing(true);
+    }
     try {
       const [empList, custList] = await Promise.all([
         api.list("employees", { include_voided: canDelete && showVoided ? true : undefined }),
         canViewCustomers ? api.list("customers").catch(() => [] as Row[]) : Promise.resolve([] as Row[]),
       ]);
+      if (seq !== loadSeqRef.current) return;
+      loadedRef.current = true;
       setRows(empList);
       setCustomers(custList.filter((c) => !c.voided));
+      setError(null);
     } catch (err) {
-      setError(messageFor(err));
+      if (seq !== loadSeqRef.current) return;
+      const msg = messageFor(err);
+      if (isInitial) setError(msg);
+      else toast.error(msg);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [allowed, canDelete, showVoided, canViewCustomers]);
 
@@ -160,8 +178,8 @@ export function Employees() {
         badge={`${stats.active} active`}
         actions={
           <>
-            <Button variant="outline" size="icon" onClick={() => void load()} aria-label="Refresh" title="Refresh">
-              <RefreshCw />
+            <Button variant="outline" size="icon" onClick={() => void load()} aria-label="Refresh" title="Refresh" disabled={refreshing}>
+              <RefreshCw className={refreshing ? "animate-spin" : undefined} />
             </Button>
             {canCreate ? (
               <Button size="sm" onClick={() => { setEditing(null); setDialogMode("create"); setDialogOpen(true); }}>

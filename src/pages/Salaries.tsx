@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Banknote, HandCoins, Landmark, Pencil, Plus, Trash2, Users, XCircle,
 } from "lucide-react";
@@ -47,6 +47,8 @@ export function Salaries() {
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const loadedRef = useRef(false);
+  const loadSeqRef = useRef(0);
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Row | null>(null);
   const [voidTarget, setVoidTarget] = useState<Row | null>(null);
@@ -54,19 +56,29 @@ export function Salaries() {
 
   const load = useCallback(async () => {
     if (!allowed) return;
-    setLoading(true);
-    setError(null);
+    const seq = ++loadSeqRef.current;
+    const isInitial = !loadedRef.current;
+    if (isInitial) {
+      setLoading(true);
+      setError(null);
+    }
     try {
       const list = await api.list("salaries", {
         from: from || undefined,
         to: to || undefined,
         include_voided: canVoid && showVoided,
       });
+      if (seq !== loadSeqRef.current) return;
+      loadedRef.current = true;
       setRows(list);
+      setError(null);
     } catch (err) {
-      setError(messageFor(err));
+      if (seq !== loadSeqRef.current) return;
+      const msg = messageFor(err);
+      if (isInitial) setError(msg);
+      else toast.error(msg);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, [allowed, from, to, canVoid, showVoided]);
 

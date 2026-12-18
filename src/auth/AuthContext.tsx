@@ -4,6 +4,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
+import { navigate } from "@/lib/router";
 import type { Action, Meta, Module, Permissions, SystemSettings, User } from "@/lib/types";
 
 type Status = "loading" | "authed" | "anon";
@@ -89,7 +90,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setPermissions(null);
       setSettings(DEFAULT_SETTINGS);
       setStatus("anon");
-      window.location.hash = "/";
+      navigate("/", { replace: true });
     }
   }, []);
 

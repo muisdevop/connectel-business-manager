@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { AlertTriangle, CalendarOff, Loader2, RefreshCw, Save, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/auth/AuthContext";
@@ -24,24 +24,36 @@ export function Settings() {
   const [pauseShifts, setPauseShifts] = useState(false);
   const [pauseUntil, setPauseUntil] = useState("");
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const loadedRef = useRef(false);
 
   const load = useCallback(async () => {
     if (!isAdmin) return;
-    setLoading(true);
-    setError(null);
+    const isInitial = !loadedRef.current;
+    if (isInitial) {
+      setLoading(true);
+      setError(null);
+    } else {
+      setRefreshing(true);
+    }
     try {
       const data = await api.getSystemSettings();
+      loadedRef.current = true;
       setSaved(data);
       setAllowDelete(data.allow_permanent_delete);
       setPauseShifts(data.shift_gate_paused);
       setPauseUntil(data.shift_gate_paused_until ?? "");
+      setError(null);
     } catch (err) {
-      setError(messageFor(err));
+      const msg = messageFor(err);
+      if (isInitial) setError(msg);
+      else toast.error(msg);
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   }, [isAdmin]);
 
@@ -91,8 +103,8 @@ export function Settings() {
         title="Settings"
         description="System-wide controls for entry removal and daily Start / Close Day shift requirements."
         actions={
-          <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading || saving}>
-            <RefreshCw className={loading ? "animate-spin" : undefined} /> Refresh
+          <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading || refreshing || saving}>
+            <RefreshCw className={loading || refreshing ? "animate-spin" : undefined} /> Refresh
           </Button>
         }
       />

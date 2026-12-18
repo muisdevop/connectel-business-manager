@@ -213,7 +213,10 @@ export function Accounts() {
   const [report, setReport] = useState<AccountRegisterReport | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const loadedRef = useRef(false);
+  const loadSeqRef = useRef(0);
 
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<AccountRegisterSummary | null>(null);
@@ -223,16 +226,31 @@ export function Accounts() {
 
   const load = useCallback(async () => {
     if (!allowed) return;
-    setLoading(true);
-    setError(null);
+    const seq = ++loadSeqRef.current;
+    const isInitial = !loadedRef.current;
+    if (isInitial) {
+      setLoading(true);
+      setError(null);
+    } else {
+      setRefreshing(true);
+    }
     try {
       const rep = await api.accountRegisters({ from, to });
+      if (seq !== loadSeqRef.current) return;
+      loadedRef.current = true;
       setReport(rep);
       setSelectedId((prev) => (prev && rep.accounts.some((a) => a.id === prev) ? prev : rep.accounts[0]?.id ?? null));
+      setError(null);
     } catch (err) {
-      setError(messageFor(err));
+      if (seq !== loadSeqRef.current) return;
+      const msg = messageFor(err);
+      if (isInitial) setError(msg);
+      else toast.error(msg);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [allowed, from, to]);
 
@@ -297,7 +315,7 @@ export function Accounts() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <DateRangeFilter from={from} to={to} allowAll={false} onChange={(f, t) => { setFrom(f); setTo(t); }} />
         <Button variant="outline" size="sm" className="h-8" onClick={() => void load()}>
-          <RefreshCw className={cn("size-3.5", loading && "animate-spin")} /> Refresh
+          <RefreshCw className={cn("size-3.5", (loading || refreshing) && "animate-spin")} /> Refresh
         </Button>
       </div>
 

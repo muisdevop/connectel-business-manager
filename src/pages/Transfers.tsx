@@ -353,7 +353,10 @@ export function Transfers() {
   const [to, setTo] = useState(() => monthEnd(currentMonth()));
   const [report, setReport] = useState<AccountRegisterReport | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const loadedRef = useRef(false);
+  const loadSeqRef = useRef(0);
 
   const [search, setSearch] = useState("");
   const [kindFilter, setKindFilter] = useState(ALL_FILTER);
@@ -365,14 +368,30 @@ export function Transfers() {
 
   const load = useCallback(async () => {
     if (!allowed) return;
-    setLoading(true);
-    setError(null);
+    const seq = ++loadSeqRef.current;
+    const isInitial = !loadedRef.current;
+    if (isInitial) {
+      setLoading(true);
+      setError(null);
+    } else {
+      setRefreshing(true);
+    }
     try {
-      setReport(await api.accountRegisters({ from, to }));
+      const rep = await api.accountRegisters({ from, to });
+      if (seq !== loadSeqRef.current) return;
+      loadedRef.current = true;
+      setReport(rep);
+      setError(null);
     } catch (err) {
-      setError(messageFor(err));
+      if (seq !== loadSeqRef.current) return;
+      const msg = messageFor(err);
+      if (isInitial) setError(msg);
+      else toast.error(msg);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [allowed, from, to]);
 
@@ -441,7 +460,7 @@ export function Transfers() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <DateRangeFilter from={from} to={to} allowAll onChange={(f, t) => { setFrom(f); setTo(t); }} />
         <Button variant="outline" size="sm" className="h-8" onClick={() => void load()}>
-          <RefreshCw className={cn("size-3.5", loading && "animate-spin")} /> Refresh
+          <RefreshCw className={cn("size-3.5", (loading || refreshing) && "animate-spin")} /> Refresh
         </Button>
       </div>
 

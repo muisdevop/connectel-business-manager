@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import { ChevronRight, History, RefreshCw } from "lucide-react";
 import { useAuth } from "@/auth/AuthContext";
 import { api, messageFor } from "@/lib/api";
@@ -41,7 +42,9 @@ export function Audit() {
   const { can, user } = useAuth();
   const allowed = can("audit", "view") && !user?.assigned_customers_only;
   const [report, setReport] = useState<AuditReport | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
+  const loadedRef = useRef(false);
   const [filters, setFilters] = useState(initial);
   const change = (next: Partial<typeof initial>) => setFilters((old) => ({ ...old, offset: 0, ...next }));
   const refresh = () => setFilters({ ...filters });
@@ -51,14 +54,28 @@ export function Audit() {
   useEffect(() => {
     if (!allowed || invalid) return;
     const controller = new AbortController();
-    setReport(null);
-    setError("");
+    const isInitial = !loadedRef.current;
+    if (isInitial) {
+      setError("");
+    } else {
+      setRefreshing(true);
+    }
     const timer = window.setTimeout(async () => {
       try {
         const data = await api.audit(filters, AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]));
-        if (!controller.signal.aborted) setReport(data);
+        if (!controller.signal.aborted) {
+          loadedRef.current = true;
+          setReport(data);
+          setError("");
+        }
       } catch (err) {
-        if (!controller.signal.aborted) setError(messageFor(err));
+        if (!controller.signal.aborted) {
+          const msg = messageFor(err);
+          if (isInitial) setError(msg);
+          else toast.error(msg);
+        }
+      } finally {
+        if (!controller.signal.aborted) setRefreshing(false);
       }
     }, filters.q ? 250 : 0);
     return () => { clearTimeout(timer); controller.abort(); };
@@ -68,7 +85,7 @@ export function Audit() {
   return (
     <div className="space-y-5">
       <PageHeader title="Audit Trail" description="Changes within your access level, newest first. Times are in Pakistan Standard Time."
-        actions={<Button variant="outline" size="sm" onClick={refresh}><RefreshCw /> Refresh</Button>} />
+        actions={<Button variant="outline" size="sm" onClick={refresh} disabled={refreshing}><RefreshCw className={refreshing ? "animate-spin" : undefined} /> Refresh</Button>} />
       <div className="flex flex-wrap items-center gap-2">
         <Input className="h-9 min-w-0 flex-1 basis-48" aria-label="Search audit history" placeholder="Search username, entry or record ID"
           value={filters.q} onChange={(e) => change({ q: e.target.value })} />

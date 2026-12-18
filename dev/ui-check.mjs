@@ -134,8 +134,8 @@ async function login(name, pw = password) {
 }
 async function nav(p, path) {
   if (p.viewportSize().width < 768) await btn(p, 'Open navigation').click();
-  await p.locator('nav a[href="#/' + path + '"]:visible').click();
-  await p.waitForURL(base + '#/' + path);
+  await p.locator('nav a[href="/' + path + '"]:visible').click();
+  await p.waitForURL(base + path);
   await missing(dialog(p));
   await visible(main(p).locator('h1').first());
   await missing(main(p).locator('div[role=status]'));
@@ -345,7 +345,7 @@ async function run() {
   assert.equal(await main(scoped).locator('img').count(), 0);
   assert.match(await main(scoped).innerText(), /\*+4567/);
   await screenshot(scoped, 'scoped-profile');
-  await scoped.goto(base + blockedProfile);
+  await scoped.goto(new URL(blockedProfile, base).href);
   await visible(text(scoped, /permission|not found/i));
   pass('Scoped cashier assignment, masked phone, CNIC & image redaction, direct unassigned URL rejection and empty scope');
   // Verify strict Start Day gate before any register is opened
@@ -467,9 +467,9 @@ async function routesFor(name, p, width) {
   await p.setViewportSize({ width, height: 920 });
   for (const path of routes) {
     const permitted = allowed[name].includes(path);
-    assert.equal(await p.locator('aside nav a[href="#/' + path + '"]').count(), Number(permitted), name + ' nav ' + path);
+    assert.equal(await p.locator('aside nav a[href="/' + path + '"]').count(), Number(permitted), name + ' nav ' + path);
     if (!permitted) {
-      await p.goto(base + '#/' + path);
+      await p.goto(base + path);
       await visible(text(p, 'Access restricted'));
       assert.equal(await main(p).locator('table').count(), 0);
       continue;
@@ -607,7 +607,7 @@ async function audit({ admin, custom, readonly }) {
   // Test Audit role filter
   await choose(admin, admin.getByLabel('Filter by role'), 'Cashier / Entry');
   await visible(text(admin, 'Counter fuel'));
-  assert.doesNotMatch(await main(admin).innerText(), /Owner rental/);
+  await missing(text(admin, 'Owner rental'));
   await btn(admin, 'Reset').click();
   await admin.getByLabel('Search audit history').fill('Counter fuel');
   await visible(text(admin, /1–4 of 4 events/));
@@ -1141,10 +1141,44 @@ async function paginationAndScrollChecks(admin) {
   pass('Client list pagination persists per-page choice and billing/recharging preserves page and scroll position');
 }
 
+async function spaRoutingChecks(admin) {
+  await nav(admin, 'customers');
+  assert.equal(new URL(admin.url()).pathname, '/customers');
+  assert.equal(new URL(admin.url()).hash, '');
+  assert.match(await admin.title(), /^Customers \| ConnecTEL/);
+  await admin.evaluate(() => { window.__spaAlive = 'yes'; });
+
+  await nav(admin, 'ledger');
+  assert.equal(new URL(admin.url()).pathname, '/ledger');
+  assert.match(await admin.title(), /^Customer Ledger \| ConnecTEL/);
+  assert.equal(await admin.evaluate(() => window.__spaAlive), 'yes', 'Sidebar navigation must not reload the document');
+
+  await admin.goBack();
+  await admin.waitForURL(base + 'customers');
+  await visible(main(admin).locator('h1').filter({ hasText: 'Customers' }));
+  assert.equal(await admin.evaluate(() => window.__spaAlive), 'yes', 'Browser Back must stay inside SPA');
+
+  await admin.goForward();
+  await admin.waitForURL(base + 'ledger');
+  await visible(main(admin).locator('h1').filter({ hasText: 'Customer Ledger' }));
+  assert.equal(await admin.evaluate(() => window.__spaAlive), 'yes', 'Browser Forward must stay inside SPA');
+
+  const reloadRes = await admin.reload();
+  assert.equal(reloadRes.status(), 200);
+  assert.equal(new URL(admin.url()).pathname, '/ledger');
+  await visible(main(admin).locator('h1').filter({ hasText: 'Customer Ledger' }));
+
+  await admin.goto(base + '#/settings');
+  await admin.waitForURL(base + 'settings');
+  assert.equal(new URL(admin.url()).hash, '');
+  await visible(main(admin).locator('h1').filter({ hasText: 'Settings' }));
+  pass('SPA History API routing uses clean URLs, preserves document across nav/back/forward, updates title, reloads deep links, and migrates legacy #/ URLs');
+}
+
 async function settingsAndPermanentDeleteChecks({ admin, cashier }) {
   // Cashier cannot access Settings
-  assert.equal(await cashier.locator('aside nav a[href="#/settings"]').count(), 0);
-  await cashier.goto(base + '#/settings');
+  assert.equal(await cashier.locator('aside nav a[href="/settings"]').count(), 0);
+  await cashier.goto(base + 'settings');
   await visible(text(cashier, 'Access restricted'));
   await nav(cashier, 'dashboard');
 
@@ -1163,7 +1197,7 @@ async function settingsAndPermanentDeleteChecks({ admin, cashier }) {
   await screenshot(admin, 'admin-settings-enabled');
 
   // Header shift pill hidden & paused banner shown on Registers & Shifts
-  await missing(admin.locator('header a[href^="#/reconciliation"]'));
+  await missing(admin.locator('header a[href^="/reconciliation"]'));
   await nav(admin, 'reconciliation');
   await visible(text(admin, /Start \/ Close Day is temporarily paused/));
   await screenshot(admin, 'admin-reconciliation-paused');
@@ -1192,7 +1226,7 @@ async function settingsAndPermanentDeleteChecks({ admin, cashier }) {
   // Cashier sees no header pill and can submit handover without closing shift; Admin accepts without open shift
   await cashier.reload();
   await visible(overview(cashier));
-  assert.equal(await cashier.locator('header a[href^="#/reconciliation"]').count(), 0);
+  assert.equal(await cashier.locator('header a[href^="/reconciliation"]').count(), 0);
   await nav(cashier, 'transfers');
   await visible(btn(cashier, 'Hand Over Funds'));
   await btn(cashier, 'Hand Over Funds').click();
@@ -1221,8 +1255,9 @@ async function settingsAndPermanentDeleteChecks({ admin, cashier }) {
   await admin.locator('#setting-pause-shifts').click();
   await btn(admin, 'Save Settings').click();
   await visible(admin.getByText('Settings saved.'));
-  await visible(admin.locator('header a[href^="#/reconciliation"]'));
+  await visible(admin.locator('header a[href^="/reconciliation"]'));
   pass('Settings toggles for Permanent Delete and temporary Start/Close Day pause work end-to-end with audit trail');
+  await spaRoutingChecks(admin);
 }
 
 async function runReports(pages) {

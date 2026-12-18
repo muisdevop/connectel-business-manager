@@ -57,7 +57,7 @@ function DialogContent({
   showCloseButton?: boolean
 }) {
   const openerRef = React.useRef<HTMLElement | null>(null)
-  const openedScrollRef = React.useRef<{ y: number; hash: string } | null>(null)
+  const openedScrollRef = React.useRef<{ y: number; href: string } | null>(null)
 
   React.useLayoutEffect(() => {
     const active =
@@ -80,13 +80,13 @@ function DialogContent({
     } else {
       openerRef.current = null
     }
-    openedScrollRef.current = { y: window.scrollY, hash: window.location.hash }
+    openedScrollRef.current = { y: window.scrollY, href: window.location.href }
     return () => {
       const saved = openedScrollRef.current
       if (!saved) return
       requestAnimationFrame(() => {
         if (
-          window.location.hash === saved.hash &&
+          window.location.href === saved.href &&
           Math.abs(window.scrollY - saved.y) > 2
         ) {
           window.scrollTo({ top: saved.y, behavior: "instant" })

@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { useAuth } from "@/auth/AuthContext";
 import { api, messageFor } from "@/lib/api";
 import { formatDate, money, num } from "@/lib/format";
+import { Link } from "@/lib/router";
 import { useSort } from "@/lib/sort";
 import type { CashierDay, Row, Submission } from "@/lib/types";
 import { SortableHead } from "@/components/SortableHead";
@@ -224,7 +225,7 @@ export function CashierReviews({ revision, resource, onEdit, onChange }: {
                       ) : onEdit && can(item.resource, "edit") ? (
                         <Button size="sm" variant="outline" onClick={() => onEdit(r)}>{rejected ? "Correct" : "Edit"}</Button>
                       ) : (
-                        <a className="underline" href={"#/" + item.resource}>Open register</a>
+                        <Link className="underline" to={"/" + item.resource}>Open register</Link>
                       )}
                     </TableCell>
                   </TableRow>

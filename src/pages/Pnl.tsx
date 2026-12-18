@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import { Download, RefreshCw, Coins, Scale, Search, TrendingDown, TrendingUp, Banknote } from "lucide-react";
 import { Bar, BarChart, Cell, CartesianGrid, XAxis, YAxis } from "recharts";
 import { useAuth } from "@/auth/AuthContext";
@@ -37,6 +38,7 @@ export function Pnl() {
   const [basis, setBasis] = useState<PnlReport["basis"]>("cash");
   const [tab, setTab] = useState("report");
   const [refresh, setRefresh] = useState(0);
+  const loadedRef = useRef(false);
   const [periodSearch, setPeriodSearch] = useState("");
   const cash = basis === "cash";
   const firstLabel = cash ? "Service receipts" : "Invoiced";
@@ -45,12 +47,26 @@ export function Pnl() {
   useEffect(() => {
     if (!allowed || invalid || tab !== "report") return;
     const controller = new AbortController();
-    setLoading(true);
-    setError(null);
-    setReport(null);
+    const isInitial = !loadedRef.current;
+    if (isInitial) {
+      setLoading(true);
+      setError(null);
+    }
     api.pnl(from, to, group, basis, AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]))
-      .then((next) => { if (!controller.signal.aborted) setReport(next); })
-      .catch((err) => { if (!controller.signal.aborted) setError(messageFor(err)); })
+      .then((next) => {
+        if (!controller.signal.aborted) {
+          loadedRef.current = true;
+          setReport(next);
+          setError(null);
+        }
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          const msg = messageFor(err);
+          if (isInitial) setError(msg);
+          else toast.error(msg);
+        }
+      })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [allowed, invalid, from, to, group, basis, tab, refresh]);

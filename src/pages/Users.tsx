@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   Check, Loader2, MoreHorizontal, Pencil, Plus, RefreshCw, Search, Shield,
   Trash2, TriangleAlert, UserCheck, Users as UsersIcon, UserX,
@@ -63,7 +63,10 @@ export function Users() {
   const [roles, setRoles] = useState<string[]>([]);
   const [templates, setTemplates] = useState<Record<string, Permissions>>({});
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const loadedRef = useRef(false);
+  const loadSeqRef = useRef(0);
 
   const [dialogOpen, setDialogOpen] = useState(false);
   const [dialogMode, setDialogMode] = useState<"create" | "edit">("create");
@@ -76,21 +79,36 @@ export function Users() {
 
   const load = useCallback(async () => {
     if (!allowed) return;
-    setLoading(true);
-    setError(null);
+    const seq = ++loadSeqRef.current;
+    const isInitial = !loadedRef.current;
+    if (isInitial) {
+      setLoading(true);
+      setError(null);
+    } else {
+      setRefreshing(true);
+    }
     try {
       const [data, emps] = await Promise.all([
         api.listUsers(),
         canEmployeesView ? api.list("employees").catch(() => [] as Row[]) : Promise.resolve([] as Row[]),
       ]);
+      if (seq !== loadSeqRef.current) return;
+      loadedRef.current = true;
       setUsers(data.users);
       setEmployees(emps.filter((e) => !e.voided));
       setRoles(data.roles);
       setTemplates(data.templates ?? {});
+      setError(null);
     } catch (err) {
-      setError(messageFor(err));
+      if (seq !== loadSeqRef.current) return;
+      const msg = messageFor(err);
+      if (isInitial) setError(msg);
+      else toast.error(msg);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [allowed, canEmployeesView]);
 
@@ -159,7 +177,7 @@ export function Users() {
         description="Assign per-user module & action permissions (View, Create, Edit, Delete) or load from presets. Changes enforce directly on API and UI."
         actions={
           <>
-            <Button variant="outline" size="icon" onClick={() => void load()} aria-label="Refresh" title="Refresh"><RefreshCw /></Button>
+            <Button variant="outline" size="icon" onClick={() => void load()} aria-label="Refresh" title="Refresh" disabled={refreshing}><RefreshCw className={refreshing ? "animate-spin" : undefined} /></Button>
             {canCreate ? <Button onClick={openCreate}><Plus /> Add user</Button> : null}
           </>
         }

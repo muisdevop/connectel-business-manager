@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect } from "react";
 import { AuthProvider, useAuth } from "@/auth/AuthContext";
 import { ThemeProvider } from "@/theme/ThemeContext";
 import { useRoute } from "@/lib/router";
-import { COMING_SOON_BY_PATH, firstAccessibleRoute } from "@/lib/resources";
+import { COMING_SOON_BY_PATH, NAV, firstAccessibleRoute } from "@/lib/resources";
 import { AppShell } from "@/components/AppShell";
 import { Loading } from "@/components/states";
 import { Toaster } from "@/components/ui/sonner";
@@ -58,11 +58,33 @@ function Page({ path }: { path: string }) {
   }
 }
 
+function routeTitle(path: string): string {
+  if (path.startsWith("/customers/") && path.length > "/customers/".length) return "Customer Profile";
+  if (path === "/registers") return "Registers & Shifts";
+  if (path in COMING_SOON_BY_PATH) return COMING_SOON_BY_PATH[path].title;
+  for (const group of NAV) {
+    for (const item of group.items) {
+      if (item.path === path) return item.label;
+    }
+  }
+  return "Page Not Found";
+}
+
 function Router() {
-  const { status } = useAuth();
+  const { status, permissions, user } = useAuth();
   const path = useRoute();
+  const resolved = path === "/" ? firstAccessibleRoute(permissions, Boolean(user?.assigned_customers_only)) : path;
 
   useEffect(() => { window.scrollTo(0, 0); }, [path]);
+  useEffect(() => {
+    if (status === "anon") {
+      document.title = "Sign in | ConnecTEL Business Manager";
+    } else if (status === "authed") {
+      document.title = `${routeTitle(resolved)} | ConnecTEL Business Manager`;
+    } else {
+      document.title = "ConnecTEL Business Manager";
+    }
+  }, [status, resolved]);
 
   if (status === "loading") {
     return <div className="flex min-h-dvh items-center justify-center"><Loading label="Starting ConnecTEL…" /></div>;

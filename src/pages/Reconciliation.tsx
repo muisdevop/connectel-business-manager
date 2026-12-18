@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import {
   AlertTriangle, BookText, Calendar, CheckCircle2, Lock, Plus, RefreshCw,
   Repeat, RotateCcw, Sunrise, Sunset, Users,
@@ -102,7 +103,10 @@ export function Reconciliation() {
   const [myHistory, setMyHistory] = useState<ReconciliationRow[]>([]);
   const [dayLedger, setDayLedger] = useState<CashbookReport | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const loadedRef = useRef(false);
+  const loadSeqRef = useRef(0);
 
   const [startOpen, setStartOpen] = useState(false);
   const [closeOpen, setCloseOpen] = useState(false);
@@ -114,8 +118,14 @@ export function Reconciliation() {
 
   const load = useCallback(async () => {
     if (!allowed) return;
-    setLoading(true);
-    setError(null);
+    const seq = ++loadSeqRef.current;
+    const isInitial = !loadedRef.current;
+    if (isInitial) {
+      setLoading(true);
+      setError(null);
+    } else {
+      setRefreshing(true);
+    }
     try {
       const [st, rep, rec, cb] = await Promise.all([
         api.registerStatus(selectedDate),
@@ -123,14 +133,23 @@ export function Reconciliation() {
         api.reconciliation(from, to),
         can("cashbook", "view") ? api.cashbook({ from: selectedDate, to: selectedDate }).catch(() => null) : Promise.resolve(null),
       ]);
+      if (seq !== loadSeqRef.current) return;
+      loadedRef.current = true;
       setStatus(st);
       setReport(rep);
       setMyHistory(rec.rows);
       setDayLedger(cb);
+      setError(null);
     } catch (err) {
-      setError(messageFor(err));
+      if (seq !== loadSeqRef.current) return;
+      const msg = messageFor(err);
+      if (isInitial) setError(msg);
+      else toast.error(msg);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [allowed, selectedDate, from, to, can]);
 
@@ -274,7 +293,7 @@ export function Reconciliation() {
           </div>
           <Button variant="outline" size="sm" className="h-8" onClick={() => setSelectedDate(todayISO())}>Today</Button>
           <Button variant="outline" size="sm" className="h-8" onClick={() => void load()}>
-            <RefreshCw className={cn("size-3.5", loading && "animate-spin")} /> Refresh
+            <RefreshCw className={cn("size-3.5", (loading || refreshing) && "animate-spin")} /> Refresh
           </Button>
         </div>
         <DateRangeFilter from={from} to={to} allowAll={false} onChange={(f, t) => { setFrom(f); setTo(t); }} />

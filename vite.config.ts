@@ -18,6 +18,7 @@ const alias = [
 ];
 
 export default defineConfig({
+  appType: "spa",
   plugins: [react()],
   define: { __APP_VERSION__: JSON.stringify(pkg.version) },
   resolve: { alias },

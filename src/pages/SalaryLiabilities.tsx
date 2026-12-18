@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import { CheckCircle2, HandCoins, Pencil, Plus, RefreshCw, Wallet } from "lucide-react";
 import { useAuth } from "@/auth/AuthContext";
 import { api, messageFor } from "@/lib/api";
@@ -26,7 +27,10 @@ export function SalaryLiabilities() {
   const [report, setReport] = useState<SalaryLiabilitiesReport | null>(null);
   const [records, setRecords] = useState<Map<string, Row>>(new Map());
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const loadedRef = useRef(false);
+  const loadSeqRef = useRef(0);
   const [month, setMonth] = useState<string>(ALL);
 
   const [formOpen, setFormOpen] = useState(false);
@@ -35,19 +39,34 @@ export function SalaryLiabilities() {
 
   const load = useCallback(async () => {
     if (!allowed) return;
-    setLoading(true);
-    setError(null);
+    const seq = ++loadSeqRef.current;
+    const isInitial = !loadedRef.current;
+    if (isInitial) {
+      setLoading(true);
+      setError(null);
+    } else {
+      setRefreshing(true);
+    }
     try {
       const [rep, raw] = await Promise.all([
         api.salaryLiabilities(),
         canCreate || canEdit ? api.list("salary_liabilities").catch(() => [] as Row[]) : Promise.resolve([] as Row[]),
       ]);
+      if (seq !== loadSeqRef.current) return;
+      loadedRef.current = true;
       setReport(rep);
       setRecords(new Map(raw.map((r) => [r.id, r])));
+      setError(null);
     } catch (err) {
-      setError(messageFor(err));
+      if (seq !== loadSeqRef.current) return;
+      const msg = messageFor(err);
+      if (isInitial) setError(msg);
+      else toast.error(msg);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [allowed, canCreate, canEdit]);
 
@@ -94,7 +113,7 @@ export function SalaryLiabilities() {
         description="Agreed salary versus paid, per employee per month. Outstanding = agreed − (advance + salary + adjustment)."
         actions={
           <>
-            <Button variant="outline" size="icon" onClick={() => void load()} aria-label="Refresh" title="Refresh"><RefreshCw /></Button>
+            <Button variant="outline" size="icon" onClick={() => void load()} aria-label="Refresh" title="Refresh" disabled={refreshing}><RefreshCw className={refreshing ? "animate-spin" : undefined} /></Button>
             {canCreate ? <Button onClick={openCreate}><Plus /> Add liability</Button> : null}
           </>
         }
